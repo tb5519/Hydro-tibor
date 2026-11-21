@@ -3,6 +3,7 @@ import avatar from '../lib/avatar';
 import { ClassChatError, chatId, chatUid } from '../lib/class_chat';
 import { emptyChatSolutionAnnotations } from '../lib/class_chat_solution';
 import { getCppEditorMode } from '../lib/cpp_editor_mode';
+import { setMediaByteRange } from '../lib/media_cache';
 import { checkShareOrigin } from '../lib/live_share';
 import { PRIV } from '../model/builtin';
 import * as chat from '../model/class_chat';
@@ -143,8 +144,9 @@ export class ClassChatAttachmentHandler extends ClassChatHandler {
         this.response.addHeader('Content-Security-Policy', "default-src 'none'; sandbox");
         this.response.addHeader('Content-Length', String(meta.size));
         const filename = encodeURIComponent(item.attachment.name).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16)}`);
-        this.response.disposition = `${item.kind === 'image' ? 'inline' : 'attachment'}; filename*=UTF-8''${filename}`;
+        this.response.disposition = `${item.kind === 'image' || item.kind === 'voice' ? 'inline' : 'attachment'}; filename*=UTF-8''${filename}`;
         this.response.body = await storage.get(asset.path, undefined, meta);
+        if (item.kind === 'voice') setMediaByteRange(this, meta.size);
     }
 
     async postSend() { throw new ClassChatError('METHOD', '不支持这个操作。', 405); }

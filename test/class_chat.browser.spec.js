@@ -15,6 +15,7 @@ const root = path.resolve(__dirname, '..');
 const executablePath = [playwright?.chromium.executablePath(),
   path.join(os.homedir(), 'Library/Caches/ms-playwright/chromium-1140/chrome-mac/Chromium.app/Contents/MacOS/Chromium')].find((entry) => entry && fs.existsSync(entry));
 let browser; let server; let origin; let wss;
+const voiceFiles = new Map();
 let records = []; let requests = []; let sequence = 0; let failResponseOnce = false; let onlineStudents = new Set([40]); let imageRequests = 0;
 let multipleTeachers = false; let forbiddenUsers = new Set(); let teacherRosterIds = [40, 41];
 const names = { 2: '唐老师', 3: '李老师', 40: '当当', 41: '橙子', 42: '周焱', 43: '睿睿', 44: '小宇', 45: '阳阳' };
@@ -24,14 +25,21 @@ const message = (from, to, text, extra = {}) => ({ id: String(++sequence).padSta
 const notify = () => wss.clients.forEach((ws) => ws.send(JSON.stringify({ type: 'changed' })));
 
 before(async () => {
-  assert(executablePath, 'Chromium is required for chat interactions');
+  if (process.env.CHAT_BROWSER !== 'webkit') assert(executablePath, 'Chromium is required for chat interactions');
   const js = (await esbuild.build({ entryPoints: ['packages/ui-default/components/class_chat/controller.ts'], absWorkingDir: root,
     bundle: true, write: false, format: 'iife', globalName: 'ClassChat' })).outputFiles[0].text;
-  const css = stylus.render(fs.readFileSync(path.join(root, 'packages/ui-default/components/class_chat.page.styl'), 'utf8'));
+  const css = ['class_chat', 'voice_call'].map(name => stylus.render(
+    fs.readFileSync(path.join(root, `packages/ui-default/components/${name}.page.styl`), 'utf8'),
+  )).join('\n');
   server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
     if (url.pathname === '/chat.js') { res.setHeader('content-type', 'text/javascript'); res.end(js); return; }
     if (url.pathname === '/asset/picture') { imageRequests++; res.setHeader('content-type', 'image/png'); res.setHeader('cache-control', 'private, no-store'); res.end(image); return; }
+    if (url.pathname.startsWith('/asset/voice/')) {
+      const bytes = voiceFiles.get(url.pathname); if (!bytes) { res.statusCode = 404; res.end(); return; }
+      res.setHeader('content-type', 'audio/wav'); res.setHeader('cache-control', 'private, no-store');
+      res.end(bytes); return;
+    }
     if (url.pathname.startsWith('/asset/avatar/')) { res.setHeader('content-type', 'image/png'); res.end(image); return; }
     if (url.pathname === '/chat-api') {
       const uid = Number(url.searchParams.get('uid'));
@@ -45,7 +53,12 @@ before(async () => {
           const field = (name) => body.match(new RegExp(`name="${name}"\\r\\n\\r\\n([^\\r]*)`))?.[1];
           value = { operation: field('operation'), peerUid: Number(field('peerUid')), domainId: field('domainId'), clientId: field('clientId'), text: field('text') };
           const imageUpload = /Content-Type: image\/png/.test(body);
-          value.attachment = imageUpload ? { name: '截图.png', mime: 'image/png', size: image.length, url: '/asset/picture' }
+          if (field('voice') === 'true') {
+            const data = await new Response(Buffer.concat(chunks), { headers: { 'content-type': req.headers['content-type'] } }).formData();
+            const bytes = Buffer.from(await data.get('file').arrayBuffer()); const url = '/asset/voice/' + value.clientId;
+            value.voice = true; value.attachment = { name: '语音消息.wav', mime: 'audio/wav', size: bytes.length, durationMs: (bytes.length - 44) / 32, url };
+            voiceFiles.set(url, bytes);
+          } else value.attachment = imageUpload ? { name: '截图.png', mime: 'image/png', size: image.length, url: '/asset/picture' }
             : { name: '练习.py', mime: 'application/octet-stream', size: 18, url: '/asset/download' };
         } else value = JSON.parse(body);
         requests.push({ uid, value, multipart });
@@ -58,7 +71,7 @@ before(async () => {
           if (existing) { out(res, { message: existing, usedBytes: 5000 }); return; }
           const item = message(uid, Number(value.peerUid), value.text, { clientId: value.clientId,
             ...(value.snapshot ? { kind: 'snapshot', snapshot: { ...value.snapshot, title: '三位数相加', url: '/snapshot/sent' } } : {}),
-            ...(value.attachment ? { kind: value.attachment.mime.startsWith('image/') ? 'image' : 'file', attachment: value.attachment } : {}) });
+            ...(value.attachment ? { kind: value.voice ? 'voice' : value.attachment.mime.startsWith('image/') ? 'image' : 'file', attachment: value.attachment } : {}) });
           records.push(item);
           if (failResponseOnce) { failResponseOnce = false; res.statusCode = 503; out(res, { error: { message: '连接中断，请重试。' } }); return; }
           out(res, { message: item, usedBytes: 5000, quotaBytes: 52428800 }); notify(); return;
@@ -82,14 +95,15 @@ before(async () => {
     const uid = Number(url.searchParams.get('uid')) || 40;
     res.setHeader('content-type', 'text/html; charset=utf-8');
     res.end(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;background:#f0f3f5;color:#253a4c;font-family:Arial,"PingFang SC",sans-serif}nav.demo{background:white;padding:22px 70px;border-bottom:1px solid #dae2e9}main{margin:60px;max-width:900px;padding:40px;background:white;border-radius:20px;line-height:2}h1{font-size:30px}${css}</style><nav class="demo"><b>OneByOne</b>　首页　　题库　　训练　　作业</nav><main><h1>三位数相加</h1><h2>题目描述</h2><p>读入三个整数，计算它们的和。</p><div id="scratchpad"><div id="editor"></div></div></main>
-    <script>window.UiContext={classChat:{problem:{pid:54,domainId:'classroom',grant:'fixture-grant'}}};window.UserContext={_id:${uid}};window.currentCode='a, b, c = map(int, input().split())\\nprint(a + b + c)';window.editor={getDomNode:()=>document.querySelector('#editor'),getValue:()=>window.currentCode};window.audioCount=0;window.toneCount=0;window.AudioContext=class {constructor(){window.audioCount++;this.state='running';this.currentTime=0;this.destination={};}resume(){return Promise.resolve()}close(){return Promise.resolve()}createOscillator(){return {type:'',frequency:{value:0},connect(){},disconnect(){},start(){window.toneCount++},stop(){}}}createGain(){return{gain:{setValueAtTime(){},linearRampToValueAtTime(){},exponentialRampToValueAtTime(){}},connect(){},disconnect(){}}}};</script>
+    <script>window.UiContext={classChat:{problem:{pid:54,domainId:'classroom',grant:'fixture-grant'}}};window.UserContext={_id:${uid}};window.currentCode='a, b, c = map(int, input().split())\\nprint(a + b + c)';window.editor={getDomNode:()=>document.querySelector('#editor'),getValue:()=>window.currentCode};window.audioCount=0;window.toneCount=0;window.originalAudioContext=window.AudioContext;window.AudioContext=class {constructor(){window.audioCount++;this.state='running';this.currentTime=0;this.destination={};}resume(){return Promise.resolve()}close(){return Promise.resolve()}createOscillator(){return {type:'',frequency:{value:0},connect(){},disconnect(){},start(){window.toneCount++},stop(){}}}createGain(){return{gain:{setValueAtTime(){},linearRampToValueAtTime(){},exponentialRampToValueAtTime(){}},connect(){},disconnect(){}}}};</script>
     <script src="/chat.js"></script><script>window.disposeChat=ClassChat.installClassChat({enabled:true,uid:${uid},canTeach:${uid === 2},name:${JSON.stringify(names[uid])},avatarUrl:'/asset/avatar/${uid}',apiUrl:'/chat-api?uid=${uid}',socketUrl:'/socket?uid=${uid}'});</script>`);
   });
   wss = new WebSocketServer({ server });
   wss.on('connection', (ws) => ws.send(JSON.stringify({ type: 'ready' })));
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   origin = `http://127.0.0.1:${server.address().port}`;
-  browser = await playwright.chromium.launch({ executablePath, headless: true });
+  browser = process.env.CHAT_BROWSER === 'webkit' ? await playwright.webkit.launch()
+    : await playwright.chromium.launch({ executablePath, headless: true, args: ['--use-fake-device-for-media-stream'] });
 });
 after(async () => { await browser?.close(); wss?.clients.forEach((ws) => ws.terminate()); if (server) await new Promise((resolve) => server.close(resolve)); });
 async function fixture(uid = 40, viewport = { width: 1440, height: 900 }) {
@@ -101,7 +115,7 @@ async function fixture(uid = 40, viewport = { width: 1440, height: 900 }) {
   await page.waitForFunction(() => document.querySelectorAll('[data-peer-uid]').length > 0);
   return { context, page, errors };
 }
-const reset = () => { records = []; requests = []; sequence = 0; failResponseOnce = false; onlineStudents = new Set([40]); imageRequests = 0; multipleTeachers = false; forbiddenUsers = new Set(); teacherRosterIds = [40, 41]; };
+const reset = () => { voiceFiles.clear(); records = []; requests = []; sequence = 0; failResponseOnce = false; onlineStudents = new Set([40]); imageRequests = 0; multipleTeachers = false; forbiddenUsers = new Set(); teacherRosterIds = [40, 41]; };
 
 it('persistent chat keeps its conversation and draft while snapshot action follows the newly loaded content page', async () => {
   reset();
@@ -664,4 +678,118 @@ it('revoked authentication clears stale unread badges and restores access withou
   await page.waitForFunction(() => !document.querySelector('.class-chat__badge').hidden);
   assert.equal(await page.locator('.class-chat__badge').textContent(), '1');
   assert.deepEqual(errors, []); await context.close();
+});
+
+it('both participants record and play private voice notes, retry without duplicating, and send emoji at the caret', async t => {
+  reset(); multipleTeachers = true; const student = await fixture(); const teacher = await fixture(2);
+  t.after(async () => { await student.context.close(); await teacher.context.close(); });
+  for (const member of [student, teacher]) {
+    await member.context.grantPermissions(['microphone'], { origin });
+    await member.page.evaluate(() => {
+      window.AudioContext = window.originalAudioContext; window.noteTracks = [];
+      const media = Object.getPrototypeOf(navigator.mediaDevices);
+      const get = media.getUserMedia;
+      media.getUserMedia = async function(constraints) {
+        const stream = await get.call(this, constraints); noteTracks.push(...stream.getTracks()); return stream;
+      };
+    });
+    await member.page.locator('.class-chat__launcher').click();
+  }
+  await teacher.page.locator('[data-peer-uid="40"]').click();
+  for (const [who, other] of [[student, teacher], [teacher, student]]) {
+    const p = who.page;
+    await p.getByRole('button', { name: '录语音', exact: true }).click();
+    const composer = p.locator('[data-chat-recorder]');
+    await composer.getByRole('button', { name: '开始录音' }).click();
+    await composer.getByText('正在录音 · 1 / 60 秒').waitFor();
+    if (who === student) {
+      const otherTeacher = message(3, 40, '录音时发来的另一条消息'); records.push(otherTeacher); notify();
+      await p.waitForFunction(() => document.querySelector('.class-chat__badge').textContent === '1');
+      assert.equal(await p.locator('.class-chat__peer-name').textContent(), '唐老师');
+      assert.equal(otherTeacher.read, false);
+    }
+    await composer.getByRole('button', { name: '完成录音' }).click();
+    const preview = p.getByLabel('试听待发送语音'); assert(await preview.isVisible());
+    assert(await p.evaluate(() => noteTracks.length > 0 && noteTracks.every(track => track.readyState === 'ended')));
+    await preview.evaluate(async audio => { await audio.play(); audio.pause(); });
+    const text = p.getByLabel('消息内容'); await text.fill('会了谢谢');
+    await text.evaluate(node => node.setSelectionRange(2, 2)); await p.getByRole('button', { name: '表情', exact: true }).click();
+    if (who === teacher && process.env.CHAT_VOICE_PREVIEW) {
+      await p.locator('.class-chat__panel').screenshot({ path: process.env.CHAT_VOICE_PREVIEW });
+    }
+    await p.getByRole('button', { name: '鼓掌', exact: true }).click();
+    assert.equal(await text.inputValue(), '会了👏谢谢');
+    const before = records.length;
+    if (who === student) {
+      failResponseOnce = true; await p.locator('.class-chat__send').click();
+      await p.locator('.class-chat__feedback').filter({ hasText: '连接中断' }).waitFor();
+      assert(await preview.isVisible());
+    }
+    await p.locator('.class-chat__send').click(); await preview.waitFor({ state: 'hidden' });
+    assert.equal(records.length, before + 1);
+    const sent = records.at(-1); assert.equal(sent.kind, 'voice'); assert.equal(sent.text, '会了👏谢谢');
+    const bytes = voiceFiles.get(sent.attachment.url); assert.equal(bytes.toString('ascii', 0, 4), 'RIFF');
+    assert.equal(bytes.readUInt32LE(24), 16000); assert.equal(bytes.readUInt32LE(40), bytes.length - 44);
+    assert(sent.attachment.durationMs >= 1000 && sent.attachment.durationMs < 5000);
+    const received = other.page.locator('[data-message-id="' + sent.id + '"] audio');
+    await received.waitFor(); await received.evaluate(async audio => { audio.loop = true; window.playingNote = audio; await audio.play(); });
+    assert.equal(await received.evaluate(audio => audio.duration > 0), true);
+    const next = message(sent.from, sent.to, '听语音时到达的消息'); records.push(next); notify();
+    await other.page.locator('[data-message-id="' + next.id + '"]').waitFor();
+    assert.equal(await received.evaluate(audio => audio === window.playingNote && !audio.paused), true);
+    await received.evaluate(audio => audio.pause());
+  }
+  assert.deepEqual(student.errors, []); assert.deepEqual(teacher.errors, []);
+});
+
+it('closing chat or changing recipient releases an unfinished or late microphone and sends nothing', async t => {
+  reset(); const teacher = await fixture(2); t.after(() => teacher.context.close());
+  await teacher.context.grantPermissions(['microphone'], { origin }); const page = teacher.page;
+  await page.evaluate(() => {
+    window.AudioContext = window.originalAudioContext; window.notes = [];
+    const media = Object.getPrototypeOf(navigator.mediaDevices);
+    const get = media.getUserMedia;
+    media.getUserMedia = async function(constraints) {
+      const stream = await get.call(this, constraints); notes.push(...stream.getTracks());
+      if (window.delayNote) await new Promise(resolve => { window.releaseNote = resolve; });
+      return stream;
+    };
+  });
+  await page.locator('.class-chat__launcher').click(); await page.locator('[data-peer-uid="40"]').click();
+  await page.getByRole('button', { name: '录语音' }).click(); await page.getByRole('button', { name: '开始录音' }).click();
+  await page.getByText('正在录音 · 0 / 60 秒').waitFor(); await page.locator('[data-peer-uid="41"]').click();
+  assert(await page.evaluate(() => notes.length === 1 && notes.every(track => track.readyState === 'ended')));
+  assert.equal(await page.getByLabel('试听待发送语音').count(), 0);
+  await page.evaluate(() => { window.delayNote = true; });
+  await page.getByRole('button', { name: '录语音' }).click(); await page.getByRole('button', { name: '开始录音' }).click();
+  await page.waitForFunction(() => !!window.releaseNote);
+  await page.locator('.class-chat [data-close]').click(); await page.evaluate(() => releaseNote());
+  await page.waitForFunction(() => notes.length === 2 && notes.every(track => track.readyState === 'ended'));
+  assert.equal(records.length, 0); assert.deepEqual(teacher.errors, []);
+});
+
+it('a new voice-note user reads both microphone steps before recording, and can return to text after denying', async t => {
+  reset(); const { context, page, errors } = await fixture(40, { width: 390, height: 844 }); t.after(() => context.close());
+  await page.evaluate(() => {
+    window.AudioContext = window.originalAudioContext; window.noteRequests = 0;
+    Object.defineProperty(navigator, 'permissions', { configurable: true, value: { query: async () => ({ state: 'prompt' }) } });
+    Object.getPrototypeOf(navigator.mediaDevices).getUserMedia = () => {
+      window.noteRequests++;
+      return new Promise((resolve, reject) => { window.refuseNote = () => reject(new DOMException('Permission denied', 'NotAllowedError')); });
+    };
+  });
+  await page.locator('.class-chat__launcher').click(); await page.getByRole('button', { name: '录语音' }).click();
+  const panel = page.locator('[data-chat-recorder]');
+  const steps = panel.locator('[data-permission-steps="microphone"]');
+  await steps.waitFor(); assert.equal(await steps.locator('[data-permission-step]').count(), 2);
+  assert.equal(await page.evaluate(() => noteRequests), 0);
+  await panel.getByRole('button', { name: '开始录音' }).click();
+  const guide = page.locator('[data-voice-permission-guide]');
+  await guide.locator('[data-permission-steps="microphone"]').waitFor(); assert.equal(await page.evaluate(() => noteRequests), 1);
+  await page.evaluate(() => refuseNote()); await guide.locator('[data-voice-permission-retry]').click();
+  await page.waitForFunction(() => noteRequests === 2); await page.evaluate(() => refuseNote());
+  await guide.getByRole('button', { name: '取消录音' }).click();
+  const text = page.getByLabel('消息内容'); await text.fill('还是发文字'); await text.press('Enter');
+  await page.locator('.class-chat__message').getByText('还是发文字', { exact: true }).waitFor();
+  assert.deepEqual(records.map(item => item.kind), ['text']); assert.deepEqual(errors, []);
 });

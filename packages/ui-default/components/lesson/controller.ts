@@ -802,7 +802,7 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
           lastPulseReply = now();
           socketReady = true; peerOnline = !!message.peerOnline; reconnectAttempt = 0;
           media.setConnected(true); media.receive({ type: 'peer', online: peerOnline, streamId: message.peerStreamId,
-            cameraFlow: message.cameraFlow === true, screenFlow: message.screenFlow === true });
+            cameraFlow: message.cameraFlow === true, screenFlow: message.screenFlow === true, screenModes: message.screenModes === true });
           replaceLesson(message.lesson); renderActive(); updateSharing(true);
         } else if (message.type === 'lesson' && message.lesson?._id === lessonId) replaceLesson(message.lesson);
         else if (message.type === 'ended' && (!message.lessonId || message.lessonId === lessonId)) {
@@ -858,8 +858,8 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
     joining = true; enter.disabled = true; enter.textContent = '正在进入…';
     reminderError.hidden = true; renderSchedules();
     const version = generation;
-    // Display capture and desktop PiP both need a fresh user gesture. On a
-    // learner's explicit join, use it for the screen picker before the REST call.
+    // The learner can review the screen steps while joining. The final button
+    // in that guide supplies the browser gesture for the native picker.
     const entryScreen = config.uid === lesson.studentUid ? media.prepareEntryScreen?.(lesson) : undefined;
     pendingEntryScreen = entryScreen;
     const desktop = entryScreen ? undefined : prepareDesktop();

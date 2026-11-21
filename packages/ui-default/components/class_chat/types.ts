@@ -23,13 +23,13 @@ export interface ChatMessage {
   id: string;
   from: number;
   to: number;
-  kind: 'text' | 'file' | 'image' | 'snapshot' | 'solution';
+  kind: 'text' | 'file' | 'image' | 'voice' | 'snapshot' | 'solution';
   text?: string;
   createdAt: string;
   seq?: number;
   read?: boolean;
   clientId?: string;
-  attachment?: { name: string; size: number; mime: string; url: string };
+  attachment?: { name: string; size: number; mime: string; durationMs?: number; url: string };
   snapshot?: { title: string; pid: string | number; domainId: string; lang: string; code?: string; codePreview?: string; url: string };
 }
 
@@ -64,6 +64,7 @@ export function safeAssetUrl(value: string | undefined, base: string, sameOrigin
 export function messageSummary(message: ChatMessage) {
   if (message.kind === 'solution') return `老师讲解 · ${message.snapshot?.title || '编程问题'}`;
   if (message.kind === 'snapshot') return `题目与代码 · ${message.snapshot?.title || '编程问题'}`;
+  if (message.kind === 'voice') return '[语音]';
   if (message.kind === 'image') return '[图片]';
   if (message.kind === 'file') return `[文件] ${message.attachment?.name || ''}`;
   return message.text || '';

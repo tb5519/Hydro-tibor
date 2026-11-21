@@ -64,7 +64,6 @@ export function mountVoiceCallWindow(root: HTMLElement, config: VoiceCallConfig,
   let sequence = Date.now() * 100;
   let remoteStream = '';
   let hideTimer = 0;
-  let guideForAttempt = false;
   let needsInputRetry = false;
   let inputPaused = false;
   const cancelledKey = `onebyone.voice.cancelled:${config.uid}`;
@@ -103,14 +102,11 @@ export function mountVoiceCallWindow(root: HTMLElement, config: VoiceCallConfig,
   root.ownerDocument.addEventListener('visibilitychange', checkRoute);
   window.addEventListener('pageshow', checkRoute);
   window.navigator.mediaDevices?.addEventListener?.('devicechange', checkRoute);
-  function showPermissionGuide() {
-    return intent?.type === 'accept' || current?.studentUid === config.uid || !!macBrowser(window.navigator);
-  }
   function onSetupState(state: VoiceAudioSetupState) {
     if (disposed) return;
     if (state === 'idle' || state === 'ready') permissionGuide.hide();
     else if (state === 'microphone-granted') permissionGuide.granted();
-    else if (state === 'microphone-pending' && busy && guideForAttempt) permissionGuide.begin();
+    else if (state === 'microphone-pending' && busy) permissionGuide.begin();
   }
   function showSetupError(cause: any) {
     const playbackBlocked = cause?.name === 'VoicePlaybackBlockedError';
@@ -118,7 +114,7 @@ export function mountVoiceCallWindow(root: HTMLElement, config: VoiceCallConfig,
     retry.hidden = false;
     retry.textContent = playbackBlocked ? '点击开启声音' : '重试麦克风';
     status.textContent = playbackBlocked ? '请点击开启声音' : '麦克风未开启';
-    if (!guideForAttempt || !connected) return;
+    if (!connected) return;
     if (playbackBlocked) permissionGuide.playbackBlocked();
     else if (permissionDenied(cause)) permissionGuide.blocked();
   }
@@ -128,7 +124,6 @@ export function mountVoiceCallWindow(root: HTMLElement, config: VoiceCallConfig,
   }
   function onLevel(level: number) { meter.style.setProperty('--voice-level', String(level)); }
   function onError(cause: Error) {
-    guideForAttempt = showPermissionGuide();
     audio.stop(); mute.disabled = true;
     if (current?.isOwner && current.status === 'active') { outputRetry.hidden = false; needsInputRetry = true; }
     showSetupError(cause);
@@ -153,7 +148,7 @@ export function mountVoiceCallWindow(root: HTMLElement, config: VoiceCallConfig,
   }
   function finish(message = '通话已结束', immediately = false) {
     outputRetry.hidden = true; needsInputRetry = false;
-    generation++; intent = null; busy = false; current = null; guideForAttempt = false;
+    generation++; intent = null; busy = false; current = null;
     permissionGuide.hide(); audio.stop(); retry.hidden = true; mute.disabled = true;
     if (!cancelAwaitingRequest) awaitingRequest = null;
     options.onState?.(null); timer.hidden = true; status.textContent = message; root.classList.remove('is-active');
@@ -185,7 +180,7 @@ export function mountVoiceCallWindow(root: HTMLElement, config: VoiceCallConfig,
     if (!intent && !current?.isOwner) return;
     show(); setError(''); retry.hidden = true;
     if (!connected) { setError('正在连接语音服务，请稍后重试。'); retry.hidden = false; return; }
-    busy = true; guideForAttempt = showPermissionGuide();
+    busy = true;
     const attempt = ++generation;
     if (intent?.type === 'dial') { name.textContent = intent.name || '学员'; avatar.textContent = Array.from(name.textContent)[0]; }
     render();

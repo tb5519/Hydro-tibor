@@ -319,6 +319,10 @@ export class LessonConnectionHandler extends ConnectionHandler {
     private screenWatching = false;
     private screenSharing = false;
     private otherScreenWatching = false;
+    private otherScreenDetail = false;
+    private sampleStart = 0;
+    private incomingCamera = 0;
+    private outgoingCamera = 0;
     private otherScreenSharing = false;
     private screenControlVersion = 0;
     private otherScreenControlVersion = -1;
@@ -362,7 +366,8 @@ export class LessonConnectionHandler extends ConnectionHandler {
         const receivedAt = Date.now();
         try {
             validateLessonMessage(payload);
-            if (!this.limiter.accept(payload.type, payload.data?.length || 0)) return;
+            if (payload.type === 'video' && this.sampleStart && this.room?._id === payload.lessonId) this.incomingCamera++;
+            if (!this.limiter.accept(payload.type, payload.data?.length || 0, receivedAt, this.otherScreenDetail)) return;
             if (['video', 'audio', 'screen', 'camera-window', 'screen-window'].includes(payload.type)) {
                 if (this.peer?.lessonId === payload.lessonId && payload.seq > this.sequences[payload.type]
                     && (payload.type !== 'screen' || this.screenSharing)
@@ -414,9 +419,23 @@ export class LessonConnectionHandler extends ConnectionHandler {
             sentAt: Date.now(), message: { ...payload, uid: this.user._id, streamId: this.connectionId } });
     }
 
+    private sampleCamera(paired: boolean) {
+        const now = Date.now();
+        if (paired && this.sampleStart && now - this.sampleStart < 30000) return;
+        if (this.sampleStart && now - this.sampleStart >= 10000) {
+            const seconds = (now - this.sampleStart) / 1000;
+            // Counters only. Neither camera content nor participant names belong in diagnostics.
+            this.ctx.logger?.info?.('Lesson camera %s %s over %ss: from browser %s fps, to browser %s fps',
+                this.room._id, this.room.teacherUid === this.user._id ? 'teacher' : 'learner', Math.round(seconds),
+                (this.incomingCamera / seconds).toFixed(1), (this.outgoingCamera / seconds).toFixed(1));
+        }
+        this.sampleStart = paired ? now : 0;
+        this.incomingCamera = 0; this.outgoingCamera = 0;
+    }
+
     private resetScreen() {
         this.screenWatching = false; this.screenSharing = false;
-        this.otherScreenWatching = false; this.otherScreenSharing = false;
+        this.otherScreenWatching = false; this.otherScreenDetail = false; this.otherScreenSharing = false;
         this.otherScreenControlVersion = -1;
     }
 
@@ -455,7 +474,8 @@ export class LessonConnectionHandler extends ConnectionHandler {
             const changed = this.other?.connectionId !== other?.connectionId;
             if (changed) this.resetScreen();
             this.room = room; this.other = other; this.lastAuthorization = Date.now();
-            if (announce) this.send({ type: 'ready', cameraFlow: true, screenFlow: true, lesson: await lesson.snapshot(room), peerOnline: !!other,
+            this.sampleCamera(!!other);
+            if (announce) this.send({ type: 'ready', cameraFlow: true, screenFlow: true, screenModes: true, lesson: await lesson.snapshot(room), peerOnline: !!other,
                 ...(other ? { peerStreamId: other.connectionId } : {}) });
             else if (changed) this.send({ type: 'peer', online: !!other, ...(other ? { streamId: other.connectionId } : {}) });
             if (other) {
@@ -489,6 +509,7 @@ export class LessonConnectionHandler extends ConnectionHandler {
             if (message.type === 'screen-view') {
                 if (teacher || typeof message.watching !== 'boolean' || message.uid !== this.room.teacherUid) return;
                 this.otherScreenWatching = message.watching;
+                this.otherScreenDetail = message.watching && message.mode === 'detail';
             } else {
                 if (!teacher || !['sharing', 'stopped', 'declined'].includes(message.state) || message.uid !== this.room.studentUid) return;
                 this.otherScreenSharing = message.state === 'sharing';
@@ -510,7 +531,9 @@ export class LessonConnectionHandler extends ConnectionHandler {
                 || !this.screenWatching || !this.otherScreenSharing)) return;
             if (message.type === 'screen-window' && (this.user._id !== this.room.studentUid || message.uid !== this.room.teacherUid
                 || !this.screenSharing || !this.otherScreenWatching)) return;
-            this.send(message); return;
+            this.send(message);
+            if (message.type === 'video' && this.sampleStart) this.outgoingCamera++;
+            return;
         }
         if (message.type === 'owner') {
             const owner = await lesson.members.findOne({ _id: this.user._id, lessonId: this.room._id });

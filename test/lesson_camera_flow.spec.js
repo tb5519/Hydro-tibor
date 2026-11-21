@@ -121,3 +121,36 @@ it('drops old speech after a slow downlink or system sleep while allowing slight
     f.sender.reset(); f.receiver.reset(); assert.equal(f.receiver.acceptSpeech(ticket), false);
     assert.equal(f.receiver.acceptSpeech(undefined), true, 'an old peer in a new session remains compatible');
 });
+
+it('switches display profiles with fresh tickets and leaves an unchanged mode running', () => {
+    const f = classroom(); f.request();
+    const initial = f.sendFrame(); assert(f.arrive(initial));
+    const profiles = [
+        { width: 320, height: 180, fps: 5, bytes: 3500 },
+        { width: 1280, height: 720, fps: 25, bytes: 40000 },
+    ];
+    f.sender.setProfiles(profiles); f.receiver.setProfiles(profiles);
+    assert.equal(f.receiver.fresh(initial.ticket), false);
+    f.request(); const next = f.sendFrame();
+    assert(next.ticket > initial.ticket); assert.equal(next.profile.width, 1280); assert(f.arrive(next));
+    f.receiver.setProfiles(profiles);
+    assert(f.receiver.fresh(next.ticket), 'announcing the same view again keeps the current ticket usable');
+});
+
+it('keeps detailed 40 KB frames at 25 fps between healthy 160 ms acknowledgements and caps unconfirmed frames after a stall', () => {
+    const f = classroom(); let seq = 1; let seen; let fullRate = 0;
+    for (let tick = 0; tick < 180; tick++) {
+        f.advance(40);
+        if (!(tick % 4)) f.sender.acceptWindow(++seq, 3, seen);
+        const frame = f.sendFrame(40000);
+        if (frame) { seen = frame.seq; if (tick >= 80 && frame.profile.bytes >= 40000) fullRate++; }
+    }
+    assert(fullRate >= 95, 'at least 95 of the last 100 camera ticks support a detailed frame');
+    let unacknowledged = 0;
+    for (let tick = 0; tick < 150; tick++) {
+        f.advance(40);
+        if (!(tick % 4)) f.sender.acceptWindow(++seq, 3, seen);
+        if (f.sendFrame(40000)) unacknowledged++;
+    }
+    assert(unacknowledged < 16, 'a downlink without acknowledgements falls back to occasional small probes');
+});

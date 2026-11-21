@@ -43,7 +43,7 @@ async function fixture(t, options = {}) {
         };
         devices.getDisplayMedia = constraints => {
             screenRequests.push({ constraints, activeClick: navigator.userActivation.isActive,
-                joined: requests.some(request => request.body?.operation === 'join') });
+                joinRequested: requests.some(request => request.body?.operation === 'join') });
             return new Promise((resolve, reject) => {
                 window.selectScreen = (surface = 'monitor') => {
                     if (surface === 'cancel') { reject(new DOMException('Cancelled', 'NotAllowedError')); return; }
@@ -203,13 +203,15 @@ const watchScreen = (page, watching) => page.evaluate(flag => connections[0].del
     type: 'screen-view', lessonId: rows[0]._id, uid: rows[0].teacherUid, streamId: 'teacher-stream', watching: flag,
 }), watching);
 
-it('opens the screen picker in the learner join click and reuses the authorized track only when the teacher is watching', async t => {
+it('opens the screen picker in the learner guide confirmation and reuses the authorized track only when the teacher is watching', async t => {
     const { page, errors } = await fixture(t, { student: true, realMedia: true, lessons: [activeLesson()], holdMutation: true, peerOnline: true });
     const join = page.locator('[data-lesson-reminder-join]'); await join.waitFor();
     assert.deepEqual(await page.evaluate(() => [screenRequests.length, deviceTracks.length, messages.length]), [0, 0, 0]);
     await join.click(); await page.waitForFunction(() => !!window.releaseMutation);
+    assert.equal(await page.evaluate(() => screenRequests.length), 0);
+    await page.locator('[data-permission-continue]').click();
     const calls = await page.evaluate(() => screenRequests);
-    assert.equal(calls.length, 1); assert.equal(calls[0].activeClick, true); assert.equal(calls[0].joined, false);
+    assert.equal(calls.length, 1); assert.equal(calls[0].activeClick, true); assert.equal(calls[0].joinRequested, true);
     assert.equal(calls[0].constraints.video.displaySurface, 'monitor'); assert.equal(calls[0].constraints.audio, false);
     await page.evaluate(() => selectScreen());
     assert.deepEqual(await page.evaluate(() => [screenTrack.readyState, deviceTracks.length, messages.length]), ['live', 0, 0]);
@@ -234,6 +236,7 @@ it('joins via the course card after screen consent is cancelled and leaves camer
     const { page, errors } = await fixture(t, { student: true, realMedia: true, lessons: [activeLesson()], peerOnline: true });
     await page.getByRole('button', { name: '稍后提醒' }).click();
     await page.locator('[data-lesson-home] [data-lesson-join]').click();
+    await page.locator('[data-permission-continue]').click();
     assert.equal(await page.evaluate(() => screenRequests.length), 1);
     await page.evaluate(() => selectScreen('cancel'));
     await page.waitForFunction(() => messages.some(m => m.type === 'audio') && messages.some(m => m.type === 'video'));
@@ -250,6 +253,7 @@ it('releases a late screen selection when the learner leaves the classroom host 
     const { page, errors } = await fixture(t, { student: true, realMedia: true, lessons: [activeLesson()], holdMutation: true });
     await page.locator('[data-lesson-reminder-join]').click();
     await page.waitForFunction(() => !!window.releaseMutation);
+    await page.locator('[data-permission-continue]').click();
     await page.evaluate(() => {
         window.dispatchEvent(new PageTransitionEvent('pagehide'));
         selectScreen(); releaseMutation({ lesson: { ...rows[0], studentJoined: true } });

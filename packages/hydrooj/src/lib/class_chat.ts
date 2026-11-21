@@ -1,6 +1,9 @@
 export const CHAT_QUOTA_BYTES = 50 * 1024 * 1024;
 export const CHAT_FILE_BYTES = 10 * 1024 * 1024;
 export const CHAT_IMAGE_BYTES = 5 * 1024 * 1024;
+export const CHAT_VOICE_SECONDS = 60;
+const VOICE_RATE = 16000;
+export const CHAT_VOICE_BYTES = 44 + VOICE_RATE * 2 * CHAT_VOICE_SECONDS;
 export const CHAT_TEXT_BYTES = 16 * 1024;
 export const CHAT_CODE_BYTES = 256 * 1024;
 export const CHAT_PAGE_SIZE = 50;
@@ -33,7 +36,10 @@ export function validateChatSend(value: any) {
         || !['string', 'number'].includes(typeof value.snapshot.pid))) {
         throw new ClassChatError('INVALID_SNAPSHOT', '题目与代码过大或不完整，请重新打开题目后发送。');
     }
-    return { text, clientId: value.clientId as string, snapshot: value.snapshot };
+    if (value.voice !== undefined && value.voice !== true && value.voice !== 'true') {
+        throw new ClassChatError('INVALID_VOICE', '语音消息格式无效。');
+    }
+    return { text, clientId: value.clientId as string, snapshot: value.snapshot, voice: value.voice !== undefined };
 }
 
 export function chatFilename(value: unknown) {
@@ -49,9 +55,27 @@ export function chatImageMime(bytes: Buffer) {
     return null;
 }
 
+/** Voice notes use a canonical PCM WAV with a single mono 16 kHz track.
+ * The fixed chunks and actual upload size determine duration without trusting
+ * filenames, browser MIME types or a duration supplied by the sender. */
+export function chatVoiceDuration(header: Buffer, size: number) {
+    const dataSize = size - 44;
+    if (header.length < 44 || dataSize <= 0 || dataSize % 2 || size > CHAT_VOICE_BYTES
+        || header.toString('latin1', 0, 4) !== 'RIFF' || header.readUInt32LE(4) !== size - 8
+        || header.toString('latin1', 8, 16) !== 'WAVEfmt ' || header.readUInt32LE(16) !== 16
+        || header.readUInt16LE(20) !== 1 || header.readUInt16LE(22) !== 1
+        || header.readUInt32LE(24) !== VOICE_RATE || header.readUInt32LE(28) !== VOICE_RATE * 2
+        || header.readUInt16LE(32) !== 2 || header.readUInt16LE(34) !== 16
+        || header.toString('latin1', 36, 40) !== 'data' || header.readUInt32LE(40) !== dataSize) {
+        throw new ClassChatError('INVALID_VOICE', '录音格式无效或超过 60 秒，请重新录制。');
+    }
+    return Math.ceil(dataSize * 1000 / (VOICE_RATE * 2));
+}
+
 export function chatPreview(message: { kind: string, text: string, snapshot?: { title: string }, attachment?: { name: string } }) {
     if (message.kind === 'snapshot') return `题目与代码 · ${message.snapshot?.title || '学习题目'}`;
     if (message.kind === 'solution') return `老师讲解 · ${message.snapshot?.title || '学习题目'}`;
+    if (message.kind === 'voice') return '[语音]';
     if (message.kind === 'image') return '[图片]';
     if (message.kind === 'file') return `[文件] ${message.attachment?.name || ''}`.slice(0, 100);
     return message.text.slice(0, 100);

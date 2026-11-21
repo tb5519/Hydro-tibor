@@ -1,0 +1,177 @@
+const css = `
+.lesson-screen-dock{width:100%;min-width:0;flex:none;background:#111b2d;color:#dce8f5}
+.lesson-screen-view{box-sizing:border-box;overflow:hidden;border:1px solid #415472;border-radius:8px;background:#101826;color:#eaf2fc;font:12px/1.4 system-ui,sans-serif;text-align:left;touch-action:none;user-select:none;cursor:grab}
+.lesson-screen-view *{box-sizing:border-box}
+.lesson-screen-view[hidden],.lesson-screen-dock[hidden],.lesson-screen-view [hidden],.lesson-screen-dock [hidden]{display:none!important}
+.lesson-screen-view.is-expanded{position:fixed;z-index:2147483006;border-radius:12px;box-shadow:0 10px 40px #0a17294d}
+.lesson-screen-dock.is-target{outline:2px solid #87beff;outline-offset:-2px}
+.lesson-screen-view__bar{height:31px;display:flex;align-items:center;justify-content:space-between;gap:6px;padding:2px 6px 2px 9px;background:#1d2d43}
+.lesson-screen-view__bar strong{color:#edf5ff;font:600 12px/1.4 system-ui,sans-serif}
+.lesson-screen-view button,.lesson-screen-dock__recall{font:600 11px/1.3 system-ui,sans-serif;min-height:24px;background:#2d4059;border:1px solid #647b96;border-radius:5px;color:#edf5ff;cursor:pointer;margin:0;padding:2px 7px}
+.lesson-screen-view button:focus-visible,.lesson-screen-dock__recall:focus-visible,.lesson-screen-view__bar:focus-visible{outline:2px solid #9ed2ff;outline-offset:-2px}
+.lesson-screen-view__picture{position:relative;display:grid;place-items:center;width:100%;aspect-ratio:16/9;background:#0b1220;overflow:hidden}
+.lesson-screen-view__picture img{position:absolute;inset:0;width:100%;height:100%;max-width:none;object-fit:contain;transform:none;pointer-events:none}
+.lesson-screen-view__picture span{color:#bfcde0;font:12px/1.5 system-ui,sans-serif}
+.lesson-screen-view button.lesson-screen-view__resize{position:absolute;bottom:0;right:0;min-width:28px;min-height:28px;cursor:nwse-resize;background:#17283bde;border-radius:7px 0 0 0;color:#fff;font-size:16px}
+.lesson-screen-dock__recall{display:block;width:100%;min-height:38px}
+@media(min-aspect-ratio:3/2) and (min-width:320px){.lesson-media.is-desktop .lesson-media__grid.has-two-pictures:has(.lesson-screen-dock:not([hidden])){display:grid;grid-template-columns:1fr 1fr;grid-template-rows:minmax(58px,1fr) auto}.lesson-media.is-desktop .lesson-media__grid.has-two-pictures:has(.lesson-screen-dock:not([hidden]))>[data-lesson-participant=teacher]{grid-row:1/span 2;grid-column:1}.lesson-media.is-desktop .lesson-screen-dock{grid-column:2}}
+`;
+
+function installStyle(doc: Document) {
+  if (doc.querySelector('style[data-lesson-screen-view-style]')) return;
+  const style = doc.createElement('style');
+  style.dataset.lessonScreenViewStyle = ''; style.textContent = css; doc.head.append(style);
+}
+
+interface Point { x: number; y: number }
+interface Bounds extends Point { width: number }
+
+function between(value: number, low: number, high: number) {
+  return Math.min(Math.max(value, low), Math.max(low, high));
+}
+
+export function mountLessonScreenView(doc: Document, studentTile: HTMLElement, onExpanded: (value: boolean) => void) {
+  const page = doc.defaultView!;
+  installStyle(doc);
+  const dock = doc.createElement('div'); dock.className = 'lesson-screen-dock'; dock.dataset.lessonScreenDock = ''; dock.hidden = true;
+  const panel = doc.createElement('section'); panel.className = 'lesson-screen-view'; panel.dataset.lessonScreenView = 'docked';
+  panel.dataset.lessonUi = ''; panel.dataset.liveSharePrivate = ''; panel.setAttribute('aria-label', '学员共享屏幕');
+  const bar = doc.createElement('div'); bar.className = 'lesson-screen-view__bar'; bar.tabIndex = 0;
+  bar.title = '拖动屏幕，或按 Alt 加方向键移动'; bar.dataset.lessonScreenGrip = '';
+  const title = doc.createElement('strong'); title.textContent = '学员屏幕';
+  const toggle = doc.createElement('button'); toggle.type = 'button'; toggle.dataset.lessonScreenFloat = '';
+  const picture = doc.createElement('div'); picture.className = 'lesson-screen-view__picture';
+  const waiting = doc.createElement('span');
+  const resize = doc.createElement('button'); resize.className = 'lesson-screen-view__resize'; resize.type = 'button'; resize.hidden = true;
+  resize.dataset.lessonScreenResize = ''; resize.textContent = '⤡'; resize.title = '拖动调整大小，或使用方向键'; resize.setAttribute('aria-label', '调整共享屏幕大小');
+  const recall = doc.createElement('button'); recall.className = 'lesson-screen-dock__recall'; recall.type = 'button'; recall.hidden = true;
+  recall.dataset.lessonScreenRecall = ''; recall.textContent = '将学员屏幕收回这里';
+  bar.append(title, toggle); picture.append(waiting); panel.append(bar, picture, resize); dock.append(panel, recall);
+
+  let expanded = false;
+  let bounds: Bounds = { x: 0, y: 0, width: 640 };
+  let stopDragging: (() => void) | undefined;
+  const decorations = new WeakMap<Window, Point>();
+  function inWindow(event: PointerEvent, source: Window, target: Window): Point {
+    // The main window and the small desktop window have different title bars.
+    // A known pointer gives their true content origin even on a second monitor.
+    decorations.set(source, { x: event.screenX - event.clientX - source.screenX, y: event.screenY - event.clientY - source.screenY });
+    if (source === target) return { x: event.clientX, y: event.clientY };
+    const border = Math.max(0, (target.outerWidth - target.innerWidth) / 2);
+    const offset = decorations.get(target) || { x: border, y: Math.max(0, target.outerHeight - target.innerHeight - border) };
+    return { x: event.screenX - target.screenX - offset.x, y: event.screenY - target.screenY - offset.y };
+  }
+  function apply(next: Bounds) {
+    const maxWidth = Math.max(1, Math.min(page.innerWidth - 12, (page.innerHeight - 48) * 16 / 9));
+    const width = between(next.width, Math.min(216, maxWidth), maxWidth);
+    bounds = { width, x: between(next.x, 6, page.innerWidth - width - 6),
+      y: between(next.y, 6, page.innerHeight - width * 9 / 16 - 40) };
+    Object.assign(panel.style, { left: bounds.x + 'px', top: bounds.y + 'px', width: width + 'px' });
+  }
+  function float(next: boolean, preferred?: Bounds) {
+    if (expanded === next || (next && toggle.disabled)) return;
+    expanded = next;
+    panel.dataset.lessonScreenView = next ? 'expanded' : 'docked';
+    panel.classList.toggle('is-expanded', next);
+    resize.hidden = !next; recall.hidden = !next;
+    toggle.textContent = next ? '收回' : '放大';
+    bar.title = next ? '拖回学员摄像头即可收回。按 Alt 加方向键也可以移动。' : '拖出可放大屏幕，或点「放大」';
+    toggle.setAttribute('aria-expanded', String(next));
+    if (next) {
+      doc.body.append(panel);
+      apply(preferred || { width: 640, x: (page.innerWidth - 640) / 2, y: (page.innerHeight - 390) / 2 });
+    } else {
+      dock.prepend(panel); panel.style.removeProperty('width'); panel.style.removeProperty('left'); panel.style.removeProperty('top');
+    }
+    onExpanded(next);
+  }
+  function hitDock(event: PointerEvent, source: Window) {
+    const host = studentTile.ownerDocument.defaultView;
+    if (!host) return false;
+    const { x, y } = inWindow(event, source, host);
+    return [studentTile, dock].some(element => {
+      const box = element.getBoundingClientRect();
+      return x >= box.left && x <= box.right && y >= box.top && y <= box.bottom;
+    });
+  }
+  function start(event: PointerEvent) {
+    if (event.button !== 0 || !event.isPrimary || stopDragging || toggle.disabled) return;
+    const resizing = resize.contains(event.target as Node);
+    if (!resizing && (event.target as Element).closest('button')) return;
+    const host = panel.ownerDocument.defaultView!;
+    const target = host.document.documentElement;
+    const pointer = event.pointerId; const initial = inWindow(event, host, page);
+    const rect = panel.getBoundingClientRect();
+    const fractionX = between((event.clientX - rect.left) / rect.width, 0, 1);
+    const fractionY = between((event.clientY - rect.top) / rect.height, 0, 1);
+    let origin = { ...bounds }; let anchor = initial; let moved = false;
+    const move = (e: PointerEvent) => {
+      if (e.pointerId !== pointer) return;
+      const point = inWindow(e, host, page);
+      if (!moved && Math.hypot(point.x - initial.x, point.y - initial.y) < 6) return;
+      moved = true;
+      if (!expanded) {
+        const width = Math.min(640, page.innerWidth - 12);
+        float(true, { x: point.x - fractionX * width, y: point.y - fractionY * (32 + width * 9 / 16), width });
+        origin = { ...bounds }; anchor = point;
+      }
+      const dx = point.x - anchor.x; const dy = point.y - anchor.y;
+      if (resizing) apply({ ...origin, width: origin.width + (Math.abs(dx) > Math.abs(dy * 16 / 9) ? dx : dy * 16 / 9) });
+      else {
+        apply({ ...origin, x: origin.x + dx, y: origin.y + dy });
+        dock.classList.toggle('is-target', hitDock(e, host));
+      }
+      e.preventDefault();
+    };
+    const finish = (e: PointerEvent) => {
+      if (e.pointerId !== pointer) return;
+      const snap = e.type === 'pointerup' && moved && !resizing && hitDock(e, host);
+      cancel();
+      if (snap) float(false);
+      else if (moved && expanded && host !== page) page.focus();
+    };
+    const cancel = () => {
+      stopDragging = undefined; dock.classList.remove('is-target');
+      target.removeEventListener('pointermove', move); target.removeEventListener('pointerup', finish);
+      target.removeEventListener('pointercancel', finish); target.removeEventListener('lostpointercapture', finish);
+      host.removeEventListener('pagehide', cancel);
+      try { if (target.hasPointerCapture(pointer)) target.releasePointerCapture(pointer); } catch { /* Window closed. */ }
+    };
+    stopDragging = cancel;
+    target.addEventListener('pointermove', move); target.addEventListener('pointerup', finish);
+    target.addEventListener('pointercancel', finish); target.addEventListener('lostpointercapture', finish); host.addEventListener('pagehide', cancel);
+    try { target.setPointerCapture(pointer); } catch { /* Document listeners still cover this viewport. */ }
+    event.preventDefault();
+  }
+  function keyboard(event: KeyboardEvent) {
+    if (toggle.disabled || !event.key.startsWith('Arrow') || (!event.altKey && event.target !== resize)) return;
+    if (!expanded) float(true);
+    const amount = ['ArrowLeft', 'ArrowUp'].includes(event.key) ? -24 : 24;
+    if (event.target === resize) apply({ ...bounds, width: bounds.width + amount });
+    else if (['ArrowLeft', 'ArrowRight'].includes(event.key)) apply({ ...bounds, x: bounds.x + amount });
+    else apply({ ...bounds, y: bounds.y + amount });
+    event.preventDefault();
+  }
+  const onResize = () => { if (expanded) apply(bounds); };
+  toggle.textContent = '放大'; toggle.setAttribute('aria-expanded', 'false');
+  dock.addEventListener('pointerdown', event => {
+    const host = dock.ownerDocument.defaultView;
+    if (host) inWindow(event, host, host);
+  }, true);
+  toggle.addEventListener('click', () => { float(!expanded); panel.ownerDocument.defaultView?.focus(); toggle.focus(); });
+  recall.addEventListener('click', () => { float(false); toggle.focus(); });
+  panel.addEventListener('keydown', keyboard); panel.addEventListener('pointerdown', start); page.addEventListener('resize', onResize);
+  let hostDoc = doc;
+  return { dock, picture,
+    update(watching: boolean, sharing: boolean, showing: boolean) {
+      if (hostDoc !== dock.ownerDocument) { hostDoc = dock.ownerDocument; installStyle(hostDoc); }
+      if ((!watching || !sharing) && expanded) { stopDragging?.(); float(false); }
+      toggle.disabled = !watching || !sharing;
+      dock.hidden = !watching;
+      waiting.hidden = showing;
+      const text = sharing ? '正在接收屏幕画面…' : '等待学员共享屏幕…';
+      if (waiting.textContent !== text) waiting.textContent = text;
+    },
+    dispose() { stopDragging?.(); page.removeEventListener('resize', onResize); panel.remove(); dock.remove(); },
+  };
+}

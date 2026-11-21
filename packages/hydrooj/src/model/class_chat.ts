@@ -9,7 +9,7 @@ import type { ChatSolutionAnnotations, ChatSolutionContent } from '../lib/class_
 import { validateChatSolution } from '../lib/class_chat_solution';
 import {
     CHAT_FILE_BYTES, CHAT_IMAGE_BYTES, CHAT_PAGE_SIZE, CHAT_QUOTA_BYTES, ClassChatError,
-    chatFilename, chatImageMime, chatPreview, rewriteChatProblemMedia, validateChatSend,
+    chatFilename, chatImageMime, chatPreview, chatVoiceDuration, rewriteChatProblemMedia, validateChatSend,
 } from '../lib/class_chat';
 import bus from '../service/bus';
 import db from '../service/db';
@@ -27,10 +27,10 @@ export interface ChatSnapshot {
     cppEditorMode?: CppEditorMode;
     media?: { name: string, path: string, etag: string, size: number, mime: string }[];
 }
-export interface ChatAttachment { id: string, name: string, size: number, mime: string }
+export interface ChatAttachment { id: string, name: string, size: number, mime: string, durationMs?: number }
 export interface ChatMessage {
     _id: ObjectId; conversation: string; seq: number; from: number; to: number; clientId: string;
-    kind: 'text' | 'file' | 'image' | 'snapshot' | 'solution'; text: string; createdAt: Date; bytes: number;
+    kind: 'text' | 'file' | 'image' | 'voice' | 'snapshot' | 'solution'; text: string; createdAt: Date; bytes: number;
     attachment?: ChatAttachment; snapshot?: ChatSnapshot; removed?: boolean;
     solution?: { sourceMessageId: string; annotations: ChatSolutionAnnotations };
 }
@@ -300,6 +300,7 @@ export function serialize(message: ChatMessage, domainId: string, fullSnapshot =
         kind: message.kind, text: message.text, createdAt: message.createdAt, clientId: message.clientId,
         ...(typeof read === 'boolean' ? { read } : {}),
         ...(message.attachment ? { attachment: { name: message.attachment.name, size: message.attachment.size,
+            ...(message.kind === 'voice' && { durationMs: message.attachment.durationMs }),
             mime: message.attachment.mime, url: `${prefix}/attachment/${message._id}` } } : {}),
         ...(snapshot ? { snapshot } : {}),
         ...(message.solution ? { solution: {
@@ -412,14 +413,17 @@ export async function snapshotCppEditorMode(snapshot: ChatSnapshot, studentUid: 
     return getCppEditorMode(await user.getById(snapshot.domainId, studentUid));
 }
 
-async function prepareAttachment(pair: ChatPair, uid: number, messageId: ObjectId, file: any) {
+async function prepareAttachment(pair: ChatPair, uid: number, messageId: ObjectId, file: any, voice: boolean) {
     if (!file || typeof file.filepath !== 'string') throw new ClassChatError('INVALID_FILE', '请选择一个文件。');
     const info = await stat(file.filepath);
     if (!info.isFile() || !info.size || info.size > CHAT_FILE_BYTES) throw new ClassChatError('FILE_TOO_LARGE', '文件不能超过 10MB。');
     const handle = await open(file.filepath, 'r');
-    const bytes = Buffer.alloc(32);
-    try { await handle.read(bytes, 0, 32, 0); } finally { await handle.close(); }
-    const mime = chatImageMime(bytes);
+    const header = Buffer.alloc(44);
+    let read: number;
+    try { ({ bytesRead: read } = await handle.read(header, 0, header.length, 0)); } finally { await handle.close(); }
+    const bytes = header.subarray(0, read);
+    const durationMs = voice ? chatVoiceDuration(bytes, info.size) : undefined;
+    const mime = voice ? 'audio/wav' : chatImageMime(bytes);
     if (mime && info.size > CHAT_IMAGE_BYTES) throw new ClassChatError('IMAGE_TOO_LARGE', '图片不能超过 5MB。');
     const id = opaqueId();
     // The private .bin prefix is never eligible for public media redirects/CDN URLs.
@@ -428,7 +432,8 @@ async function prepareAttachment(pair: ChatPair, uid: number, messageId: ObjectI
         checkAfter: new Date(Date.now() + 10 * 60_000) });
     try { await storage.put(path, file.filepath, uid); }
     catch (error) { await assets.updateOne({ _id: id }, { $set: { checkAfter: new Date() } }); throw error; }
-    return { id, name: chatFilename(file.originalFilename), size: info.size, mime: mime || 'application/octet-stream' };
+    return { id, name: voice ? '语音消息.wav' : chatFilename(file.originalFilename), size: info.size,
+        mime: mime || 'application/octet-stream', ...(voice && { durationMs }) };
 }
 
 async function serializeSent(pair: ChatPair, message: ChatMessage) {
@@ -472,6 +477,7 @@ async function pruneConversation(pair: ChatPair, incomingBytes: number, guard: (
 
 export async function send(pair: ChatPair, uid: number, payload: any, file?: any) {
     const value = validateChatSend(payload);
+    if (value.voice && (!file || value.snapshot)) throw new ClassChatError('INVALID_VOICE', '请选择一段录音再发送。');
     if (!value.text && !file && !value.snapshot) throw new ClassChatError('EMPTY', '写点什么再发送吧。');
     if (file && value.snapshot) throw new ClassChatError('INVALID_MESSAGE', '题目与文件请分别发送。');
     const previous = await messages.findOne({ conversation: pair.id, from: uid, clientId: value.clientId, removed: { $ne: true } });
@@ -481,8 +487,8 @@ export async function send(pair: ChatPair, uid: number, payload: any, file?: any
         kind: 'text', text: value.text, createdAt: new Date(), bytes: 0 };
     if (value.snapshot) { message.snapshot = await freezeSnapshot(pair, uid, value.snapshot); message.kind = 'snapshot'; }
     if (file) {
-        message.attachment = await prepareAttachment(pair, uid, message._id, file);
-        message.kind = message.attachment.mime.startsWith('image/') ? 'image' : 'file';
+        message.attachment = await prepareAttachment(pair, uid, message._id, file, value.voice);
+        message.kind = value.voice ? 'voice' : message.attachment.mime.startsWith('image/') ? 'image' : 'file';
     }
     return persistMessage(pair, uid, value.clientId, message);
 }

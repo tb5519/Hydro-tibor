@@ -1,5 +1,6 @@
 import { VoiceTransport } from './transport';
 import { mountVoiceCallWindow } from './window';
+import { mountVoicePermissionPreview } from './permission_guide';
 import { createCallRinger } from './ringtone';
 import { positionVoiceOverlays } from './position';
 import { positionIncomingVoiceCard } from './incoming_position';
@@ -84,6 +85,8 @@ export function installVoiceCall(config: VoiceConfig, options: {
   const cardError = el('p', 'voice-call-card__error'); cardError.hidden = true; cardError.setAttribute('role', 'alert');
   const notification = privateRoot(el('div', 'voice-call-toast')); notification.hidden = true; notification.setAttribute('role', 'status');
   card.append(cardTop, actions, cardError);
+  const incomingPreview = mountVoicePermissionPreview(document);
+  const dialPreview = mountVoicePermissionPreview(document);
   const floating = privateRoot(el('aside', 'voice-call-floating')); floating.hidden = true;
   floating.setAttribute('aria-label', '当前语音通话');
   const floatingHeader = el('header', 'voice-call-floating__header');
@@ -173,6 +176,8 @@ export function installVoiceCall(config: VoiceConfig, options: {
     setCallAudioActive(call?.status === 'active');
     card.hidden = !call || mediaShown;
     floating.hidden = !mediaShown;
+    if (call?.status === 'ringing' && call.studentUid === config.uid && !card.hidden) incomingPreview.show(card, cardError);
+    else incomingPreview.hide();
     if (!call) {
       incomingPosition.update(null);
       ringer.setIncoming(false);
@@ -254,6 +259,7 @@ export function installVoiceCall(config: VoiceConfig, options: {
     if (call || mediaShown) { focusCall(); return; }
     document.querySelector<HTMLButtonElement>('[data-assistant-close]')?.click();
     error.hidden = true; search.value = ''; renderStudents();
+    dialPreview.show(picker, searchLabel);
     if (!picker.open) picker.showModal();
     search.focus();
     if (replaced) { showError(replacementHint); return; }
@@ -270,7 +276,7 @@ export function installVoiceCall(config: VoiceConfig, options: {
   }) as EventListener);
   if (!config.canTeach) document.querySelectorAll<HTMLElement>('[data-voice-call-open]').forEach((opener) => { opener.hidden = true; });
   on(search, 'input', renderStudents);
-  on(picker, 'close', () => { window.clearInterval(rosterTimer); rosterTimer = 0; });
+  on(picker, 'close', () => { dialPreview.hide(); window.clearInterval(rosterTimer); rosterTimer = 0; });
   on(picker, 'click', ((event: MouseEvent) => {
     if (event.target !== picker) return;
     const rect = picker.getBoundingClientRect();
@@ -281,7 +287,7 @@ export function installVoiceCall(config: VoiceConfig, options: {
     setCallAudioActive(false);
     window.clearInterval(rosterTimer); window.clearTimeout(messageTimer);
     for (const off of disposers) off(); releasePositioning(); ringer.dispose(); muteObserver.disconnect(); controller.dispose(); transport.dispose();
-    picker.remove(); card.remove(); floating.remove(); notification.remove();
+    incomingPreview.hide(); dialPreview.hide(); picker.remove(); card.remove(); floating.remove(); notification.remove();
     if (titleBeforeRing !== null) document.title = titleBeforeRing;
     installed = undefined;
   };

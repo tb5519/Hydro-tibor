@@ -36,7 +36,7 @@ export function positionIncomingVoiceCard(card: HTMLElement, handle: HTMLElement
   }
   const start = (event: PointerEvent) => {
     if (!callId || !event.isPrimary || event.button !== 0
-      || (event.target as Element)?.closest('button,a,input,textarea,select,[contenteditable="true"]')) return;
+      || (event.target as Element)?.closest('button,a,input,textarea,select,[contenteditable="true"],[data-voice-permission-preview]')) return;
     const box = card.getBoundingClientRect();
     drag = { id: event.pointerId, x: event.clientX, y: event.clientY, left: box.left, top: box.top, moved: false };
     card.setPointerCapture(event.pointerId); event.preventDefault();

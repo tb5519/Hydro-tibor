@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const { it } = require('node:test');
-const { transformSync } = require('esbuild');
+const { buildSync, transformSync } = require('esbuild');
 const { JSDOM } = require('jsdom');
 
 const source = path.join(__dirname, '../packages/ui-default/components/lesson/media.ts');
@@ -14,6 +14,9 @@ const lesson = {
 };
 const jpeg = 'data:image/jpeg;base64,/9j/2Q==';
 const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+const guideCode = buildSync({ entryPoints: [path.join(path.dirname(source), '../voice_call/permission_guide.ts')], bundle: true, write: false, format: 'cjs' }).outputFiles[0].text;
+const screenViewCode = buildSync({ entryPoints: [path.join(path.dirname(source), 'screen_view.ts')], bundle: true, write: false, format: 'cjs' }).outputFiles[0].text;
 
 function fixture(t, options = {}) {
     const dom = new JSDOM('<main>学习页面</main>', { url: 'https://onebyone.test/', pretendToBeVisual: true });
@@ -103,7 +106,7 @@ function fixture(t, options = {}) {
     vm.runInNewContext(transformSync(fs.readFileSync(path.join(path.dirname(source), 'beauty.ts'), 'utf8'), { loader: 'ts', format: 'cjs' }).code,
         { module: beautyModule, exports: beautyModule.exports, Float32Array });
     const guideModule = { exports: {} };
-    vm.runInNewContext(transformSync(fs.readFileSync(path.join(path.dirname(source), '../voice_call/permission_guide.ts'), 'utf8'), { loader: 'ts', format: 'cjs' }).code,
+    vm.runInNewContext(guideCode,
         { module: guideModule, exports: guideModule.exports });
     const code = transformSync(fs.readFileSync(source, 'utf8'), { loader: 'ts', format: 'cjs' }).code;
     const fixtureDate = options.manualClock ? class ClockDate extends Date { static now() { return now; } } : Date;
@@ -114,6 +117,8 @@ function fixture(t, options = {}) {
     vm.runInNewContext(transformSync(fs.readFileSync(path.join(path.dirname(source), 'camera_flow.ts'), 'utf8'),
         { loader: 'ts', format: 'cjs' }).code, { module: flowModule, exports: flowModule.exports, performance: window.performance, Date: fixtureDate });
     const screenModule = { exports: {} };
+    const screenViewModule = { exports: {} };
+    vm.runInNewContext(screenViewCode, { module: screenViewModule, exports: screenViewModule.exports });
     vm.runInNewContext(transformSync(fs.readFileSync(path.join(path.dirname(source), 'screen.ts'), 'utf8'), { loader: 'ts', format: 'cjs' }).code,
         { module: screenModule, exports: screenModule.exports, window, document: window.document, navigator: window.navigator,
             require: () => flowModule.exports, Date: fixtureDate, console, setTimeout: window.setTimeout.bind(window), clearTimeout: window.clearTimeout.bind(window) });
@@ -126,12 +131,16 @@ function fixture(t, options = {}) {
         setInterval: window.setInterval.bind(window), clearInterval: window.clearInterval.bind(window),
         Date: fixtureDate,
         require(name) {
+            if (name === '../voice_call/permission_walkthrough') return {
+                openPermissionWalkthrough(_doc, _kind, settings) { settings.onConfirm(); return { close() {} }; },
+            };
             if (name === '../voice_call/permission_guide') return guideModule.exports;
             if (name.includes('voice_call/audio')) return { VoiceAudio: function FakeAudio() {}, microphoneError: (error) => error.message };
             if (name === './beauty') return beautyModule.exports;
             if (name === './camera_flow') return flowModule.exports;
             if (name === './device_recovery') return recoveryModule.exports;
             if (name === './screen') return screenModule.exports;
+            if (name === './screen_view') return screenViewModule.exports;
             throw new Error(`Unexpected import: ${name}`);
         },
     });
@@ -142,6 +151,7 @@ function fixture(t, options = {}) {
             const instance = { canvas, calls: [], disposed: 0, notify: onStatus,
                 process(source, settings) {
                     this.calls.push({ source, settings: { ...settings } });
+                    if (options.throwBeauty) throw new Error('camera filter failed');
                     onStatus(options.beautyFailure || '');
                     return options.filteredBeauty && !options.beautyFailure ? canvas : source;
                 },
@@ -258,7 +268,7 @@ it('a revoked or absent camera never prompts on wake; permission changes or user
     assert.equal(f.streams.length, 2);
     permission = 'denied';
     f.streams[1].track.end(); await tick();
-    const help = f.root.querySelector('[data-lesson-device-permission=camera]');
+    const help = f.window.document.querySelector('[data-lesson-device-permission=camera]');
     assert.equal(help.dataset.state, 'blocked'); assert.equal(help.hidden, false);
     f.media.setConnected(false); f.media.setConnected(true);
     assert.equal(f.streams.length, 2);
@@ -493,6 +503,21 @@ it('frames are isolated to the current lesson and opposite participant, and repl
     f.media.receive({ type: 'video', lessonId: lesson._id, uid: lesson.studentUid, streamId: 'peer-b', seq: 1, data: jpeg });
     f.media.receive({ type: 'peer', online: false });
     assert.equal(f.root.querySelector('[data-lesson-remote-video]').getAttribute('src'), null);
+});
+
+it('new packets with unchanged decoded pixels keep the current camera visible without waiting for another image load', async t => {
+    const f = fixture(t, { manualClock: true }); await f.media.start(lesson); f.media.setConnected(true);
+    const img = f.root.querySelector('[data-lesson-remote-video]');
+    const packet = seq => ({ type: 'video', lessonId: lesson._id, uid: lesson.studentUid, streamId: 'peer', seq, data: jpeg });
+    f.media.receive(packet(0));
+    Object.defineProperties(img, { complete: { value: true }, naturalWidth: { value: 320 } });
+    img.dispatchEvent(new f.window.Event('load'));
+    assert.equal(img.hidden, false);
+    for (let seq = 1; seq <= 12; seq++) {
+        f.advance(250); f.media.receive(packet(seq));
+        assert.equal(img.hidden, false, 'fresh identical pixels keep the screen live');
+    }
+    f.advance(2100); assert.equal(img.hidden, true, 'when the stream genuinely stops the old picture still expires');
 });
 
 it('document Picture-in-Picture moves the real controls into an OS window and restores them when it closes', async (t) => {
@@ -813,6 +838,18 @@ it('beauty GPU failure falls back to raw video without restarting devices or end
     options.beautyFailure = ''; f.advance(33);
     assert.equal(f.root.querySelector('[data-lesson-local-preview]').hidden, false);
     assert.equal(f.captures.length, 1); assert.equal(f.audioStarts, 1); assert.equal(f.beautyInstances.length, 1);
+});
+
+it('sends unfiltered frames through an unexpected camera filter exception and restores filtering after recovery', async t => {
+    const options = { filteredBeauty: true, manualClock: true, throwBeauty: true };
+    const f = fixture(t, options);
+    await f.media.start(lesson); f.media.setConnected(true); f.advance(40);
+    assert.equal(f.root.querySelector('[data-lesson-local-preview]').hidden, true);
+    assert.equal(f.draws.at(-1)[0], f.root.querySelector('[data-lesson-local-video]'));
+    assert.equal(f.sent.at(-1).type, 'video');
+    options.throwBeauty = false; f.advance(40);
+    assert.equal(f.draws.at(-1)[0], f.root.querySelector('[data-lesson-local-preview]'));
+    assert.equal(f.captures.length, 1);
 });
 
 it('ending a class releases its beauty processor and a new class restores teacher settings with fresh resources', async (t) => {

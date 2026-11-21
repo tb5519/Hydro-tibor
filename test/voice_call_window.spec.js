@@ -3,11 +3,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const { it } = require('node:test');
-const { transformSync } = require('esbuild');
+const { buildSync, transformSync } = require('esbuild');
 const { JSDOM } = require('jsdom');
 const file = path.join(__dirname, '../packages/ui-default/components/voice_call/window.ts');
 const code = transformSync(fs.readFileSync(file, 'utf8'), { loader: 'ts', format: 'cjs' }).code;
 const guideFile = path.join(__dirname, '../packages/ui-default/components/voice_call/permission_guide.ts');
+const guideCode = buildSync({ entryPoints: [guideFile], bundle: true, write: false, format: 'cjs' }).outputFiles[0].text;
 const snapshot = { type: 'snapshot', callId: 'voice-call-1', status: 'active', teacherUid: 1, teacherName: '唐老师',
     studentUid: 2, studentName: '橙子', createdAt: Date.now(), acceptedAt: Date.now(), ringExpiresAt: Date.now() + 45000, isOwner: true };
 function fixture(t, { delayed = false, uid = 1, setup = false, startError = null, mac = false } = {}) {
@@ -18,7 +19,7 @@ function fixture(t, { delayed = false, uid = 1, setup = false, startError = null
     const module = { exports: {} };
     const sent = []; const frames = []; let stopped = 0; let reset = 0; let started = 0; let pending; let callbacks;
     const guideModule = { exports: {} };
-    vm.runInNewContext(transformSync(fs.readFileSync(guideFile, 'utf8'), { loader: 'ts', format: 'cjs' }).code,
+    vm.runInNewContext(guideCode,
         { module: guideModule, exports: guideModule.exports, window: dom.window, document: dom.window.document });
     const media = { ready: false, start() {
         started++;
@@ -167,12 +168,13 @@ it('student acceptance shows the pending guide and granting the microphone remov
     assert.equal(visibleGuide(f), null);
     assert.equal(f.sent.at(-1).type, 'accept');
 });
-it('remembered permission and teacher dialing never flash a student permission overlay', async (t) => {
+it('a quick grant skips guidance and a teacher waiting on the microphone sees their own call controls', async (t) => {
     const student = fixture(t, { uid: 2, setup: true });
     student.controller.accept(snapshot.callId); await tick();
     const teacher = fixture(t, { delayed: true, setup: true });
     teacher.controller.dial(2); await waitForGuide();
-    assert.equal(visibleGuide(student), null); assert.equal(visibleGuide(teacher), null);
+    assert.equal(visibleGuide(student), null); assert.equal(visibleGuide(teacher)?.dataset.state, 'pending');
+    assert.equal(visibleGuide(teacher).querySelector('[data-voice-permission-cancel]').textContent, '取消呼叫');
 });
 it('the guide cancel button hangs up while permission is pending and a late grant never accepts', async (t) => {
     const f = fixture(t, { uid: 2, delayed: true, setup: true });

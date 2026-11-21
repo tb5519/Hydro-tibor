@@ -109,6 +109,14 @@ describe('lesson media protocol', () => {
         assert.equal(byteLimiter.accept('audio', 856, 110000), true);
         assert.equal(byteLimiter.accept('screen-view', 0, 110000), true);
     });
+    it('allows a teacher to request detail only during viewing and grants the larger frame budget separately', () => {
+        for (const mode of ['preview', 'detail']) protocol.validateLessonMessage({ type: 'screen-view', lessonId: 'lesson-12345', watching: true, mode });
+        for (const [watching, mode] of [[false, 'detail'], [true, 'other']]) {
+            assert.throws(() => protocol.validateLessonMessage({ type: 'screen-view', lessonId: 'lesson-12345', watching, mode }), code('INVALID_MESSAGE'));
+        }
+        const limit = new protocol.LessonRateLimit();
+        for (let i = 0; i < 250; i++) assert(limit.accept('screen', 32000, 100000 + 40 * i, true));
+    });
     it('keeps congested screen IPC separate from the camera, microphone and control allowances', () => {
         const pending = [];
         const handlers = load('packages/hydrooj/src/handler/lesson.ts', {

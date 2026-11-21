@@ -1,4 +1,5 @@
 import { captureProblemSnapshot, canCaptureProblemSnapshot } from './snapshot';
+import { mountChatRecorder } from './voice_message';
 import { installChatPanelDrag } from './drag';
 import {
   ChatMessage, ChatPeer, ChatRoster, ClassChatConfig, fileSize, messageSummary, peerKey, safeAssetUrl,
@@ -9,6 +10,8 @@ const icons = {
   close: '<path d="m6 6 12 12M18 6 6 18"/>',
   search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/>',
   attach: '<path d="m8 13 7-7a3 3 0 0 1 4 4L9 20a5 5 0 0 1-7-7L13 2M6 15l9-9"/>',
+  mic: '<rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5m-4 0h8"/>',
+  face: '<circle cx="12" cy="12" r="9"/><path d="M8 14c2 3 6 3 8 0M8 9h.01M15 9h.01"/>',
   image: '<rect x="3" y="3" width="18" height="18" rx="4"/><circle cx="8" cy="8" r="1.5"/><path d="m3 17 6-6 4 4 3-3 5 5"/>',
   send: '<path d="m3 3 18 9-18 9 3-9-3-9Zm3 9h15"/>',
   code: '<path d="m8 7-5 5 5 5m8-10 5 5-5 5M14 4l-4 16"/>',
@@ -42,8 +45,9 @@ export function installClassChat(config: ClassChatConfig) {
     <button type="button" class="class-chat__new-message" hidden>有新消息 ↓</button>
     <div class="class-chat__feedback" role="status" hidden></div>
     <div class="class-chat__composer"><button type="button" class="class-chat__snapshot" data-snapshot hidden>${icon('code')}<span>发送题目与代码</span><span class="class-chat__snapshot-arrow">↗</span></button>
+    <div class="class-chat__recorder" data-chat-recorder hidden></div><div class="class-chat__emoji" data-chat-emoji role="group" aria-label="选择表情" hidden></div>
     <div class="class-chat__attachment" hidden></div><textarea class="class-chat__input" rows="2" maxlength="10000" placeholder="说说你的想法…" aria-label="消息内容"></textarea>
-    <footer class="class-chat__compose-tools"><div class="class-chat__attachments"><button type="button" class="class-chat__icon-button" data-image aria-label="发送图片" title="图片，最多 5 MB">${icon('image')}</button><button type="button" class="class-chat__icon-button" data-file aria-label="发送文件" title="文件，最多 10 MB">${icon('attach')}</button><span class="class-chat__keyboard-hint">Enter 发送 · Shift + Enter 换行</span></div><button type="button" class="class-chat__send" disabled>发送 ${icon('send')}</button></footer>
+    <footer class="class-chat__compose-tools"><div class="class-chat__attachments"><button type="button" class="class-chat__icon-button" data-record aria-label="录语音" title="录语音">${icon('mic')}</button><button type="button" class="class-chat__icon-button" data-emoji aria-label="表情" aria-expanded="false" title="表情">${icon('face')}</button><button type="button" class="class-chat__icon-button" data-image aria-label="发送图片" title="图片，最多 5 MB">${icon('image')}</button><button type="button" class="class-chat__icon-button" data-file aria-label="发送文件" title="文件，最多 10 MB">${icon('attach')}</button><span class="class-chat__keyboard-hint">Enter 发送 · Shift + Enter 换行</span></div><button type="button" class="class-chat__send" disabled>发送 ${icon('send')}</button></footer>
     <input type="file" data-file-input hidden /><input type="file" data-image-input accept="image/png,image/jpeg,image/gif,image/webp" hidden /></div></div></div>
   </section>
   <dialog class="class-chat__lightbox" aria-label="图片预览" aria-describedby="class-chat-image-name">
@@ -87,6 +91,7 @@ export function installClassChat(config: ClassChatConfig) {
   let retryAttempt: { signature: string; clientId: string } | null = null;
   let selectedFile: File | null = null;
   let previewUrl = '';
+  let voiceDuration = 0;
   let messages: ChatMessage[] = [];
   let hasMore = false;
   let historyExpanded = false;
@@ -119,6 +124,27 @@ export function installClassChat(config: ClassChatConfig) {
   query('[data-back]').hidden = !config.canTeach;
   search.placeholder = config.canTeach ? '搜索学员' : '搜索老师';
   query('.class-chat__peer-name').textContent = config.canTeach ? '选择一位学员' : '和老师聊一聊';
+
+  const recorder = mountChatRecorder(query('[data-chat-recorder]'), (file, duration) => {
+    if (selected && !disposed) chooseFile(file, duration);
+  }, updateControls);
+  const emoji = query('[data-chat-emoji]'); const emojiToggle = query<HTMLButtonElement>('[data-emoji]');
+  function showEmoji(value: boolean) {
+    emoji.hidden = !value; emojiToggle.setAttribute('aria-expanded', String(value));
+  }
+  const emojis = [['😀', '开心'], ['😊', '微笑'], ['😂', '大笑'], ['🤔', '思考'], ['😮', '惊讶'], ['🥳', '庆祝'],
+    ['👍', '赞'], ['👏', '鼓掌'], ['🙋', '举手'], ['💪', '加油'], ['❤️', '爱心'], ['🎉', '礼花']];
+  for (const [symbol, name] of emojis) {
+    const button = element('button', '', symbol); button.type = 'button'; button.title = name; button.setAttribute('aria-label', name);
+    button.addEventListener('click', () => {
+      if (!selected || sending || recorder.active) return;
+      const start = input.selectionStart; const end = input.selectionEnd;
+      if (input.value.length - end + start + symbol.length > input.maxLength) { notify('消息较长，请分成两条发送。', true); return; }
+      input.setRangeText(symbol, start, end, 'end'); input.dispatchEvent(new Event('input', { bubbles: true }));
+      showEmoji(false); input.focus({ preventScroll: true });
+    }, { signal });
+    emoji.append(button);
+  }
 
   function element<K extends keyof HTMLElementTagNameMap>(tag: K, className = '', text = '') {
     const node = doc.createElement(tag);
@@ -202,11 +228,14 @@ export function installClassChat(config: ClassChatConfig) {
   function scrollBottom() { messagesRoot.scrollTop = messagesRoot.scrollHeight; newMessage.hidden = true; }
   function updateControls() {
     input.disabled = !selected;
-    sendButton.disabled = !selected || sending || (!input.value.trim() && !selectedFile);
-    snapshotButton.disabled = !selected || sending;
+    const busy = sending || recorder.active;
+    sendButton.disabled = !selected || busy || (!input.value.trim() && !selectedFile);
+    snapshotButton.disabled = !selected || busy;
     snapshotButton.hidden = config.canTeach || !canCaptureProblemSnapshot();
-    query<HTMLButtonElement>('[data-image]').disabled = !selected || sending;
-    query<HTMLButtonElement>('[data-file]').disabled = !selected || sending;
+    query<HTMLButtonElement>('[data-image]').disabled = !selected || busy;
+    query<HTMLButtonElement>('[data-file]').disabled = !selected || busy;
+    query<HTMLButtonElement>('[data-record]').disabled = !selected || busy || !!selectedFile;
+    emojiToggle.disabled = !selected || busy;
     panel.classList.toggle('has-contact', !!selected);
     panel.classList.toggle('has-sidebar', config.canTeach);
     teacherPicker.disabled = sending;
@@ -289,19 +318,20 @@ export function installClassChat(config: ClassChatConfig) {
         if (selected) {
           const fresh = roster.peers.find((peer) => peerKey(peer) === peerKey(selected!));
           if (fresh) selected = fresh;
-          else { selected = null; messages = []; renderMessages(); }
+          else { recorder.close(); clearFile(); showEmoji(false); selected = null; messages = []; renderMessages(); }
         }
         renderPeers();
         if (incoming) {
           // Reveal the teacher's new message without stealing a child's editor
           // focus or restarting their program. Repeated polls do not reopen it.
           if (!opened) setOpen(true, { focus: false, load: false });
-          if (!selected || peerKey(selected) !== peerKey(incoming)) await selectPeer(incoming, false);
-          else { await loadMessages(); scrollBottom(); void markRead(); }
+          if (selected && peerKey(selected) === peerKey(incoming)) {
+            await loadMessages(); scrollBottom(); void markRead();
+          } else if (!recorder.active && !selectedFile && !sending) await selectPeer(incoming, false);
         } else if (!selected && !config.canTeach && defaultTeacher() && opened) await selectPeer(defaultTeacher()!);
       } catch (error) {
         if ([401, 403].includes((error as any).status)) {
-          authorizationLost = true;
+          authorizationLost = true; recorder.close(); clearFile(); showEmoji(false);
           closeImagePreview(false);
           win.clearTimeout(reconnectTimer); socket?.close();
           if (selected) drafts.set(peerKey(selected), input.value);
@@ -337,32 +367,32 @@ export function installClassChat(config: ClassChatConfig) {
     const shouldScroll = !keepPosition || atBottom();
     const previousRows = new Map(Array.from(messagesRoot.querySelectorAll<HTMLElement>('.class-chat__message'))
       .map((row) => [row.dataset.messageId, row]));
-    const fragment = doc.createDocumentFragment();
+    const rows: HTMLElement[] = [];
     if (hasMore) {
       const older = element('button', 'class-chat__load-more', loadingMessages ? '正在加载…' : '查看更早的消息');
       older.type = 'button'; older.disabled = loadingMessages;
       older.addEventListener('click', () => { void loadMessages(true); }, { signal });
-      fragment.append(older);
+      rows.push(older);
     }
     if (!messages.length) {
       const empty = element('div', 'class-chat__empty');
       const mark = element('span', 'class-chat__empty-icon'); mark.innerHTML = icon('chat');
       empty.append(mark, element('strong', '', !selected ? config.canTeach ? '从左边选择一位学员' : '和老师聊一聊' : loadingMessages ? '正在加载消息…' : '从一句「你好」开始'),
         element('p', '', !selected ? '消息、图片和代码，都能在这里交流。' : config.canTeach ? '及时解答，让每一点进步都被看见。' : '遇到问题就告诉老师，不用等到下次上课。'));
-      fragment.append(empty);
+      rows.push(empty);
     }
     let previousTime = 0;
     for (const message of messages) {
       const time = new Date(message.createdAt).getTime();
       if (!previousTime || time - previousTime > 5 * 60 * 1000) {
         const date = element('time', 'class-chat__time', new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }).format(Number.isFinite(time) ? time : Date.now()));
-        date.dateTime = message.createdAt; fragment.append(date);
+        date.dateTime = message.createdAt; rows.push(date);
       }
       previousTime = time;
       // Message bodies are immutable. Keep existing image elements alive so a
       // read receipt or incoming message never downloads private images again.
       const previousRow = previousRows.get(message.id);
-      if (previousRow) { updateReceipt(previousRow, message); fragment.append(previousRow); continue; }
+      if (previousRow) { updateReceipt(previousRow, message); rows.push(previousRow); continue; }
       const own = message.from === config.uid;
       const row = element('article', `class-chat__message${own ? ' is-own' : ''}`);
       row.dataset.messageId = message.id;
@@ -383,6 +413,9 @@ export function installClassChat(config: ClassChatConfig) {
             image.addEventListener('load', () => { if (shouldScroll) scrollBottom(); }, { once: true });
             image.addEventListener('error', () => { preview.replaceChildren(element('span', 'class-chat__image-error', '图片暂时无法加载')); }, { once: true });
             preview.append(image); bubble.append(preview);
+          } else if (message.kind === 'voice' && attachment.mime === 'audio/wav') {
+            const label = attachment.durationMs ? `语音 · ${voiceTime(attachment.durationMs)}` : '语音消息';
+            bubble.append(element('span', 'class-chat__voice-label', label), player(url, '播放语音消息'));
           } else {
             const link = element('a', 'class-chat__file-link');
             link.href = url; link.target = '_blank'; link.rel = 'noopener noreferrer';
@@ -409,9 +442,14 @@ export function installClassChat(config: ClassChatConfig) {
       }
       row.append(face, bubble);
       updateReceipt(row, message);
-      fragment.append(row);
+      rows.push(row);
     }
-    messagesRoot.replaceChildren(fragment);
+    // Keep playing audio connected during receipt updates, new messages and paging.
+    const retained = new Set(rows);
+    for (const child of Array.from(messagesRoot.children)) if (!retained.has(child as HTMLElement)) child.remove();
+    rows.forEach((row, index) => {
+      if (messagesRoot.children[index] !== row) messagesRoot.insertBefore(row, messagesRoot.children[index] || null);
+    });
     if (addedOlder) messagesRoot.scrollTop = oldScroll + messagesRoot.scrollHeight - oldHeight;
     else if (shouldScroll) scrollBottom();
     else { messagesRoot.scrollTop = oldScroll; newMessage.hidden = !selected?.unread; }
@@ -456,27 +494,41 @@ export function installClassChat(config: ClassChatConfig) {
     } catch { /* Keep unread if the acknowledgement cannot reach the server. */ }
     finally { if (readPending === incoming.id) readPending = ''; }
   }
+  function voiceTime(ms: number) {
+    return ms < 1000 ? '不足 1 秒' : `${Math.floor(ms / 1000)} 秒`;
+  }
+  function player(url: string, label: string) {
+    const audio = element('audio', 'class-chat__audio'); audio.controls = true; audio.preload = 'none';
+    audio.src = url; audio.setAttribute('aria-label', label);
+    audio.addEventListener('play', () => {
+      host.querySelectorAll('audio').forEach(other => { if (other !== audio && !other.paused) other.pause(); });
+    }, { signal });
+    return audio;
+  }
   function clearFile() {
-    selectedFile = null;
+    selectedFile = null; voiceDuration = 0;
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     previewUrl = '';
     const attachment = query('.class-chat__attachment'); attachment.replaceChildren(); attachment.hidden = true;
     fileInput.value = ''; imageInput.value = '';
     updateControls();
   }
-  function chooseFile(file?: File) {
-    if (!file || sending) return false;
+  function chooseFile(file?: File, duration = 0) {
+    if (!file || !selected || sending || recorder.active) return false;
     const isImage = /^image\/(png|jpeg|gif|webp)$/.test(file.type);
     const limit = isImage ? roster.maxImageBytes : roster.maxFileBytes;
     if (file.size > limit) { notify(`${isImage ? '图片' : '文件'}最大 ${fileSize(limit)}，请换一个小一点的文件。`, true); return false; }
     if (!file.size) { notify('这个文件是空的，请重新选择。', true); return false; }
-    clearFile(); selectedFile = file;
+    clearFile(); selectedFile = file; voiceDuration = duration;
     const box = query('.class-chat__attachment'); box.hidden = false;
-    if (isImage) {
+    if (duration > 0) {
+      previewUrl = URL.createObjectURL(file);
+      box.append(player(previewUrl, '试听待发送语音'));
+    } else if (isImage) {
       previewUrl = URL.createObjectURL(file);
       const image = element('img'); image.src = previewUrl; image.alt = ''; box.append(image);
     } else { const mark = element('span'); mark.innerHTML = icon('file'); box.append(mark); }
-    const copy = element('span'); copy.append(element('strong', '', file.name), element('small', '', fileSize(file.size))); box.append(copy);
+    const copy = element('span'); copy.append(element('strong', '', duration ? '语音消息' : file.name), element('small', '', duration ? voiceTime(duration) : fileSize(file.size))); box.append(copy);
     const remove = element('button', 'class-chat__icon-button'); remove.type = 'button'; remove.setAttribute('aria-label', '取消附件'); remove.innerHTML = icon('close');
     remove.addEventListener('click', clearFile, { signal }); box.append(remove);
     notify(''); updateControls(); input.focus();
@@ -487,7 +539,7 @@ export function installClassChat(config: ClassChatConfig) {
     if (selected) drafts.set(peerKey(selected), input.value);
     const same = selected && peerKey(selected) === peerKey(peer);
     selected = peer; lastRead = ''; readPending = '';
-    if (!same) { clearFile(); input.value = drafts.get(peerKey(peer)) || ''; messages = []; hasMore = false; historyExpanded = false; }
+    if (!same) { recorder.close(); showEmoji(false); clearFile(); input.value = drafts.get(peerKey(peer)) || ''; messages = []; hasMore = false; historyExpanded = false; }
     avatar(query('.class-chat__peer-avatar'), peer.name, peer.avatarUrl);
     query('.class-chat__peer-name').textContent = peer.name;
     renderPeerStatus();
@@ -497,19 +549,19 @@ export function installClassChat(config: ClassChatConfig) {
     if (focus && win.innerWidth > 640) input.focus({ preventScroll: true });
   }
   async function send(snapshot = false) {
-    if (!selected || sending) return;
+    if (!selected || sending || recorder.active) return;
     const peer = selected; const text = input.value.trim(); const file = selectedFile;
     if (!snapshot && !text && !file) return;
     sending = true; updateControls(); sendButton.textContent = '发送中…'; notify('');
     try {
       const shot = snapshot ? await captureProblemSnapshot() : undefined;
       if (snapshot && !shot) throw new Error('暂时无法读取当前题目与代码，请在题目页面重试。');
-      const signature = JSON.stringify([peerKey(peer), text, shot, !snapshot && file && [file.name, file.size, file.lastModified]]);
+      const signature = JSON.stringify([peerKey(peer), text, shot, !snapshot && voiceDuration, !snapshot && file && [file.name, file.size, file.lastModified]]);
       if (retryAttempt?.signature !== signature) retryAttempt = {
         signature, clientId: crypto.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`,
       };
       const body = { operation: 'send', peerUid: peer.uid, domainId: peer.domainId, clientId: retryAttempt.clientId, text,
-        ...(shot ? { snapshot: shot } : {}) };
+        ...(shot ? { snapshot: shot } : {}), ...(!snapshot && voiceDuration ? { voice: true } : {}) };
       let payload: any = body;
       if (file && !snapshot) {
         payload = new FormData();
@@ -542,7 +594,10 @@ export function installClassChat(config: ClassChatConfig) {
       if (selected) { void loadMessages(); if (options.focus !== false) input.focus({ preventScroll: true }); }
       else if (!config.canTeach && defaultTeacher()) void selectPeer(defaultTeacher()!, options.focus !== false);
       else { renderMessages(); if (options.focus !== false) panel.focus({ preventScroll: true }); }
-    } else launcher.focus({ preventScroll: true });
+    } else {
+      recorder.close(); showEmoji(false); host.querySelectorAll('audio').forEach(audio => { if (!audio.paused) audio.pause(); });
+      launcher.focus({ preventScroll: true });
+    }
   }
   function changed() {
     win.clearTimeout(refreshTimer);
@@ -609,7 +664,13 @@ export function installClassChat(config: ClassChatConfig) {
     placeLauncher(); savePosition();
   }, { signal });
   query('[data-close]').addEventListener('click', () => setOpen(false), { signal });
-  query('[data-back]').addEventListener('click', () => panel.classList.remove('show-conversation'), { signal });
+  query('[data-back]').addEventListener('click', () => {
+    recorder.close(); showEmoji(false); panel.classList.remove('show-conversation');
+  }, { signal });
+  query('[data-record]').addEventListener('click', () => {
+    if (selected && !sending && !selectedFile) { showEmoji(false); recorder.open(); }
+  }, { signal });
+  emojiToggle.addEventListener('click', () => { showEmoji(emoji.hidden); if (!emoji.hidden) emoji.querySelector('button')?.focus(); }, { signal });
   search.addEventListener('input', renderPeers, { signal });
   teacherPicker.addEventListener('change', () => {
     const peer = roster.peers.find((item) => peerKey(item) === teacherPicker.value);
@@ -651,7 +712,12 @@ export function installClassChat(config: ClassChatConfig) {
     if (!lightbox.open) return;
     lightboxImage.hidden = true; lightboxStatus.hidden = false; lightboxStatus.textContent = '图片暂时无法加载，请关闭后重试。';
   }, { signal });
-  panel.addEventListener('keydown', (event) => { if (event.key === 'Escape') { event.stopPropagation(); setOpen(false); } }, { signal });
+  panel.addEventListener('keydown', (event) => { if (event.key === 'Escape') {
+    event.stopPropagation();
+    if (!emoji.hidden) { showEmoji(false); emojiToggle.focus(); }
+    else if (recorder.active) recorder.close();
+    else setOpen(false);
+  } }, { signal });
   // Remote assistance and classroom drawing must never intercept private chat typing or clicks.
   ['pointerdown', 'pointerup', 'click', 'keydown', 'keyup', 'wheel'].forEach((type) => host.addEventListener(type, (event) => event.stopPropagation(), { signal }));
   win.addEventListener('resize', placeLauncher, { signal });
@@ -661,11 +727,11 @@ export function installClassChat(config: ClassChatConfig) {
   // Only the application document changes during platform navigation. The
   // private conversation, upload, draft and socket keep their existing lifetime.
   win.addEventListener('onebyone:page-change', updateControls, { signal });
-  doc.addEventListener('visibilitychange', () => { if (!doc.hidden) { changed(); void markRead(); } }, { signal });
+  doc.addEventListener('visibilitychange', () => { if (doc.hidden) recorder.onHidden(); else { changed(); void markRead(); } }, { signal });
   const polling = win.setInterval(() => { if (!doc.hidden || roster.unread) changed(); }, 15000);
   placeLauncher(); updateControls(); renderPeers(); void refreshRoster(); connect();
   const dispose = () => {
-    disposed = true; closeImagePreview(false); lifetime.abort();
+    disposed = true; recorder.dispose(); closeImagePreview(false); lifetime.abort();
     win.clearInterval(polling); win.clearInterval(pingTimer); win.clearTimeout(reconnectTimer); win.clearTimeout(refreshTimer); win.clearTimeout(feedbackTimer);
     socket?.close(); channel?.close();
     if (previewUrl) URL.revokeObjectURL(previewUrl);
@@ -673,7 +739,7 @@ export function installClassChat(config: ClassChatConfig) {
   };
   win.addEventListener('pagehide', (event) => {
     if (!event.persisted) { dispose(); return; }
-    cachedPage = true; socket?.close(); win.clearTimeout(reconnectTimer);
+    recorder.close(); cachedPage = true; socket?.close(); win.clearTimeout(reconnectTimer);
   }, { signal });
   win.addEventListener('pageshow', (event) => {
     if (!event.persisted) return;

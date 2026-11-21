@@ -714,3 +714,49 @@
 @media (prefers-reduced-motion: reduce)
   .voice-permission-guide__browser-arrow, .voice-permission-guide__playback-arrow
     animation: none !important
+
+.voice-permission-preview
+  margin: 10px 0 14px
+  color: #36506c
+  font: 14px/1.55 system-ui, sans-serif
+  &[hidden], [hidden]
+    display: none !important
+  > p
+    margin: 0 0 6px
+
+.voice-permission-guide:not([data-state='playback'])
+  padding: 10px 14px 24px
+  padding-top: unquote('max(10px, env(safe-area-inset-top))')
+  .voice-permission-guide__browser-arrow
+    display: none
+  .voice-permission-guide__card
+    margin: 0
+    margin-inline-start: auto
+    max-width: 450px
+    padding: 18px 22px
+  .voice-permission-guide__title
+    margin-bottom: 7px
+    font-size: 22px
+  .voice-permission-guide__copy
+    font-size: 15px
+  .voice-permission-guide__hint
+    margin-top: 7px
+
+@media (max-width: 680px)
+  .voice-permission-guide:not([data-state='playback'])
+    padding-inline: 8px
+    .voice-permission-guide__card
+      margin: 0 auto
+      padding: 14px 16px
+
+.voice-call-card.is-incoming:has(.voice-permission-preview:not([hidden]))
+  touch-action: pan-y
+  .voice-call-card__top
+    touch-action: none
+  .voice-permission-preview
+    max-height: unquote('min(290px, max(60px, calc(100dvh - 175px)))')
+    margin-bottom: 0
+    overflow-y: auto
+    overscroll-behavior: contain
+    touch-action: pan-y
+    cursor: default

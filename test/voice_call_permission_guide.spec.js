@@ -1,13 +1,12 @@
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const { it } = require('node:test');
-const { transformSync } = require('esbuild');
+const { buildSync } = require('esbuild');
 const { JSDOM } = require('jsdom');
 
 const file = path.join(__dirname, '../packages/ui-default/components/voice_call/permission_guide.ts');
-const code = transformSync(fs.readFileSync(file, 'utf8'), { loader: 'ts', format: 'cjs' }).code;
+const code = buildSync({ entryPoints: [file], bundle: true, write: false, format: 'cjs' }).outputFiles[0].text;
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
 function fixture(t, { state, delayed = false, reject = false, throws = false, inline = false, device = 'microphone',
@@ -89,12 +88,12 @@ it('closing guidance for a pending Mac prompt is respected if the native denial 
     assert.equal(f.root.dataset.state, 'blocked');
 });
 
-it('waits briefly for a real microphone request and does not steal native-prompt focus', async (t) => {
+it('shows a confirmed prompt as soon as queried and preserves native-prompt focus', async (t) => {
     const f = fixture(t, { state: 'prompt' });
     f.guide.begin();
     assert.equal(f.root.hidden, true); assert.equal(f.queryCount, 1);
     assert.equal([...f.timers.values()][0].delay, 500);
-    await flush(); f.runTimers();
+    await flush();
     assert.equal(f.root.hidden, false); assert.equal(f.root.dataset.state, 'pending');
     assert.match(f.root.textContent, /浏览器上方的麦克风提示/);
     assert.equal(f.window.document.activeElement, f.accept);
@@ -144,6 +143,9 @@ it('known denied permission shows settings help and an explicit retry instead of
     assert.equal(f.root.dataset.state, 'blocked'); assert.equal(f.timers.size, 0);
     assert.match(f.el('.voice-permission-guide__copy').textContent, /地址栏旁的权限图标/);
     assert.equal(f.el('[data-voice-permission-retry]').hidden, false);
+    assert.equal(f.el('[data-voice-permission-retry]').disabled, true);
+    f.el('[data-voice-permission-retry]').click(); assert.equal(f.retried, 0);
+    f.guide.blocked(); // The real device request has now returned a denial.
     assert.equal(f.window.document.activeElement, f.el('[data-voice-permission-retry]'));
     f.el('[data-voice-permission-retry]').click();
     assert.equal(f.retried, 1); assert.equal(f.root.hidden, true); assert.equal(f.cancelled, 0);
@@ -223,4 +225,33 @@ it('disposal is idempotent and stops late queries, timers and keyboard callbacks
     f.guide.begin(); f.guide.blocked(); f.guide.playbackBlocked();
     assert.equal(f.root.isConnected, false); assert.equal(f.listeners.size, 0);
     assert.equal(f.cancelled, 0); assert.equal(f.retried, 0); assert.equal(f.timers.size, 0);
+});
+
+it('previews only a device still awaiting a choice; reading alone never requests it', async t => {
+    const f = fixture(t, { inline: true, state: 'prompt', device: 'camera' });
+    const preview = f.guide.beforeRequest(); await flush();
+    assert.equal(f.root.dataset.state, 'preview');
+    assert.equal(f.root.querySelectorAll('[data-permission-steps="camera"] [data-permission-step]').length, 2);
+    assert.equal(f.root.querySelector('[data-voice-permission-retry]').textContent, '打开摄像头授权');
+    f.el('[data-voice-permission-retry]').click();
+    assert.equal(await preview, true); assert.equal(f.retried, 0);
+    assert.equal(f.root.hidden, true);
+    f.permission.state = 'granted';
+    assert.equal(await f.guide.beforeRequest(), true); assert.equal(f.root.hidden, true);
+    f.permission.state = 'prompt';
+    const editedOutside = f.guide.beforeRequest(); await flush();
+    f.changePermission('granted'); assert.equal(await editedOutside, true); assert.equal(f.root.hidden, true);
+});
+
+it('closes a preview on skip or leave without reopening it after a stale query', async t => {
+    const f = fixture(t, { inline: true, state: 'prompt' });
+    const preview = f.guide.beforeRequest(); await flush();
+    f.el('[data-voice-permission-cancel]').click();
+    assert.equal(await preview, false); assert.equal(f.root.hidden, true);
+    const late = fixture(t, { inline: true, delayed: true });
+    const previous = late.guide.beforeRequest(); late.guide.hide(); late.resolvePermission(); await flush();
+    assert.equal(await previous, false); assert.equal(late.root.hidden, true);
+    const stalled = late.guide.beforeRequest(); late.runTimers();
+    assert.equal(await stalled, true); late.resolvePermission(); await flush();
+    assert.equal(late.root.hidden, true);
 });

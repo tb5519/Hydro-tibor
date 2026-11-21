@@ -131,16 +131,8 @@ function sliceStream(source: Readable, start: number, end: number) {
     }()));
 }
 
-/** Apply only after a successful read. Ordinary mutable URLs keep their existing policy. */
-export function setMediaCacheHeaders(handler: any, source: AssetSource, options: { authorizedSignedSource?: boolean } = {}) {
-    const version = mediaCacheVersion(source);
-    // A validated local storage link already identifies an immutable physical object.
-    const currentVersion = handler.request?.query?.__media_version === version
-        && handler.request.query.__media_scope === mediaCacheScope(handler);
-    if (!version || (!currentVersion && !options.authorizedSignedSource)
-        || handler.response.redirect || handler.response.status >= 400 || !handler.response.body) return false;
-    const etag = `"${version}"`;
-    const size = source.meta.size;
+/** Authorize the file before calling. Byte serving is independent of cache policy. */
+export function setMediaByteRange(handler: any, size: number, etag = '') {
     const range = rangeFor(handler, size, etag);
     if (range === false) {
         handler.response.body.destroy?.();
@@ -148,7 +140,6 @@ export function setMediaCacheHeaders(handler: any, source: AssetSource, options:
         handler.response.status = 416;
         handler.response.addHeader('Content-Range', `bytes */${size}`);
         handler.response.addHeader('Content-Length', '0');
-        privateResponse(handler);
         return true;
     }
     const body = handler.response.body;
@@ -159,12 +150,27 @@ export function setMediaCacheHeaders(handler: any, source: AssetSource, options:
         handler.response.status = 206;
         handler.response.addHeader('Content-Range', `bytes ${range.start}-${range.end}/${size}`);
     }
+    handler.response.addHeader('Accept-Ranges', 'bytes');
+    handler.response.addHeader('Content-Length', `${range ? range.end - range.start + 1 : size}`);
+    return true;
+}
+
+/** Apply only after a successful read. Ordinary mutable URLs keep their existing policy. */
+export function setMediaCacheHeaders(handler: any, source: AssetSource, options: { authorizedSignedSource?: boolean } = {}) {
+    const version = mediaCacheVersion(source);
+    // A validated local storage link already identifies an immutable physical object.
+    const currentVersion = handler.request?.query?.__media_version === version
+        && handler.request.query.__media_scope === mediaCacheScope(handler);
+    if (!version || (!currentVersion && !options.authorizedSignedSource)
+        || handler.response.redirect || handler.response.status >= 400 || !handler.response.body) return false;
+    const etag = `"${version}"`;
+    const size = source.meta.size;
+    if (!setMediaByteRange(handler, size, etag)) return false;
+    if (handler.response.status === 416) { privateResponse(handler); return true; }
     handler.response.type = source.meta['Content-Type'];
     handler.response.addHeader('Cache-Control', YEAR);
     handler.response.addHeader('Vary', VARY);
     handler.response.addHeader('ETag', etag);
-    handler.response.addHeader('Accept-Ranges', 'bytes');
-    handler.response.addHeader('Content-Length', `${range ? range.end - range.start + 1 : size}`);
     handler.response.addHeader('X-Content-Type-Options', 'nosniff');
     return true;
 }

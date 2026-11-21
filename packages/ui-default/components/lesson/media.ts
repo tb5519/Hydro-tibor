@@ -4,6 +4,8 @@ import { watchLostDevice } from './device_recovery';
 import { createTeacherCameraBeauty, DEFAULT_TEACHER_BEAUTY, normalizeBeautySettings, type CameraBeautySettings } from './beauty';
 import { LessonCameraFlow } from './camera_flow';
 import { mountLessonScreen, SCREEN_INTERVAL, type LessonEntryScreen } from './screen';
+import { mountLessonScreenView } from './screen_view';
+import { openPermissionWalkthrough } from '../voice_call/permission_walkthrough';
 
 export interface LessonMediaRoom {
   _id: string;
@@ -94,11 +96,12 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
   const remoteVideo = el('img'); remoteVideo.dataset.lessonRemoteVideo = ''; remoteVideo.hidden = true;
   remoteVideo.alt = '对方的实时摄像头画面'; remoteVideo.draggable = false;
   const remoteName = el('span', 'lesson-media__name', '对方'); remoteTile.append(remotePlaceholder, remoteVideo, remoteName);
+  const screenView = mountLessonScreenView(doc, remoteTile, expanded => screen?.setExpanded(expanded));
   function createScreenImage() {
-    const image = remoteTile.ownerDocument.createElement('img'); image.dataset.lessonRemoteScreen = ''; image.hidden = true;
+    const image = screenView.picture.ownerDocument.createElement('img'); image.dataset.lessonRemoteScreen = ''; image.hidden = true;
     image.alt = '学员授权共享的整个电脑屏幕'; image.draggable = false; return image;
   }
-  let remoteScreen = createScreenImage(); remoteTile.append(remoteScreen);
+  let remoteScreen = createScreenImage(); screenView.picture.append(remoteScreen);
   const localTile = el('div', 'lesson-media__tile');
   const localPlaceholder = el('span', 'lesson-media__placeholder', '摄像头未开启');
   const localVideo = el('video'); localVideo.dataset.lessonLocalVideo = ''; localVideo.autoplay = true;
@@ -232,8 +235,13 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
   let captureBudget = VIDEO_FRAME_TARGET * 2;
   let captureBudgetAt = Date.now();
   let jpegQuality = .72;
+  let lastEncodedWidth = 0;
+  let lastProfileWidth = 0;
+  let nextResolutionProbe = 0;
   let captureTimer = 0;
   let screenTimer = 0;
+  let screenRetry = 0;
+  let lastCameraTick = -Infinity;
   let captureTimerWindow: Window = win;
   let fallbackVideo: PictureVideo | null = null;
   let fallbackStream: MediaStream | null = null;
@@ -244,9 +252,13 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
   let screen: ReturnType<typeof mountLessonScreen> | undefined;
   screen = mountLessonScreen(config, {
     send: options.send, canSendPicture: options.canSendScreen, onChange: () => { if (screen) render(); },
+    openGuide(settings) {
+      if (root.ownerDocument !== doc) win.focus();
+      return openPermissionWalkthrough(doc, 'screen', { ...settings, keepStepsWhileWaiting: true });
+    },
     async preparePicture(data) {
       const image = createScreenImage(); image.src = data; await image.decode();
-      return () => { remoteScreen.replaceWith(image); remoteScreen = image; };
+      return () => { image.hidden = remoteScreen.hidden; remoteScreen.replaceWith(image); remoteScreen = image; };
     },
   });
   let separateCallActive = win.__onebyoneVoiceAudioUid === config.uid;
@@ -264,6 +276,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
       renewCameraWindow();
       const ticket = negotiatedFlow ? cameraFlow.speechTicket() : undefined;
       if (ticket !== null) options.send({ type: 'audio', lessonId: current._id, seq: sequence++, data, ...(ticket !== undefined && { ticket }) });
+      advanceBackgroundMedia();
     },
     onSetupState(state: string) {
       if (!current || disposed) return;
@@ -355,14 +368,20 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
       if (beautyPreview) { beautyPreview = false; render(); }
       return localVideo;
     }
-    if (!beautyProcessor) {
-      const attempt = generation;
-      beautyProcessor = (options.beautyFactory || createTeacherCameraBeauty)(localPreview, message => {
-        if (disposed || attempt !== generation || !current) return;
-        beautyFailure = message; if (message) beautyPreview = false; render();
-      });
+    let source: HTMLCanvasElement | HTMLVideoElement = localVideo;
+    try {
+      if (!beautyProcessor) {
+        const attempt = generation;
+        beautyProcessor = (options.beautyFactory || createTeacherCameraBeauty)(localPreview, message => {
+          if (disposed || attempt !== generation || !current) return;
+          beautyFailure = message; if (message) beautyPreview = false; render();
+        });
+      }
+      source = beautyProcessor.process(localVideo, beautySettings);
+    } catch {
+      // A failing device/GPU filter must not interrupt the unfiltered camera.
+      if (!beautyFailure) { beautyFailure = '美颜暂不可用，当前使用原画。'; render(); }
     }
-    const source = beautyProcessor.process(localVideo, beautySettings);
     const filtered = source === localPreview;
     if (filtered !== beautyPreview) { beautyPreview = filtered; render(); }
     return source;
@@ -381,24 +400,24 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
 
   function render() {
     if (disposed) return;
+    deviceGuides.refresh();
     const cameraOn = !!cameraStream;
     localVideo.hidden = !cameraOn || beautyPreview; localPreview.hidden = !cameraOn || !beautyPreview; localPlaceholder.hidden = cameraOn;
     const isTeacher = !!current && config.uid === current.teacherUid;
     const screenState = screen!.snapshot();
     const showingScreen = isTeacher && screenState.watching && !!screenState.remoteSource;
-    const remotePicture = remoteReady || showingScreen;
-    localTile.classList.toggle('is-compact', !cameraOn && remotePicture);
-    remoteTile.classList.toggle('is-compact', !remotePicture && cameraOn);
-    grid.classList.toggle('has-two-pictures', cameraOn && remotePicture && !beautyExpanded);
-    remoteTile.classList.toggle('is-screen', showingScreen);
-    remoteVideo.hidden = !remoteReady || showingScreen; remotePlaceholder.hidden = remoteReady || showingScreen;
+    localTile.classList.toggle('is-compact', !cameraOn && remoteReady);
+    remoteTile.classList.toggle('is-compact', !remoteReady && cameraOn);
+    grid.classList.toggle('has-two-pictures', cameraOn && remoteReady && !beautyExpanded);
+    remoteVideo.hidden = !remoteReady; remotePlaceholder.hidden = remoteReady;
+    screenView.update(isTeacher && screenState.watching, screenState.peerSharing, showingScreen);
     remoteScreen.hidden = !showingScreen;
     if (showingScreen) { if (remoteScreen.getAttribute('src') !== screenState.remoteSource) remoteScreen.src = screenState.remoteSource!; }
     else remoteScreen.removeAttribute('src');
-    remoteName.textContent = current ? `${isTeacher ? current.studentName : current.teacherName} · ${showingScreen ? '屏幕' : isTeacher ? '学员' : '老师'}` : '对方';
+    remoteName.textContent = current ? `${isTeacher ? current.studentName : current.teacherName} · ${isTeacher ? '学员' : '老师'}` : '对方';
     screenToggle.hidden = !isTeacher;
     screenToggle.disabled = !connected || !peerOnline;
-    const screenLabel = screenState.watching ? '返回学员摄像头' : '查看学员整个屏幕';
+    const screenLabel = screenState.watching ? '停止查看学员屏幕' : '查看学员整个屏幕';
     screenToggle.title = screenLabel; screenToggle.setAttribute('aria-label', screenLabel);
     screenToggle.setAttribute('aria-pressed', String(screenState.watching));
     screenStop.hidden = isTeacher || !screenState.sharing;
@@ -437,7 +456,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     newestVideo = null; decodingTicket = undefined; cameraFlow.reset();
     remoteAt = 0; remotePending = false; remoteReady = false; remoteSequence = -1;
     remoteVideo.removeAttribute('src'); remoteVideo.hidden = true;
-    remotePlaceholder.hidden = false; remotePlaceholder.textContent = peerOnline ? '对方摄像头未开启' : '等待对方加入';
+    remotePlaceholder.hidden = false; remotePlaceholder.textContent = peerOnline ? '等待对方的摄像头画面' : '等待对方加入';
     audio.resetReceive(); remoteAudioStream = ''; remoteVideoStream = ''; remoteAudioSequence = -1;
   }
   function place(next: { x: number; y: number }) {
@@ -451,11 +470,13 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     const previous = cameraStream; cameraStream = null;
     previous?.getTracks().forEach((track) => track.stop()); localVideo.srcObject = null; localVideo.hidden = true;
   }
-  async function startCamera(attempt = generation) {
+  async function startCamera(attempt = generation, preview = false) {
     if (!current || disposed || cameraStream || cameraStarting || !cameraWanted) return;
     cameraStarting = true; cameraFailure = ''; render();
     try {
       if (!win.isSecureContext || !navigator.mediaDevices?.getUserMedia) throw new Error('摄像头需要 HTTPS 或本机 localhost 安全连接。');
+      if (preview && win.navigator.permissions?.query && !await deviceGuides.camera.beforeRequest()) return;
+      if (attempt !== generation || disposed || !current || !cameraWanted) return;
       deviceGuides.camera.begin();
       const stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: {
         width: { ideal: VIDEO_WIDTH }, height: { ideal: VIDEO_HEIGHT }, frameRate: { ideal: VIDEO_FPS, max: VIDEO_FPS }, facingMode: 'user',
@@ -473,12 +494,14 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     }
     finally { if (attempt === generation) { cameraStarting = false; render(); } }
   }
-  async function startAudio(attempt = generation) {
+  async function startAudio(attempt = generation, preview = false) {
     if (!current || disposed || audioStarting || audioResuming) return;
     if (!audio.ready) void restoreOutput();
     if (audio.ready) audioResuming = true; else audioStarting = true;
     audio.setTransmitting(false); audioFailure = ''; render();
     try {
+      if (preview && !audio.ready && win.navigator.permissions?.query && !await deviceGuides.microphone.beforeRequest()) return;
+      if (attempt !== generation || disposed || !current) return;
       await audio.start();
       if (attempt !== generation || disposed || !current || !audio.ready) return;
       deviceGuides.microphone.granted();
@@ -522,11 +545,11 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     const context = composite.getContext('2d'); if (!context) return;
     const isTeacher = config.uid === current.teacherUid;
     const local = cameraStream && localVideo.readyState >= 2 ? (beautyPreview ? localPreview : localVideo) : null;
-    const remote = !remoteScreen.hidden ? remoteScreen : remoteVideo;
-    const remotePicture = !remote.hidden && remote.complete && remote.naturalWidth ? remote : null;
+    const remotePicture = !remoteVideo.hidden && remoteVideo.complete && remoteVideo.naturalWidth ? remoteVideo : null;
     const tiles = [
       { source: isTeacher ? local : remotePicture, label: `${current.teacherName} · 老师` },
       { source: isTeacher ? remotePicture : local, label: `${current.studentName} · 学员` },
+      { source: isTeacher && !remoteScreen.hidden && remoteScreen.complete && remoteScreen.naturalWidth ? remoteScreen : null, label: '学员屏幕' },
     ].filter(tile => tile.source);
     const height = 180 * Math.max(1, tiles.length);
     if (composite.height !== height) composite.height = height;
@@ -662,17 +685,17 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
         : cause?.message || '桌面悬浮未能开启，请点击重新打开悬浮窗。';
     } finally { if (attempt === generation) { pipPending = false; render(); } }
   }
-  function release(preserve?: LessonDesktopReservation) {
+  function release(preserve?: LessonDesktopReservation, entryScreen?: LessonEntryScreen) {
     outputRetry.hidden = true;
     recoverCamera.clear(); recoverAudio.clear();
     deviceGuides.microphone.hide(); deviceGuides.camera.hide();
     for (const reservation of reservations) if (reservation !== preserve) cancelDesktop(reservation);
     generation++; cameraStarting = false; audioStarting = false; audioResuming = false; pipPending = false;
-    authoritativePeer = ''; negotiatedFlow = false; screen?.stop(); stopCamera(); audio.stop(); clearRemote(); closeDesktop();
+    authoritativePeer = ''; negotiatedFlow = false; screen?.stop(entryScreen); stopCamera(); audio.stop(); clearRemote(); closeDesktop();
   }
-  function stop(preserve?: LessonDesktopReservation) {
+  function stop(preserve?: LessonDesktopReservation, entryScreen?: LessonEntryScreen) {
     dismissExit(); beautyExpanded = false;
-    release(preserve); current = null; connected = false; peerOnline = false; root.hidden = true;
+    release(preserve, entryScreen); current = null; connected = false; peerOnline = false; root.hidden = true;
   }
   function dismissExit() {
     exitLessonId = ''; exitOverlay.hidden = true;
@@ -767,6 +790,9 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
   const resize = () => { if (position && !pip) place(position); };
   win.addEventListener('resize', resize);
   function captureFrame() {
+    const tick = win.performance.now();
+    if (captureTimerWindow.document.hidden && tick - lastCameraTick < VIDEO_INTERVAL - 3) return;
+    lastCameraTick = tick;
     renewCameraWindow();
     if (!current || disposed || !cameraStream || localVideo.readyState < 2) return;
     const frame = localCameraFrame();
@@ -782,10 +808,14 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     try {
       let data = '';
       let quality = jpegQuality;
-      // Keep a steady cadence within a byte budget instead of queuing large frames.
-      const sizes = [[VIDEO_WIDTH, VIDEO_HEIGHT], [640, 360], [480, 270], [320, 180]];
+      const profileWidth = mode?.profile.width ?? VIDEO_WIDTH;
+      const probe = profileWidth !== lastProfileWidth || now >= nextResolutionProbe;
+      const maxWidth = probe ? profileWidth : lastEncodedWidth;
+      // Hair, foliage and other fine textures can exceed the low-link budget
+      // even at minimum JPEG quality. Send a smaller fresh image in that case.
+      const sizes = [[VIDEO_WIDTH, VIDEO_HEIGHT], [640, 360], [480, 270], [320, 180], [240, 135], [160, 90], [96, 54], [64, 36]];
       for (const [width, height] of sizes) {
-        if (mode && width > mode.profile.width) continue;
+        if (width > maxWidth) continue;
         if (captureCanvas.width !== width) captureCanvas.width = width;
         if (captureCanvas.height !== height) captureCanvas.height = height;
         captureContext ||= captureCanvas.getContext('2d'); if (!captureContext) return;
@@ -801,55 +831,80 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
       if (data.length > limit || data.length > MAX_VIDEO_LENGTH) return;
       const seq = sequence++;
       if (options.send({ type: 'video', lessonId: current._id, seq, data, ...(mode && { ticket: mode.ticket }) })) {
+        lastEncodedWidth = captureCanvas.width; lastProfileWidth = profileWidth;
+        if (probe) nextResolutionProbe = now + 1000;
         if (mode) cameraFlow.sent(seq, data.length + 256);
         captureBudget -= data.length + 256;
         jpegQuality = Math.min(.72, quality + .02);
       }
     } catch { /* Drop an undecoded or oversize frame, never queue stale video. */ }
   }
+  function advanceBackgroundMedia() {
+    // Network and audio events still arrive when the browser throttles a hidden tab's timers.
+    if (current && connected && captureTimerWindow.document.hidden) {
+      captureFrame();
+      screen?.capture();
+    }
+  }
   function startCaptureClock(host: Window) {
     stopCaptureClocks();
     captureTimerWindow = host;
     if (!disposed) {
       captureTimer = host.setInterval(captureFrame, VIDEO_INTERVAL);
-      // A freshly queued camera frame must get a chance to drain before the desktop tests the same socket.
-      screenTimer = host.setInterval(() => screen?.capture(), SCREEN_INTERVAL);
+      // Camera and desktop share the socket. Start the screen clock half a frame later
+      // so healthy simultaneous streams do not repeatedly see the camera's queued bytes.
+      const sampleScreen = () => {
+        if (screen?.capture()) screenRetry = host.setTimeout(() => screen?.capture(), 8);
+      };
+      screenTimer = host.setInterval(() => {
+        host.clearInterval(screenTimer);
+        screenTimer = host.setInterval(sampleScreen, SCREEN_INTERVAL);
+        sampleScreen();
+      }, SCREEN_INTERVAL / 2);
     }
   }
   function stopCaptureClocks() {
     try {
+      captureTimerWindow.clearTimeout(screenRetry);
       captureTimerWindow.clearInterval(captureTimer); captureTimerWindow.clearInterval(screenTimer);
     } catch { /* Its desktop window may already be gone. */ }
   }
   startCaptureClock(win);
-  function showNewestVideo() {
-    if (remotePending || !newestVideo) return;
-    const next = newestVideo; newestVideo = null;
-    if (!cameraFlow.fresh(next.ticket)) return;
-    remotePending = true; decodingTicket = next.ticket;
-    remoteAt = Date.now(); remoteVideo.src = next.data;
-  }
-  const staleTimer = win.setInterval(() => {
-    if (remoteAt && Date.now() - remoteAt > STALE_VIDEO_MS) {
-      remoteReady = false; remoteVideo.removeAttribute('src'); remoteVideo.hidden = true; remotePlaceholder.hidden = false;
-      remotePlaceholder.textContent = peerOnline ? '对方摄像头已暂停' : '等待对方加入'; remoteAt = 0; remotePending = false;
-      render(); showNewestVideo();
-    }
-  }, 300);
-  remoteVideo.addEventListener('load', () => {
+  function markDecodedCamera() {
+    if (!remotePending) return;
     remotePending = false;
     if (current && connected && remoteAt && Date.now() - remoteAt <= STALE_VIDEO_MS && cameraFlow.fresh(decodingTicket)) {
       cameraFlow.displayed(decodingTicket);
       if (!remoteReady) { remoteReady = true; render(); }
     } else if (remoteReady) { remoteReady = false; render(); }
-    showNewestVideo();
+  }
+  function showNewestVideo() {
+    if (!newestVideo) return;
+    if (remotePending && remoteVideo.complete && remoteVideo.naturalWidth) markDecodedCamera();
+    if (remotePending) return;
+    const next = newestVideo; newestVideo = null;
+    if (!cameraFlow.fresh(next.ticket)) return;
+    remotePending = true; decodingTicket = next.ticket;
+    remoteAt = Date.now();
+    if (remoteVideo.getAttribute('src') === next.data && remoteVideo.complete && remoteVideo.naturalWidth) markDecodedCamera();
+    else remoteVideo.src = next.data;
+  }
+  const staleTimer = win.setInterval(() => {
+    if (remoteAt && Date.now() - remoteAt > STALE_VIDEO_MS) {
+      remoteReady = false; remoteVideo.removeAttribute('src'); remoteVideo.hidden = true; remotePlaceholder.hidden = false;
+      remotePlaceholder.textContent = peerOnline ? '暂时没有收到新画面，正在等待…' : '等待对方加入'; remoteAt = 0; remotePending = false;
+      render(); showNewestVideo();
+    }
+  }, 300);
+  remoteVideo.addEventListener('load', () => {
+    markDecodedCamera(); showNewestVideo();
   });
   remoteVideo.addEventListener('error', () => { remoteReady = false; remotePending = false; render(); showNewestVideo(); });
 
   return {
     async start(lesson: LessonMediaRoom, reservation?: LessonDesktopReservation, entryScreen?: LessonEntryScreen) {
       if (disposed) return;
-      stop(reservation); current = lesson;
+      stop(reservation, entryScreen); current = lesson;
       const attempt = generation;
       const screenChoice = screen?.start(lesson, entryScreen);
       openDesktopManually = !!entryScreen;
@@ -862,8 +917,9 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
       remoteName.textContent = `${isTeacher ? lesson.studentName : lesson.teacherName} · ${isTeacher ? '学员' : '老师'}`;
       localTile.dataset.lessonParticipant = isTeacher ? 'teacher' : 'student';
       remoteTile.dataset.lessonParticipant = isTeacher ? 'student' : 'teacher';
-      grid.replaceChildren(...(isTeacher ? [localTile, beautyControls, remoteTile] : [remoteTile, beautyControls, localTile]));
+      grid.replaceChildren(...(isTeacher ? [localTile, beautyControls, remoteTile, screenView.dock] : [remoteTile, beautyControls, localTile]));
       captureBudget = VIDEO_FRAME_TARGET * 2; captureBudgetAt = Date.now(); jpegQuality = .72;
+      lastEncodedWidth = 0; lastProfileWidth = 0; nextResolutionProbe = 0;
       leave.textContent = config.uid === lesson.teacherUid ? '结束上课' : '离开课堂'; render();
       if (reservation) void adoptDesktop(reservation); else if (!openDesktopManually) void openDesktop();
       if (screenChoice) {
@@ -873,14 +929,15 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
         await screenChoice;
       }
       if (attempt !== generation || disposed || current?._id !== lesson._id) return;
-      await Promise.all([startAudio(), startCamera()]);
+      const previewDevices = !screenChoice;
+      await Promise.all([startAudio(attempt, previewDevices), startCamera(attempt, previewDevices)]);
     },
     receive(message: any) {
       if (disposed || !current) return;
       if (message.type === 'peer') {
         peerOnline = !!message.online;
         if (typeof message.cameraFlow === 'boolean') negotiatedFlow = message.cameraFlow;
-        screen?.setPeerOnline(peerOnline, message.streamId, message.screenFlow);
+        screen?.setPeerOnline(peerOnline, message.streamId, message.screenFlow, message.screenModes);
         if (!peerOnline || (message.streamId && authoritativePeer !== message.streamId)) clearRemote();
         authoritativePeer = peerOnline ? message.streamId || authoritativePeer : '';
         render(); return;
@@ -891,7 +948,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
       if (authoritativePeer && message.streamId !== authoritativePeer) return;
       if (negotiatedFlow && !peerOnline) return;
       if (message.type === 'camera-window') {
-        if (negotiatedFlow) { cameraFlow.acceptWindow(message.seq, message.level, message.seen); renewCameraWindow(); }
+        if (negotiatedFlow) { cameraFlow.acceptWindow(message.seq, message.level, message.seen); renewCameraWindow(); advanceBackgroundMedia(); }
         return;
       }
       if (message.type === 'video') {
@@ -912,6 +969,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
         if (message.seq <= remoteAudioSequence) return;
         remoteAudioSequence = message.seq;
         if (!separateCallActive && cameraFlow.acceptSpeech(message.ticket)) audio.receive(message.seq, message.data);
+        advanceBackgroundMedia();
       }
     },
     setConnected(value: boolean) {
@@ -938,11 +996,12 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
       if (disposed) return;
       stop(); disposed = true;
       win.removeEventListener('onebyone:voice-audio-change', syncCallAudio);
-      deviceGuides.microphone.dispose(); deviceGuides.camera.dispose();
+      deviceGuides.dispose();
       doc.removeEventListener('visibilitychange', checkDevices);
       win.removeEventListener('pageshow', checkDevices); win.removeEventListener('focus', checkDevices);
       win.navigator.mediaDevices?.removeEventListener?.('devicechange', checkDevices);
       screen?.dispose();
+      screenView.dispose();
       stopCaptureClocks();
       win.clearInterval(staleTimer);
       win.removeEventListener('resize', resize); root.remove();

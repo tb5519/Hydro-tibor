@@ -3,7 +3,7 @@ import { LessonCameraFlow } from './camera_flow';
 export interface LessonScreenRoom { _id: string; teacherUid: number; studentUid: number }
 export interface LessonEntryScreen {
   room: LessonScreenRoom;
-  selection: Promise<MediaStream>;
+  selection: Promise<MediaStream | null>;
   cancel(): void;
 }
 function selectMonitor() {
@@ -31,13 +31,15 @@ export interface LessonScreenSnapshot {
 }
 interface ScreenOptions {
   send(message: any): boolean;
+  openGuide(options: { onConfirm(): void; onSkip(): void; previewLessonDevices: boolean }): { close(): void };
   canSendPicture?(): boolean;
   preparePicture?(data: string): Promise<() => void>;
   onChange(): void;
 }
 type ScreenState = 'sharing' | 'stopped' | 'declined';
 
-export const SCREEN_INTERVAL = 125;
+export const SCREEN_INTERVAL = 40;
+type ScreenMode = 'legacy' | 'preview' | 'detail';
 const MAX_FRAME = 262144;
 const BYTES_PER_SECOND = 1024 * 1024;
 const TARGET_FRAME = Math.floor(BYTES_PER_SECOND / 8) - 256;
@@ -46,6 +48,18 @@ const screenProfiles = [
   { width: 1280, height: 720, fps: 4, bytes: 14000 },
   { width: 1280, height: 720, fps: 6, bytes: 36000 },
   { width: 1280, height: 720, fps: 8, bytes: TARGET_FRAME },
+];
+const previewProfiles = [
+  { width: 320, height: 180, fps: 1, bytes: 5000 },
+  { width: 480, height: 270, fps: 2, bytes: 9000 },
+  { width: 480, height: 270, fps: 2, bytes: 11000 },
+  { width: 480, height: 270, fps: 2, bytes: 12000 },
+];
+const detailProfiles = [
+  { width: 480, height: 270, fps: 5, bytes: 7000 },
+  { width: 960, height: 540, fps: 12, bytes: 16000 },
+  { width: 1280, height: 720, fps: 20, bytes: 28000 },
+  { width: 1280, height: 720, fps: 25, bytes: 44000 },
 ];
 const STALE_MS = 1800;
 const HEARTBEAT_MS = 2000;
@@ -65,6 +79,8 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
   let peerStream = '';
   const retiredStreams = new Set<string>();
   let stream: MediaStream | null = null;
+  let preparedEntry: LessonEntryScreen | undefined;
+  let activeChoice: LessonEntryScreen | undefined;
   let starting = false;
   let choosingAtEntry = false;
   let entryRetry = false;
@@ -85,9 +101,16 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
   let budget = TARGET_FRAME * 2;
   let budgetAt = Date.now();
   let quality = .8;
+  let fittedWidth = 0;
+  let previousProfile: typeof screenProfiles[number] | undefined;
+  let reprobeAt = 0;
   let lastControl = -Infinity;
   let serverFlow = false;
   let peerFlow = false;
+  let supportsModes = false;
+  let mode: ScreenMode = 'legacy';
+  let constraintUpdate: Promise<void> = Promise.resolve();
+  let appliedFps = 0;
   const flow = new LessonCameraFlow(() => window.performance.now(), screenProfiles);
   let pendingPicture: { data: string; ticket: number } | null = null;
   let decoding: object | null = null;
@@ -96,11 +119,27 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
   const learner = () => !!current && config.uid === current.studentUid;
   const available = () => !!current && !disposed && connected && peerOnline;
   const notify = () => { if (!disposed) options.onChange(); };
+  function selectMode(next: ScreenMode) {
+    if (next !== mode) reprobeAt = 0;
+    mode = next;
+    flow.setProfiles(next === 'preview' ? previewProfiles : next === 'detail' ? detailProfiles : screenProfiles);
+    const track = stream?.getVideoTracks()[0];
+    const fps = remoteWatching ? (next === 'detail' ? 25 : next === 'legacy' ? 8 : 2) : 2;
+    if (!track?.applyConstraints || appliedFps === fps) return;
+    appliedFps = fps;
+    constraintUpdate = constraintUpdate.then(async () => {
+      if (stream?.getVideoTracks()[0] !== track || appliedFps !== fps) return;
+      try { await track.applyConstraints({ width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: fps, max: fps } }); }
+      catch { /* Keep the authorized track. The encoder also caps the cadence. */ }
+    });
+  }
   function send(message: any) {
     if (!available()) return false;
     const advertise = serverFlow && (message.type === 'screen-view' && message.watching
       || message.type === 'screen-state' && message.state === 'sharing');
-    try { return options.send({ ...message, ...(advertise && { flow: true }), lessonId: current!._id }); } catch { return false; }
+    const viewMode = supportsModes && message.type === 'screen-view' && message.watching
+      ? { mode: mode === 'detail' ? 'detail' : 'preview' } : {};
+    try { return options.send({ ...message, ...viewMode, ...(advertise && { flow: true }), lessonId: current!._id }); } catch { return false; }
   }
   function clearRemote() {
     remoteSource = null; remoteAt = 0; remoteSequence = -1;
@@ -117,8 +156,10 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
     if (!flow.fresh(picture.ticket)) return;
     const publish = (display?: () => void) => {
       if (!flow.fresh(picture.ticket)) return;
+      const firstPicture = !remoteSource;
       display?.(); flow.displayed(picture.ticket);
-      remoteSource = picture.data; remoteAt = Date.now(); notify();
+      remoteSource = picture.data; remoteAt = Date.now();
+      if (firstPicture || !display) notify();
     };
     if (!options.preparePicture) { publish(); return; }
     decoding = picture;
@@ -147,12 +188,13 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
     }
   }
   function detachStream() {
-    const previous = stream; stream = null;
+    const previous = stream; stream = null; appliedFps = 0;
     previous?.getTracks().forEach(track => track.stop());
     video.srcObject = null;
   }
   function stopSharing(state: ScreenState = 'stopped') {
     generation++; starting = false; choosingAtEntry = false; entryRetry = false; detachStream(); remoteWatching = false;
+    activeChoice?.cancel(); activeChoice = undefined;
     clearRemote();
     dismissed = true; needsPageAuthorization = false; permissionHelp = false;
     if (learner()) report(state);
@@ -160,10 +202,11 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
   }
   function reset() {
     generation++; starting = false; choosingAtEntry = false; entryRetry = false; detachStream();
+    activeChoice?.cancel(); activeChoice = undefined;
     watching = false; pendingView = false; remoteWatching = false; dismissed = false; peerSharing = false;
     error = ''; needsPageAuthorization = false; permissionHelp = false; pendingState = null;
     clearRemote(); peerStream = ''; retiredStreams.clear();
-    connected = false; peerOnline = false; serverFlow = false; lastControl = -Infinity;
+    connected = false; peerOnline = false; serverFlow = false; supportsModes = false; selectMode('legacy'); lastControl = -Infinity;
     lastCapture = -Infinity; budget = TARGET_FRAME * 2; budgetAt = Date.now(); quality = .8;
   }
   function validPeer(message: any) {
@@ -179,7 +222,7 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
   }
   function viewCamera(message = '') {
     const hadView = watching || !!remoteSource || pendingView;
-    watching = false; peerSharing = false; clearRemote();
+    watching = false; peerSharing = false; selectMode(supportsModes ? 'preview' : 'legacy'); clearRemote();
     error = message; needsPageAuthorization = false;
     if (teacher() && hadView) { pendingView = true; announce(); }
     notify();
@@ -193,24 +236,65 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
       if (remoteSource) return '正在查看学员的整个电脑屏幕。';
       return peerSharing ? '正在接收学员屏幕…' : '已请求学员共享整个屏幕，等待学员授权。';
     }
-    if (starting) return '在弹出的窗口中选择整个屏幕，然后确认共享。也可以取消后继续上课。';
+    if (starting) return '按图示选择整个屏幕，或者点击「暂时跳过」继续上课。';
     if (stream) return connected && peerOnline && remoteWatching
       ? '正在共享整个电脑屏幕，老师可见；你可以随时停止。' : '本节课已获屏幕授权。老师查看时才会发送画面，你可以随时停止。';
     return remoteWatching && !dismissed ? '老师申请查看你的整个电脑屏幕，请点击后选择「整个屏幕」。' : '';
   }
 
+  function guidedChoice(room: LessonScreenRoom, previewLessonDevices: boolean): LessonEntryScreen {
+    let closed = false;
+    let requested = false;
+    let selected: MediaStream | null = null;
+    let guide: { close(): void } | undefined;
+    let finish: (value: MediaStream | null) => void;
+    const selection = new Promise<MediaStream | null>((resolve, reject) => {
+      finish = resolve;
+      guide = options.openGuide({ previewLessonDevices,
+        onConfirm() {
+          if (closed || requested) return;
+          requested = true;
+          // Run in the final button's click handler, before any promise/await.
+          try {
+            selectMonitor().then(value => {
+              if (closed) { value.getTracks().forEach(track => track.stop()); return; }
+              selected = value; resolve(value);
+            }, reject);
+          } catch (cause) { reject(cause); }
+        },
+        onSkip() { if (!requested && !closed) { closed = true; resolve(null); } },
+      });
+    });
+    // The preview may finish before the class join request does.
+    selection.then(() => guide?.close(), () => guide?.close());
+    const choice = { room: { ...room }, selection, cancel() {
+      guide?.close();
+      if (preparedEntry === choice) preparedEntry = undefined;
+      if (closed) return;
+      closed = true; selected?.getTracks().forEach(track => track.stop()); finish(null);
+    } };
+    return choice;
+  }
+  function cancelTeacherRequest() {
+    if (!starting || choosingAtEntry) return;
+    generation++; starting = false; activeChoice?.cancel(); activeChoice = undefined;
+  }
   async function authorize(entry?: LessonEntryScreen) {
     if (disposed || !learner() || starting || stream) return;
     const atEntry = !!entry || entryRetry;
     if (!atEntry && (!available() || !remoteWatching || dismissed)) return;
     const attempt = ++generation; const lessonId = current!._id;
     starting = true; choosingAtEntry = atEntry; entryRetry = false; error = ''; permissionHelp = false; needsPageAuthorization = false;
+    const choice = entry || guidedChoice(current!, false); activeChoice = choice;
     try {
-      const selection = entry ? entry.selection : selectMonitor();
       notify();
-      const selected = await selection;
+      const selected = await choice.selection;
       if (disposed || attempt !== generation || current?._id !== lessonId || (!atEntry && (!available() || !remoteWatching || dismissed))) {
-        selected.getTracks().forEach(track => track.stop()); return;
+        choice.cancel(); return;
+      }
+      if (!selected) {
+        if (remoteWatching) { dismissed = true; remoteWatching = false; report('declined'); }
+        return;
       }
       const track = selected.getVideoTracks()[0];
       let surface: string | undefined;
@@ -223,7 +307,7 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
         throw new Error('请选择「整个屏幕」，不能选择单个窗口或浏览器标签页。');
       }
       selected.getAudioTracks().forEach(item => item.stop());
-      stream = selected; video.srcObject = selected;
+      stream = selected; video.srcObject = selected; reprobeAt = 0; selectMode(mode);
       track.addEventListener('ended', () => {
         if (stream !== selected) return;
         error = '屏幕共享已停止。'; stopSharing();
@@ -243,24 +327,23 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
       entryRetry = atEntry || permissionHelp;
       if (atEntry && permissionHelp) error = '已进入课堂，本次尚未共享屏幕。';
     } finally {
+      if (activeChoice === choice) activeChoice = undefined;
       if (attempt === generation) { starting = false; choosingAtEntry = false; notify(); }
     }
   }
 
   return {
-    // Only the learner's join click opens this picker. Hold its result until
-    // the server confirms the same class and both participant identities.
+    // Show the preview on an explicit join. A separate, final learner click
+    // opens the native picker. Only the confirmed class may adopt the result.
     prepareEntryScreen(room: LessonScreenRoom): LessonEntryScreen | undefined {
       if (disposed || current || !room?._id || room.studentUid !== config.uid || room.teacherUid === config.uid
         || !window.isSecureContext || !navigator.mediaDevices?.getDisplayMedia) return;
-      const selection = (async () => selectMonitor())();
-      // The chooser can settle before the asynchronous class join has returned.
-      selection.catch(() => {});
-      return { room: { ...room }, selection, cancel() {
-        void selection.then(value => value.getTracks().forEach(track => track.stop()), () => {});
-      } };
+      preparedEntry?.cancel();
+      preparedEntry = guidedChoice(room, true); return preparedEntry;
     },
     start(room: LessonScreenRoom, entry?: LessonEntryScreen) {
+      if (preparedEntry !== entry) preparedEntry?.cancel();
+      preparedEntry = undefined;
       reset(); current = null;
       if (!disposed && room && typeof room._id === 'string' && room._id
         && room.teacherUid !== room.studentUid && [room.teacherUid, room.studentUid].includes(config.uid)) current = room;
@@ -271,29 +354,34 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
       }
       return authorize(entry);
     },
-    stop() { reset(); current = null; notify(); },
-    dispose() { if (disposed) return; reset(); current = null; disposed = true; },
+    stop(preserve?: LessonEntryScreen) { if (preparedEntry !== preserve) preparedEntry?.cancel(); reset(); current = null; notify(); },
+    dispose() { if (disposed) return; preparedEntry?.cancel(); reset(); current = null; disposed = true; },
     setConnected(value: boolean) {
       if (disposed) return;
       const next = !!value && !!current;
       if (connected === next) return;
       connected = next;
       if (!connected) {
-        if (starting && !choosingAtEntry) { generation++; starting = false; }
+        cancelTeacherRequest();
         // The controller fences the departed socket. Bind the replacement peer
         // from the next authenticated ready/peer message, including reused tabs.
         peerStream = ''; retiredStreams.clear();
-        peerOnline = false; remoteWatching = false; peerSharing = false; clearRemote();
+        peerOnline = false; remoteWatching = false; peerSharing = false; selectMode(supportsModes ? 'preview' : 'legacy'); clearRemote();
       } else announce();
       notify();
     },
-    setPeerOnline(value: boolean, streamId?: string, supportsFlow?: boolean) {
+    setPeerOnline(value: boolean, streamId?: string, supportsFlow?: boolean, screenModes?: boolean) {
       if (disposed || !current) return;
       if (typeof supportsFlow === 'boolean') serverFlow = supportsFlow;
+      if (typeof screenModes === 'boolean') {
+        supportsModes = screenModes;
+        if (teacher() && !watching) selectMode(supportsModes ? 'preview' : 'legacy');
+      }
       const nextStream = typeof streamId === 'string' && streamId.length <= 96 ? streamId : '';
       const changed = !!nextStream && !!peerStream && nextStream !== peerStream;
       if (changed) {
-        retiredStreams.add(peerStream); clearRemote(); peerSharing = false; remoteWatching = false; dismissed = false;
+        cancelTeacherRequest();
+        retiredStreams.add(peerStream); clearRemote(); peerSharing = false; remoteWatching = false; selectMode(supportsModes ? 'preview' : 'legacy'); dismissed = false;
       }
       // This method is fed only authoritative ready/peer bindings, never media
       // payloads. A formerly retired tab may legitimately own a fresh lease.
@@ -302,11 +390,18 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
       const wasOnline = peerOnline;
       peerOnline = !!value && connected;
       if (!peerOnline) {
-        if (starting && !choosingAtEntry) { generation++; starting = false; }
-        remoteWatching = false; peerSharing = false; clearRemote();
+        cancelTeacherRequest();
+        remoteWatching = false; peerSharing = false; selectMode(supportsModes ? 'preview' : 'legacy'); clearRemote();
       }
       if (peerOnline && (!wasOnline || changed)) announce();
       notify();
+    },
+    setExpanded(expanded: boolean) {
+      if (disposed || !teacher() || !watching || !supportsModes) return;
+      const next = expanded ? 'detail' : 'preview';
+      if (next === mode) return;
+      selectMode(next);
+      announce(); requestScreenWindow();
     },
     toggleView() {
       if (disposed || !teacher()) return;
@@ -333,14 +428,15 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
       if (!validPeer(message)) return;
       if (learner() && message.type === 'screen-view' && typeof message.watching === 'boolean') {
         if (!message.watching) {
-          remoteWatching = false; dismissed = false;
+          remoteWatching = false; dismissed = false; selectMode(supportsModes ? 'preview' : 'legacy');
           clearRemote();
-          if (starting && !choosingAtEntry) { generation++; starting = false; }
+          cancelTeacherRequest();
           error = ''; needsPageAuthorization = false; notify(); return;
         }
         if (dismissed) { if (pendingState) report(pendingState); return; }
         if (!remoteWatching) { error = ''; needsPageAuthorization = false; }
         remoteWatching = true; peerFlow = serverFlow && message.flow === true;
+        selectMode(message.mode === 'preview' || message.mode === 'detail' ? message.mode : 'legacy');
         if (stream) report('sharing');
         notify(); return;
       }
@@ -376,25 +472,34 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
       }
       if (available() && now - lastControl >= HEARTBEAT_MS && (teacher() ? watching || pendingView : !!stream || !!pendingState)) announce();
       requestScreenWindow();
-      if (!learner() || !available() || !remoteWatching || !stream || starting || video.readyState < 2 || now - lastCapture < SCREEN_INTERVAL - 1) return;
-      if (options.canSendPicture?.() === false) return;
-      const mode = peerFlow ? flow.nextPicture() : undefined;
-      if (peerFlow && !mode) return;
+      if (!learner() || !available() || !remoteWatching || !stream || starting || video.readyState < 2) return;
+      if (!peerFlow && now - lastCapture < (mode === 'detail' ? SCREEN_INTERVAL : mode === 'preview' ? 500 : 125) - 1) return;
+      if (options.canSendPicture?.() === false) return mode === 'detail';
+      const fallbackPreview = mode === 'preview' && !peerFlow;
+      const picture = peerFlow ? flow.nextPicture() : undefined;
+      if (peerFlow && !picture) return;
       lastCapture = now;
       const sourceWidth = video.videoWidth; const sourceHeight = video.videoHeight;
       if (!sourceWidth || !sourceHeight) return;
       budget = Math.min(TARGET_FRAME * 2, budget + Math.max(0, now - budgetAt) * BYTES_PER_SECOND / 1000); budgetAt = now;
-      const limit = Math.min(mode?.profile.bytes ?? TARGET_FRAME, MAX_FRAME, Math.floor(budget) - 256);
+      const limit = Math.min(picture?.profile.bytes ?? (fallbackPreview ? 12000 : TARGET_FRAME), MAX_FRAME, Math.floor(budget) - 256);
       if (limit < 2048) return;
       try {
         context ||= canvas.getContext('2d'); if (!context) return;
         let data = ''; let nextQuality = quality;
-        const sizes = mode ? [[1280, 720], [960, 540], [640, 360], [480, 270], [320, 180], [240, 135]] : [[1280, 720], [960, 540], [640, 360]];
+        const profile = picture?.profile;
+        const probe = now >= reprobeAt || profile !== previousProfile;
+        const ceiling = probe ? (profile?.width ?? (fallbackPreview ? 480 : 1280)) : fittedWidth;
+        let selectedWidth = 0;
+        const sizes = picture || fallbackPreview ? [[1280, 720], [960, 540], [640, 360], [480, 270], [320, 180], [240, 135]] : [[1280, 720], [960, 540], [640, 360]];
         for (const [maxWidth, maxHeight] of sizes) {
-          if (mode && maxWidth > mode.profile.width) continue;
+          if (maxWidth > ceiling) continue;
+          selectedWidth = maxWidth;
           const ratio = Math.min(maxWidth / sourceWidth, maxHeight / sourceHeight, 1);
-          canvas.width = Math.max(1, Math.floor(sourceWidth * ratio));
-          canvas.height = Math.max(1, Math.floor(sourceHeight * ratio));
+          const width = Math.max(1, Math.floor(sourceWidth * ratio));
+          const height = Math.max(1, Math.floor(sourceHeight * ratio));
+          if (canvas.width !== width) canvas.width = width;
+          if (canvas.height !== height) canvas.height = height;
           context.drawImage(video, 0, 0, canvas.width, canvas.height);
           for (let attempt = 0; attempt < 5; attempt++) {
             data = canvas.toDataURL('image/jpeg', nextQuality);
@@ -406,8 +511,10 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
         }
         if (data.length > limit || !data.startsWith('data:image/jpeg;base64,')) return;
         const seq = sequence++;
-        if (send({ type: 'screen', seq, data, ...(mode && { ticket: mode.ticket }) })) {
-          if (mode) flow.sent(seq, data.length);
+        if (send({ type: 'screen', seq, data, ...(picture && { ticket: picture.ticket }) })) {
+          if (picture) flow.sent(seq, data.length);
+          fittedWidth = selectedWidth; previousProfile = profile;
+          if (probe) reprobeAt = now + 1000;
           budget -= data.length + 256; quality = Math.min(.85, nextQuality + .02);
         }
       } catch { /* Drop undecoded or oversize frames; never queue an old desktop. */ }

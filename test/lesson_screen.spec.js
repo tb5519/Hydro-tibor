@@ -34,7 +34,7 @@ function fixture(t, options = {}) {
     const dom = new JSDOM('<main>课堂</main>', { url: 'https://onebyone.test/', pretendToBeVisual: true });
     const { window } = dom;
     const sent = []; const captures = []; const streams = []; const encodes = []; const draws = [];
-    const resolvers = [];
+    const resolvers = []; const previews = [];
     let changes = 0; let now = 1000000; let blocked = false; let userMediaCalls = 0;
     function stream() {
         const surface = Object.hasOwn(options, 'surface') ? options.surface : 'monitor';
@@ -95,13 +95,19 @@ function fixture(t, options = {}) {
     });
     const screen = module.exports.mountLessonScreen({ uid: options.teacher ? lesson.teacherUid : lesson.studentUid }, {
         send(message) { if (blocked) return false; sent.push(message); return true; },
+        openGuide(settings) {
+            const preview = { ...settings, closed: false, close() { this.closed = true; } };
+            previews.push(preview);
+            if (!options.manualPreview) settings.onConfirm();
+            return preview;
+        },
         canSendPicture: options.canSendPicture,
         preparePicture: options.preparePicture,
         onChange() { changes++; },
     });
     screen.start(lesson); screen.setConnected(true); screen.setPeerOnline(true);
     t.after(() => { screen.dispose(); window.close(); });
-    return { screen, window, sent, captures, streams, encodes, draws, resolve: () => resolvers.shift()?.(),
+    return { screen, window, sent, captures, streams, encodes, draws, previews, resolve: () => resolvers.shift()?.(),
         advance(ms) { now += ms; }, block(value) { blocked = value; },
         get changes() { return changes; }, get userMediaCalls() { return userMediaCalls; } };
 }
@@ -189,12 +195,14 @@ it('publishes only fresh decoded desktop images and cancels pending decodes on a
     assert.deepEqual(displayed, [latest]); assert.equal(f.screen.snapshot().remoteSource, null);
 });
 
-it('a request alone keeps devices idle, then an explicit learner click synchronously opens the entire-screen picker', async t => {
-    const f = fixture(t);
+it('a teacher request keeps devices idle until a learner reviews the steps and confirms in a fresh click', async t => {
+    const f = fixture(t, { manualPreview: true });
     await f.screen.startSharing(); assert.equal(f.captures.length, 0, 'cannot share without teacher request');
     f.screen.receive(request());
     assert.equal(f.captures.length, 0); assert.equal(f.screen.snapshot().requested, true);
     const pending = f.screen.startSharing();
+    assert.equal(f.captures.length, 0); assert.equal(f.previews[0].previewLessonDevices, false);
+    f.previews[0].onConfirm();
     assert.equal(f.captures.length, 1, 'picker call must retain transient click activation');
     await pending;
     assert.equal(f.captures[0].audio, false);
@@ -202,6 +210,21 @@ it('a request alone keeps devices idle, then an explicit learner click synchrono
     assert.equal(f.screen.snapshot().sharing, true);
     assert(f.sent.some(message => message.type === 'screen-state' && message.state === 'sharing'));
     assert.equal(f.userMediaCalls, 0);
+});
+
+it('skipping the entry walkthrough opens no device, and withdrawn or expired requests cannot open a picker', async t => {
+    const f = fixture(t, { manualPreview: true }); f.screen.stop();
+    const entry = f.screen.prepareEntryScreen(lesson);
+    assert.equal(f.previews[0].previewLessonDevices, true);
+    const admitted = f.screen.start(lesson, entry); f.previews[0].onSkip(); await admitted;
+    assert.equal(f.screen.snapshot().starting, false); assert.equal(f.screen.snapshot().sharing, false);
+    f.screen.setConnected(true); f.screen.setPeerOnline(true); f.screen.receive(request());
+    const pending = f.screen.startSharing(); const guide = f.previews.at(-1);
+    f.screen.receive(request(false)); await pending;
+    assert.equal(guide.closed, true); guide.onConfirm(); assert.equal(f.captures.length, 0);
+    f.screen.stop(); f.screen.prepareEntryScreen(lesson); f.screen.stop();
+    assert.equal(f.previews.at(-1).closed, true);
+    f.previews.at(-1).onConfirm(); assert.equal(f.captures.length, 0);
 });
 
 it('a join picker resolving after cancellation or for different participants releases its desktop track', async t => {
@@ -487,4 +510,52 @@ it('a temporarily blocked return-to-camera control is retried once after recover
     assert.equal(f.sent.filter(message => message.type === 'screen-view' && !message.watching).length, 1);
     for (let n = 0; n < 3; n++) { f.advance(2100); f.screen.capture(); }
     assert.equal(f.sent.filter(message => message.type === 'screen-view' && !message.watching).length, 1);
+});
+
+it('sends a low-rate preview only after a teacher request and changes to 25 fps without asking the learner to share again', async t => {
+    const teacher = fixture(t, { teacher: true }); const learner = fixture(t);
+    teacher.screen.setPeerOnline(true, 'student-tab-A', true, true);
+    learner.screen.setPeerOnline(true, 'teacher-tab-A', true, true);
+    teacher.screen.toggleView();
+    function latestView() {
+        return teacher.sent.filter(message => message.type === 'screen-view').at(-1);
+    }
+    assert.equal(latestView().mode, 'preview');
+    learner.screen.receive(request(true, { mode: latestView().mode, flow: true }));
+    await learner.screen.startSharing();
+    let serial = 0;
+    function countFrames() {
+        const before = learner.sent.filter(msg => msg.type === 'screen').length;
+        const pictures = [];
+        for (let i = 0; i < 25; i++) {
+            const last = learner.sent.filter(msg => msg.type === 'screen').at(-1);
+            if (i % 4 === 0) learner.screen.receive({ type: 'screen-window', lessonId: lesson._id, uid: lesson.teacherUid,
+                streamId: 'teacher-tab-A', seq: ++serial, level: 3, seen: last?.seq });
+            learner.screen.capture(); pictures.push(learner.encodes.at(-1)?.width || 0); learner.advance(40);
+        }
+        return { frames: learner.sent.filter(msg => msg.type === 'screen').length - before, width: Math.max(...pictures) };
+    }
+    const preview = countFrames(); assert.equal(preview.frames, 2); assert.equal(preview.width, 480);
+    teacher.screen.setExpanded(true); assert.equal(latestView().mode, 'detail');
+    learner.screen.receive(request(true, { mode: 'detail', flow: true }));
+    const detail = countFrames(); assert.equal(detail.frames, 25); assert.equal(detail.width, 1280);
+    teacher.screen.setExpanded(false); assert.equal(latestView().mode, 'preview');
+    learner.screen.receive(request(true, { mode: 'preview', flow: true }));
+    assert(countFrames().frames <= 2);
+    learner.screen.receive(request(false)); assert.equal(countFrames().frames, 0);
+    assert.equal(learner.captures.length, 1);
+});
+
+it('reuses a fitting screen size between full-resolution probes and recovers detail when the picture simplifies', async t => {
+    let textured = true;
+    const f = fixture(t, { encode(width) { return textured && width > 960 ? 'x'.repeat(150000) : jpeg; } });
+    f.screen.receive(request(true, { mode: 'detail' })); await f.screen.startSharing();
+    f.screen.capture();
+    assert(f.encodes.some(x => x.width === 1280));
+    assert.equal(f.encodes.at(-1).width, 960);
+    textured = false; f.encodes.length = 0;
+    for (let n = 0; n < 20; n++) { f.advance(40); f.screen.capture(); }
+    assert(f.encodes.length && f.encodes.every(x => x.width === 960));
+    f.advance(300); f.screen.capture();
+    assert.equal(f.encodes.at(-1).width, 1280);
 });

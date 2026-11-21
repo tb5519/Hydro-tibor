@@ -24,6 +24,10 @@ async function fixture(t, options = {}) {
     const actions = [];
     const unreachable = new Set();
     const httpServer = http.createServer(async (request, response) => {
+        if (options.texturedCamera && request.url === '/camera-scene.jpg') {
+            response.setHeader('Content-Type', 'image/jpeg');
+            fs.createReadStream(path.join(__dirname, '../examples/editor-themes/wind-summer-demo/background.jpg')).pipe(response); return;
+        }
         if (request.url === '/classroom.js') {
             response.setHeader('Content-Type', 'text/javascript'); response.end(client); return;
         }
@@ -56,6 +60,16 @@ async function fixture(t, options = {}) {
             <button id="start">Enter classroom</button><script src="/classroom.js"></script><script>
             const expectedImages = new Map(); window.displayed = []; window.audioPackets = 0; window.lastAudioAt = 0;
             window.audioPlayed = 0; window.lastPlayableAt = 0;
+            if (${!!options.throttleHidden}) {
+                // Keep real visibility/network events while making background camera clocks
+                // as restrictive as a suspended interval in a silent tab.
+                const interval = window.setInterval.bind(window);
+                window.skippedCameraTicks = 0;
+                window.setInterval = (callback, ms, ...args) => interval(() => {
+                    if (ms < 1000 && document.hidden && window.holdHiddenClock) { window.skippedCameraTicks++; return; }
+                    callback(...args);
+                }, ms);
+            }
             window.AudioWorkletNode = class extends AudioWorkletNode {
                 constructor(...args) {
                     super(...args);
@@ -79,25 +93,40 @@ async function fixture(t, options = {}) {
             }
             if (${!!options.complexScreen}) navigator.mediaDevices.getDisplayMedia = async () => {
                 const canvas = document.createElement('canvas'); canvas.width = 1280; canvas.height = 720;
-                const ctx = canvas.getContext('2d'); const texture = ctx.createImageData(680, 500);
+                const ctx = canvas.getContext('2d'); const texture = ctx.createImageData(${options.screenModes ? '180, 125' : '680, 500'});
                 let seed = 91;
                 for (let i = 0; i < texture.data.length; i += 4) {
                     seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
                     texture.data[i] = seed >>> 24; texture.data[i + 1] = (seed >>> 16) & 255;
                     texture.data[i + 2] = (seed >>> 8) & 255; texture.data[i + 3] = 255;
                 }
-                const stream = canvas.captureStream(8); const track = stream.getVideoTracks()[0];
+                const fps = ${options.screenModes ? 30 : 8};
+                const stream = canvas.captureStream(fps); const track = stream.getVideoTracks()[0];
                 const originalSettings = track.getSettings.bind(track);
                 track.getSettings = () => ({ ...originalSettings(), displaySurface: 'monitor' });
                 screenCaptureTracks.push(track);
                 function paint() {
                     if (track.readyState === 'ended') return;
                     ctx.fillStyle = '#f1f5f9'; ctx.fillRect(0, 0, 1280, 720);
-                    ctx.putImageData(texture, 0, 40);
+                    if (${!options.screenModes || !!options.texturedDesktop}) ctx.putImageData(texture, 0, 40);
+                    else {
+                        ctx.fillStyle = '#e5ecf2'; ctx.fillRect(16, 62, 710, 470);
+                        ctx.fillStyle = '#233a51'; ctx.font = '22px monospace';
+                        ['score = 0', 'for star in stars:', '    if player.touches(star):', '        score += 1', 'print(score)']
+                            .forEach((line, row) => ctx.fillText(line, 42, 115 + 43 * row));
+                    }
+                    if (${!!options.screenModes}) {
+                        ctx.fillStyle = '#2e8192'; ctx.fillRect(210 + Math.floor(Date.now() / 33) % 500, 300, 82, 82);
+                    }
                     ctx.fillStyle = '#172554'; ctx.font = '18px monospace';
-                    for (let i = 0; i < 26; i++) ctx.fillText('line ' + i + '   print(score)', 795, 50 + i * 24);
+                    if (${options.screenModes && !options.texturedDesktop ? 'true' : 'false'}) {
+                        ctx.fillText('Output', 795, 95);
+                        ctx.fillText('Score: ' + (Math.floor(Date.now() / 400) % 100), 795, 134);
+                    } else {
+                        for (let i = 0; i < 26; i++) ctx.fillText('line ' + i + '   print(score)', 795, 50 + i * 24);
+                    }
                     ctx.fillText('Shared lesson screen ' + Date.now(), 10, 27);
-                    setTimeout(paint, 125);
+                    setTimeout(paint, 1000 / fps);
                 }
                 paint(); return stream;
             };
@@ -107,7 +136,21 @@ async function fixture(t, options = {}) {
             }
             const getDevices = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
             navigator.mediaDevices.getUserMedia = async constraints => {
-                const stream = await getDevices(constraints);
+                let stream;
+                if (${!!options.texturedCamera} && constraints.video) {
+                    const landscape = new Image(); landscape.src = '/camera-scene.jpg'; await landscape.decode();
+                    const canvas = document.createElement('canvas'); canvas.width = 960; canvas.height = 540;
+                    const ctx = canvas.getContext('2d'); let tick = 0;
+                    stream = canvas.captureStream(25); const track = stream.getVideoTracks()[0];
+                    const paint = () => {
+                        if (track.readyState === 'ended') return;
+                        if (!window.stillCamera) tick++;
+                        ctx.drawImage(landscape, 0, 0, canvas.width, canvas.height);
+                        ctx.fillStyle = '#253b70'; ctx.fillRect((tick * 7) % 810, 240, 64, 90);
+                        setTimeout(paint, 40);
+                    };
+                    paint();
+                } else stream = await getDevices(constraints);
                 deviceTracks.push(...stream.getTracks()); return stream;
             };
             if (!${!!options.desktopTeacher && uid === 2}) Object.defineProperty(window, 'documentPictureInPicture', { value: undefined });
@@ -115,6 +158,9 @@ async function fixture(t, options = {}) {
                 if (${!!options.webkitUid}) {
                     // Exercise each engine's actual canvas/video and Web Audio graphs
                     // without opening the test machine's physical camera or microphone.
+                    Object.defineProperty(navigator, 'permissions', { value: {
+                        query: async () => Object.assign(new EventTarget(), { state: 'granted' }),
+                    } });
                     const tone = new AudioContext(); void tone.resume();
                     const oscillator = tone.createOscillator(); const mic = tone.createMediaStreamDestination();
                     oscillator.connect(mic); oscillator.start();
@@ -149,7 +195,7 @@ async function fixture(t, options = {}) {
                 remote.addEventListener('load', () => {
                     const seq = expectedImages.get(remote.currentSrc);
                     queueMicrotask(() => {
-                        if (!remote.hidden && seq !== undefined) displayed.push({ seq, at: Date.now() });
+                        if (!remote.hidden && seq !== undefined) displayed.push({ seq, at: Date.now(), width: remote.naturalWidth });
                     });
                 }, true);
             };
@@ -158,7 +204,8 @@ async function fixture(t, options = {}) {
     const sockets = new WebSocketServer({ server: httpServer });
     const peers = new Map(); const timers = new Set(); const frames = new Map();
     let serial = 0; let nextArrival = 0;
-    const link = { bytesPerMs: 0, pauseCamera: false, blocked: null, maxBacklogMs: 0, audioSent: { 2: 0, 5: 0 } };
+    const link = { bytesPerMs: 0, pauseCamera: false, blocked: null, maxBacklogMs: 0, audioSent: { 2: 0, 5: 0 },
+        forcedCameraLevel: options.texturedCamera ? 0 : undefined };
     const screenFrames = []; const audioTimes = new Map();
     const send = (peer, packet) => { if (peer?.ws.readyState === WebSocket.OPEN) peer.ws.send(JSON.stringify(packet)); };
     sockets.on('connection', (ws, request) => {
@@ -172,12 +219,17 @@ async function fixture(t, options = {}) {
                     send(self, { type: 'error', code: 'ENDED' }); return;
                 }
                 peers.set(uid, self);
-                send(self, { type: 'ready', lesson: room, peerOnline: !!other, peerStreamId: other?.id, cameraFlow: true, screenFlow: true });
-                send(other, { type: 'peer', online: true, streamId: self.id, cameraFlow: true }); return;
+                const capabilities = options.screenModes ? { screenModes: true, screenFlow: true } : {};
+                send(self, { type: 'ready', lesson: room, peerOnline: !!other, peerStreamId: other?.id, cameraFlow: true, screenFlow: true, ...capabilities });
+                send(other, { type: 'peer', online: true, streamId: self.id, cameraFlow: true, ...capabilities }); return;
             }
             if (message.type === 'pulse') { send(self, { type: 'pulse' }); return; }
             if (!other || peers.get(uid) !== self) return;
             const packet = { ...message, uid, streamId: self.id };
+            if (message.type === 'camera-window' && link.holdCameraWindows) return;
+            if (options.screenModes && uid === 2 && message.type === 'screen-view') link.lastScreenView = packet;
+            if (options.screenModes && uid === 2 && message.type === 'screen-window') link.screenLevel = packet.level;
+            if (message.type === 'camera-window' && link.forcedCameraLevel !== undefined) packet.level = link.forcedCameraLevel;
             if (message.type === 'audio') {
                 link.audioSent[uid]++;
                 if (uid === 5 && link.pauseAudio) { link.blockedAudio = packet; return; }
@@ -244,10 +296,15 @@ async function fixture(t, options = {}) {
         await page.waitForFunction(() => audioPlayed || !document.querySelector('[data-lesson-resume-sound]').hidden
             || !document.querySelector('[data-lesson-device-retry]').hidden);
         for (const control of ['[data-lesson-resume-sound]', '[data-lesson-device-retry]']) {
-            if (await page.locator(control).isVisible()) await page.locator(control).click();
+            const button = page.locator(control);
+            if (await button.isVisible()) {
+                try { await button.click({ timeout: 1500 }); }
+                catch (error) { if (await button.isVisible()) throw error; } // Playback may resume and remove the action first.
+            }
         }
     }
-    await teacher.waitForFunction(() => displayed.length >= 5 && audioPackets > 0, null, { polling: 50 });
+    if (options.texturedCamera) await teacher.waitForFunction(() => audioPackets > 0);
+    else await teacher.waitForFunction(() => displayed.length >= 5 && audioPackets > 0, null, { polling: 50 });
     return { teacher, learner, peers, link, frames, screenFrames, audioTimes, errors, room, actions, unreachable,
         deliver: packet => send(peers.get(2), packet) };
 }
@@ -324,6 +381,7 @@ it('recovers both participants three times across real background/frozen tabs, t
     await teacher.locator('[data-lesson-screen-toggle]').click();
     await learner.bringToFront();
     await learner.locator('[data-lesson-screen-share]').click();
+    await learner.locator('[data-permission-continue]').click();
     assert(await learner.evaluate(() => screenCaptureTracks.length === 1 && screenCaptureTracks[0].readyState === 'live'));
     await teacher.waitForFunction(start => document.hidden && lastPlayableAt > start, Date.now(), eventually);
     // Chromium can defer image decoding in a background tab. Check a newly
@@ -349,6 +407,7 @@ it('recovers both participants three times across real background/frozen tabs, t
     assert.equal(peers.has(5), false);
     await allReleased(learner);
     await learner.locator('[data-lesson-home] [data-lesson-join]').click();
+    await learner.locator('[data-permission-continue]').click();
     await learner.waitForFunction(() => deviceTracks.filter(track => track.readyState === 'live').length === 2
         && screenCaptureTracks.length === 2 && screenCaptureTracks[1].readyState === 'live', null, eventually);
     assert(await learner.evaluate(() => originalTracks.every(track => track.readyState === 'ended') && screenCaptureTracks[0].readyState === 'ended'));
@@ -444,6 +503,7 @@ it('limits a complex whole-screen stream beside camera and audio on one ordered 
     const { teacher, learner, link, frames, screenFrames, audioTimes, errors, deliver } = await fixture(t, { complexScreen: true });
     await teacher.locator('[data-lesson-screen-toggle]').click();
     await learner.locator('[data-lesson-screen-share]').click();
+    await learner.locator('[data-permission-continue]').click();
     await teacher.waitForFunction(() => {
         const screen = document.querySelector('[data-lesson-remote-screen]');
         return !screen.hidden && screen.complete && screen.naturalWidth > 0;
@@ -504,6 +564,7 @@ for (const desktopTeacher of [false, true]) {
         await learner.bringToFront();
         await teacher.waitForFunction(() => document.hidden, null, until);
         await learner.locator('[data-lesson-screen-share]').click();
+        await learner.locator('[data-permission-continue]').click();
         try {
             await teacher.waitForFunction(desktop => {
                 const view = window.documentPictureInPicture?.window;
@@ -532,3 +593,181 @@ for (const desktopTeacher of [false, true]) {
         assert.deepEqual(errors, []);
     });
 }
+
+it('renews the camera of a silent hidden participant after stalled requests and returning to the foreground', async t => {
+    const { teacher, learner, link, frames, errors } = await fixture(t, { nativeTabs: true, throttleHidden: true });
+    for (const page of [teacher, learner]) {
+        await page.bringToFront();
+        await page.locator('[data-lesson-microphone]').click();
+        await page.waitForFunction(() => document.querySelector('[data-lesson-microphone]').dataset.state === 'off');
+        await page.evaluate(() => { window.holdHiddenClock = true; });
+    }
+    await teacher.bringToFront();
+    await learner.waitForFunction(() => document.hidden && skippedCameraTicks >= 2, null, { polling: 100 });
+    await wait(400);
+    const speech = { ...link.audioSent };
+    const sampleMs = 6000;
+    const begin = Date.now();
+    await wait(sampleMs);
+    const delivered = await teacher.evaluate(t0 => displayed.filter(frame => frame.at >= t0), begin);
+    assert(delivered.length >= 8 && delivered.at(-1).at >= begin + sampleMs - 1200,
+        'new peer requests drive new camera captures after the hidden sender lost its clock and microphone');
+    // Neither participant sends audio, and the hidden sender has no running
+    // capture interval. A gap in viewer requests now stops delivery entirely.
+    link.holdCameraWindows = true;
+    await teacher.waitForFunction(() => document.querySelector('[data-lesson-remote-video]').hidden, null, { timeout: 6500, polling: 80 });
+    const resumed = Date.now();
+    link.holdCameraWindows = false;
+    await teacher.waitForFunction(at => displayed.some(frame => frame.at > at), resumed, { timeout: 6000, polling: 40 });
+    const fresh = await teacher.evaluate(at => displayed.filter(frame => frame.at > at), resumed);
+    assert(fresh.some(frame => frames.get(frame.seq) >= resumed), 'the restored image was captured after the next request');
+    await learner.bringToFront();
+    const foreground = Date.now();
+    await learner.waitForFunction(at => !document.hidden && displayed.some(frame => frame.at > at), foreground, { timeout: 6000, polling: 40 });
+    const returned = await learner.evaluate(at => displayed.find(frame => frame.at > at), foreground);
+    assert(await learner.evaluate(() => lifecycle.includes('visibilitychange/hidden') && lifecycle.includes('visibilitychange/visible')));
+    assert.deepEqual(link.audioSent, speech, 'neither camera depended on sending speech');
+    t.diagnostic(`muted, hidden source delivered ${delivered.length} images in ${sampleMs} ms with its camera clock withheld; recovered after new request in ${fresh[0].at - resumed} ms; fresh peer picture on returning to the tab in ${returned.at - foreground} ms`);
+    assert.deepEqual(errors, []);
+});
+
+it('keeps a detailed moving camera visible at the starting budget, through congestion and after recovery', async t => {
+    const { teacher, learner, link, frames, errors } = await fixture(t, { texturedCamera: true });
+    const summarize = async (label, since, duration) => {
+        const displays = await teacher.evaluate(start => displayed.filter(frame => frame.at >= start), since);
+        const ages = displays.filter(frame => frames.has(frame.seq)).map(frame => frame.at - frames.get(frame.seq)).sort((a, b) => a - b);
+        const widths = displays.map(frame => frame.width).sort((a, b) => a - b);
+        const result = { frames: displays.length, fps: displays.length * 1000 / duration, medianWidth: widths[Math.floor(widths.length / 2)] || 0,
+            p95: ages.length ? ages[Math.floor(ages.length * .95)] : null };
+        t.diagnostic(label + ' ' + JSON.stringify(result)); return result;
+    };
+    const start = Date.now(); await wait(2400);
+    const low = await summarize('forced low level', start, 2400);
+    link.forcedCameraLevel = undefined;
+    await wait(14000);
+    const fast = await summarize('healthy link', Date.now() - 4000, 4000);
+    for (const page of [teacher, learner]) {
+        await page.waitForFunction(() => {
+            const img = document.querySelector('[data-lesson-remote-video]');
+            if (img.hidden || !img.complete || !img.naturalWidth) return false;
+            const c = document.createElement('canvas'); c.width = 40; c.height = 24;
+            const ctx = c.getContext('2d'); ctx.drawImage(img, 0, 0, 40, 24);
+            const pixels = ctx.getImageData(0, 0, 40, 24).data; let dark = 255; let bright = 0;
+            for (let i = 0; i < pixels.length; i += 4) {
+                const value = (pixels[i] + pixels[i + 1] + pixels[i + 2]) / 3; dark = Math.min(dark, value); bright = Math.max(bright, value);
+            }
+            return bright - dark > 45;
+        }, null, { timeout: 3500, polling: 40 });
+    }
+    link.bytesPerMs = 96; const startSlowAudio = await teacher.evaluate(() => audioPlayed);
+    await wait(14000);
+    const slow = await summarize('768 kbps downlink', Date.now() - 6000, 6000);
+    const played = await teacher.evaluate(() => audioPlayed); assert(played - startSlowAudio > 210, 'voice continues in congestion');
+    link.bytesPerMs = 0;
+    await wait(14000);
+    const recovered = await summarize('restored link', Date.now() - 4000, 4000);
+    await learner.evaluate(() => { window.stillCamera = true; });
+    await wait(2600);
+    assert(await teacher.evaluate(() => {
+        const img = document.querySelector('[data-lesson-remote-video]');
+        return !img.hidden && img.complete && img.naturalWidth > 0;
+    }), 'successive identical JPEGs keep a static camera visible beyond the stale-frame timeout');
+    assert(low.frames >= 5 && low.medianWidth > 0, 'fine texture has a usable opening frame at the lowest budget');
+    assert(fast.fps >= 9 && fast.medianWidth >= 480, 'healthy acknowledgements support a detailed camera');
+    assert(slow.frames >= 8 && slow.p95 < 900, 'fresh camera frames keep arriving on a constrained link');
+    assert(recovered.fps >= 9 && recovered.medianWidth >= 480, 'healthier bandwidth restores image detail and cadence');
+    assert.deepEqual(errors, []);
+});
+
+const screenPairs = process.env.LESSON_MAC_BROWSERS === '1'
+    ? [[undefined, 'Chromium'], [2, 'Mac WebKit teacher'], [5, 'Mac WebKit learner'], [5, 'Mac WebKit learner with image texture', true]]
+    : [[undefined, 'Chromium']];
+for (const [webkitUid, label, texturedDesktop] of screenPairs) it(`two live browsers decode the learner desktop at preview and detail rates as the teacher drags it out and back (${label})`, async t => {
+    const { teacher, learner, link, errors, screenFrames, audioTimes } = await fixture(t, { complexScreen: true, screenModes: true, webkitUid, texturedDesktop });
+    const mediaStyle = path.join(__dirname, '../packages/ui-default/components/lesson/media.styl');
+    await teacher.addStyleTag({ content: require('stylus').render(fs.readFileSync(mediaStyle, 'utf8'), { filename: mediaStyle }) });
+    await teacher.evaluate(() => {
+        window.visibleScreenFrames = [];
+        const picture = document.querySelector('.lesson-screen-view__picture');
+        let previous = '';
+        new MutationObserver(() => {
+            const image = picture.querySelector('[data-lesson-remote-screen]');
+            if (!image || image.hidden || !image.complete || !image.naturalWidth || !image.getClientRects().length) return;
+            const camera = document.querySelector('[data-lesson-remote-video]');
+            const source = image.currentSrc || image.src;
+            visibleScreenFrames.push({ t: Date.now(), w: image.naturalWidth, h: image.naturalHeight, changed: source !== previous,
+                camera: !camera.hidden && !!camera.getClientRects().length, cameraWidth: camera.naturalWidth });
+            previous = source;
+        }).observe(picture, { childList: true });
+    });
+    await teacher.locator('[data-lesson-screen-toggle]').click();
+    await learner.locator('[data-lesson-screen-share]').click();
+    await learner.locator('[data-permission-continue]').click();
+    async function waitForWidth(width) {
+        try { await teacher.waitForFunction(w => visibleScreenFrames.some(f => f.w >= w), width, { timeout: 25000 }); }
+        catch (error) {
+            t.diagnostic(JSON.stringify({ expected: width, sent: screenFrames.length, level: link.screenLevel, view: link.lastScreenView,
+                captured: await learner.evaluate(() => screenCaptureTracks.map(track => ({ state: track.readyState, settings: track.getSettings() }))),
+                teacher: await teacher.evaluate(() => ({ dimensions: [...new Set(visibleScreenFrames.map(f => f.w + 'x' + f.h))],
+                    displayed: visibleScreenFrames.length, status: document.querySelector('[data-lesson-screen-status]').textContent })) }));
+            throw error;
+        }
+    }
+    await waitForWidth(480);
+    async function sample(label, ms) {
+        const start = await teacher.evaluate(() => ({ t: Date.now(), audio: audioPlayed, video: displayed.length }));
+        await wait(ms);
+        const result = await teacher.evaluate(({ t, audio, video }) => ({ elapsed: Date.now() - t,
+            frames: visibleScreenFrames.filter(f => f.t >= t), audio: audioPlayed - audio, video: displayed.length - video }), start);
+        const widths = [...new Set(result.frames.map(f => f.w + 'x' + f.h))];
+        const distinct = result.frames.filter(f => f.changed).length;
+        const rate = distinct * 1000 / result.elapsed;
+        const transmitted = screenFrames.filter(frame => frame.at >= start.t && frame.at < start.t + result.elapsed).length;
+        t.diagnostic(`${label}: ${distinct}/${result.frames.length}/${transmitted} fresh/displayed/sent screen frames in ${result.elapsed} ms, ${rate.toFixed(2)} fps, ${widths.join(', ')}, adaptation level ${link.screenLevel}; ${result.video} student camera frames and ${result.audio} audio frames`);
+        assert(result.frames.length && result.frames.every(f => f.camera) && result.frames.some(f => f.cameraWidth > 0) && result.video > 5 && result.audio > 20,
+            `camera missing beside ${result.frames.filter(f => !f.camera).length} screens; camera ${result.video}, audio ${result.audio}`);
+        return { rate, widths };
+    }
+    async function drag(from, to) {
+        const box = await teacher.locator(from).boundingBox();
+        await teacher.mouse.move(box.x + box.width * .45, box.y + box.height * .5);
+        await teacher.mouse.down(); await teacher.mouse.move(to.x, to.y, { steps: 12 }); await teacher.mouse.up();
+    }
+    const preview = await sample('docked preview', 5000);
+    assert.equal(link.lastScreenView.mode, 'preview');
+    assert(preview.widths.includes('480x270') && preview.widths.every(size => ['320x180', '480x270'].includes(size)), JSON.stringify(preview));
+    assert(preview.rate >= 1 && preview.rate <= 2.6, JSON.stringify(preview));
+    await drag('[data-lesson-remote-screen]', { x: 400, y: 320 });
+    await teacher.locator('[data-lesson-screen-view=expanded]').waitFor();
+    assert.equal(link.lastScreenView.mode, 'detail');
+    await waitForWidth(texturedDesktop ? 640 : 1280);
+    // Detail can reach 720p one profile before it reaches its highest frame-rate target.
+    const reachTop = Date.now() + 9000;
+    while (link.screenLevel !== 3 && Date.now() < reachTop) await wait(150);
+    assert.equal(link.screenLevel, 3, 'a healthy classroom connection reaches the 25 fps target profile');
+    const detail = await sample('detached detail', 6000);
+    const clearDetail = texturedDesktop ? detail.widths.some(size => parseInt(size, 10) >= 640) : detail.widths.includes('1280x720');
+    assert(detail.rate >= (texturedDesktop ? 12 : 17) && detail.rate <= 26 && clearDetail, JSON.stringify(detail));
+    const tile = await teacher.locator('[data-lesson-participant=student]').boundingBox();
+    await drag('[data-lesson-screen-grip]', { x: tile.x + tile.width / 2, y: tile.y + tile.height / 2 });
+    await teacher.locator('[data-lesson-screen-view=docked]').waitFor();
+    assert.equal(link.lastScreenView.mode, 'preview');
+    await teacher.waitForFunction(() => visibleScreenFrames.at(-1)?.w <= 480);
+    const restored = await sample('restored preview', 5000);
+    assert(restored.rate >= 1 && restored.rate <= 2.6 && restored.widths.every(size => ['320x180', '480x270'].includes(size)), JSON.stringify(restored));
+    if (!webkitUid) {
+        await teacher.locator('[data-lesson-screen-float]').click();
+        await teacher.waitForFunction(() => visibleScreenFrames.at(-1)?.w >= 960);
+        link.bytesPerMs = 96; const slowStart = Date.now();
+        await wait(14000);
+        const since = slowStart + 6500;
+        const audio = await teacher.evaluate(since => playedAudio.filter(f => f.at >= since), since);
+        const ages = audio.filter(f => audioTimes.has(f.seq)).map(f => f.at - audioTimes.get(f.seq)).sort((a, b) => a - b);
+        const sent = [...audioTimes.values()].filter(at => at >= since && at < Date.now() - 500).length;
+        const p95 = ages[Math.floor(ages.length * .95)];
+        t.diagnostic(`detached detail at 768 kbps: ${ages.length} microphone frames played, p95 ${p95} ms`);
+        assert(sent > 90 && ages.length >= sent * .85 && p95 < 850, 'a detached screen leaves sufficient capacity for live speech');
+    }
+    assert(await learner.evaluate(() => screenCaptureTracks.length === 1 && screenCaptureTracks[0].readyState === 'live'));
+    assert.deepEqual(errors, []);
+});

@@ -77,6 +77,7 @@ before(async () => {
     });
     const noop = () => () => {};
     handlers = load('packages/hydrooj/src/handler/class_chat.ts', {
+        '../lib/media_cache': load('packages/hydrooj/src/lib/media_cache.ts'),
         '../lib/avatar': (value) => `/avatar/${value || 'default'}`, '../lib/class_chat': lib,
         '../lib/live_share': { checkShareOrigin: (origin, host) => { if (new URL(origin).host !== host) throw new Error('Origin denied'); } },
         '../model/builtin': { PRIV: { PRIV_USER_PROFILE: 2 } }, '../model/class_chat': model, '../model/storage': storage,
@@ -120,6 +121,59 @@ describe('private classroom chat storage', () => {
         revoked.add(10);
         await assert.rejects(model.send(p, 10, send('forbidden')), err('FORBIDDEN'));
         await assert.rejects(model.authorizedMessage(2, 'python', value.message.id), err('FORBIDDEN'));
+    });
+
+    it('sends a validated voice note with private playback and byte ranges only for current participants', async () => {
+        const wav = Buffer.alloc(44 + 32000);
+        wav.write('RIFF'); wav.writeUInt32LE(wav.length - 8, 4); wav.write('WAVEfmt ', 8);
+        wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+        wav.writeUInt32LE(16000, 24); wav.writeUInt32LE(32000, 28); wav.writeUInt16LE(2, 32);
+        wav.writeUInt16LE(16, 34); wav.write('data', 36); wav.writeUInt32LE(32000, 40);
+        const file = { filepath: path.join(directory, 'note.tmp'), originalFilename: 'local.wav', mimetype: 'text/plain' };
+        fs.writeFileSync(file.filepath, wav);
+        const contact = await pair(); const payload = { ...send('😊'), voice: 'true', durationMs: 59000 };
+        const { message } = await model.send(contact, 10, payload, file);
+        assert.equal(message.kind, 'voice'); assert.equal(message.attachment.mime, 'audio/wav');
+        assert.equal(message.attachment.durationMs, 1000); assert.equal(message.text, '😊');
+        assert.equal((await model.send(contact, 10, payload, file)).message.id, message.id);
+        assert.equal((await model.page(contact)).messages.length, 1);
+        assert.equal(lib.chatPreview(message), '[语音]');
+        const get = storage.get;
+        try {
+            storage.get = async () => require('stream').Readable.from(wav);
+            for (const uid of [2, 10]) {
+                const h = handler(handlers.ClassChatAttachmentHandler, uid); h.args.id = message.id;
+                h.request.headers.range = 'bytes=0-1'; await h.prepare(); await h.get();
+                assert.equal(h.response.type, 'audio/wav'); assert.match(h.response.disposition, /^inline;/);
+                assert.equal(h.response.status, 206); assert.equal(h.response.headers['Content-Range'], 'bytes 0-1/32044');
+                assert.equal(h.response.headers['Cache-Control'], 'private, no-store');
+                const parts = []; for await (const chunk of h.response.body) parts.push(chunk);
+                assert.deepEqual(Buffer.concat(parts), wav.subarray(0, 2));
+            }
+            const stranger = handler(handlers.ClassChatAttachmentHandler, 11); stranger.args.id = message.id;
+            await assert.rejects(stranger.get(), err('NOT_FOUND'));
+            revoked.add(10); await assert.rejects(model.authorizedMessage(2, 'python', message.id), err('FORBIDDEN'));
+        } finally { storage.get = get; }
+    });
+    it('rejects mislabeled, empty, multi-channel, truncated and overlong voice attachments', async () => {
+        const bytes = Buffer.alloc(44); bytes.write('RIFF'); bytes.writeUInt32LE(38, 4); bytes.write('WAVEfmt ', 8);
+        bytes.writeUInt32LE(16, 16); bytes.writeUInt16LE(1, 20); bytes.writeUInt16LE(1, 22); bytes.writeUInt32LE(16000, 24);
+        bytes.writeUInt32LE(32000, 28); bytes.writeUInt16LE(2, 32); bytes.writeUInt16LE(16, 34);
+        bytes.write('data', 36); bytes.writeUInt32LE(2, 40);
+        assert.equal(lib.chatVoiceDuration(bytes, 46), 1);
+        for (const offset of [0, 4, 8, 12, 16, 20, 22, 24, 28, 32, 34, 36, 40]) {
+            const altered = Buffer.from(bytes); altered[offset] ^= 1;
+            assert.throws(() => lib.chatVoiceDuration(altered, 46), err('INVALID_VOICE'));
+        }
+        const max = lib.CHAT_VOICE_BYTES; bytes.writeUInt32LE(max - 8, 4); bytes.writeUInt32LE(max - 44, 40);
+        assert.equal(lib.chatVoiceDuration(bytes, max), 60000);
+        bytes.writeUInt32LE(max - 6, 4); bytes.writeUInt32LE(max - 42, 40);
+        assert.throws(() => lib.chatVoiceDuration(bytes, max + 2), err('INVALID_VOICE'));
+        const p = await pair(); const fake = { filepath: path.join(directory, 'not-voice'), originalFilename: 'a.wav', mimetype: 'audio/wav' };
+        fs.writeFileSync(fake.filepath, 'ordinary file');
+        await assert.rejects(model.send(p, 10, { ...send(''), voice: true }, fake), err('INVALID_VOICE'));
+        await assert.rejects(model.send(p, 10, { ...send('x'), voice: true }), err('INVALID_VOICE'));
+        assert.equal(await model.assets.countDocuments(), 0);
     });
 
     it('lists authorized teachers/students with avatars and counts unread until acknowledged', async () => {
