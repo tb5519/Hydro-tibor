@@ -154,3 +154,95 @@ it('keeps detailed 40 KB frames at 25 fps between healthy 160 ms acknowledgement
     }
     assert(unacknowledged < 16, 'a downlink without acknowledgements falls back to occasional small probes');
 });
+
+// Both legs run on the same deterministic clock. An acknowledgement is only
+// available on a later receiver request, after the picture has actually arrived.
+function cameraNetwork() {
+    const f = classroom();
+    const control = []; const media = []; const decoding = [];
+    let seq = 0; let upAvailableAt = 0;
+    return (duration, { rtt, bytesPerMs = Infinity, dropMedia = false, frameRatio = .7 }) => {
+        let sent = 0; let displayed = 0; let detailed = 0; let probes = 0; let expired = 0;
+        let level; const transit = []; let peakQueue = 0;
+        for (let elapsed = 0; elapsed < duration; elapsed += 5) {
+            f.advance(5); const now = f.clock.monotonic;
+            while (control.length && control[0].at <= now) {
+                const { id, level: advertised, seen } = control.shift();
+                f.sender.acceptWindow(id, advertised, seen);
+            }
+            while (media.length && media[0].at <= now) {
+                const packet = media.shift();
+                if (dropMedia) continue;
+                f.receiver.arrived(packet.seq, packet.ticket);
+                if (f.receiver.fresh(packet.ticket)) decoding.push({ ...packet, at: now + 10 });
+                else expired++;
+            }
+            while (decoding.length && decoding[0].at <= now) {
+                const packet = decoding.shift();
+                if (!f.receiver.fresh(packet.ticket)) { expired++; continue; }
+                f.receiver.displayed(packet.ticket); displayed++; transit.push(now - packet.sentAt);
+                if (packet.width === 960) detailed++;
+            }
+            if (now % 40) continue;
+            f.receiver.request((id, advertised, seen) => {
+                level = advertised; control.push({ at: now + rtt / 2, id, level: advertised, seen }); return true;
+            });
+            const picture = f.sender.nextPicture();
+            if (!picture) continue;
+            const bytes = Math.round(picture.profile.bytes * frameRatio) + 256;
+            f.sender.sent(++seq, bytes); sent++; if (picture.profile.width === 320) probes++;
+            if (dropMedia) continue;
+            upAvailableAt = Math.max(now, upAvailableAt) + bytes / bytesPerMs;
+            peakQueue = Math.max(peakQueue, upAvailableAt - now);
+            media.push({ seq, width: picture.profile.width, ticket: picture.ticket, sentAt: now, at: upAvailableAt + rtt / 2 });
+        }
+        transit.sort((a, b) => a - b);
+        return { sent, displayed, detailed, probes, expired, level, peakQueue, p95: transit[Math.floor(transit.length * .95)] };
+    };
+}
+
+it('sustains detailed camera frames on real round trips with confirmation batching', t => {
+    for (const rtt of [100, 150, 250]) {
+        const network = cameraNetwork(); network(20000, { rtt });
+        const steady = network(12000, { rtt });
+        t.diagnostic(`RTT ${rtt} ms with a 25 fps source: ${steady.detailed}/${steady.displayed} detailed/displayed camera pictures in 12 s, p95 capture-to-display ${steady.p95} ms`);
+        assert.equal(steady.level, 3);
+        assert(steady.detailed >= 270, JSON.stringify(steady));
+        assert(steady.p95 <= rtt / 2 + 20);
+    }
+});
+
+it('retains the full resolution for both compact frames and frames approaching the negotiated limit', () => {
+    for (const frameRatio of [.12, .98]) {
+        const network = cameraNetwork(); const path = { rtt: 250, frameRatio };
+        network(20000, path);
+        const result = network(12000, path);
+        assert(result.detailed >= 270, JSON.stringify({ frameRatio, ...result }));
+    }
+});
+
+it('bounds unconfirmed camera pictures on a one-way outage and resumes after the receiver acknowledges fresh frames', () => {
+    const network = cameraNetwork(); network(20000, { rtt: 150 });
+    const failed = network(10000, { rtt: 150, dropMedia: true });
+    assert(failed.sent < 24 && failed.probes > 2, JSON.stringify(failed));
+    network(16000, { rtt: 150 });
+    const recovered = network(4000, { rtt: 150 });
+    assert(recovered.detailed > 85, JSON.stringify(recovered));
+});
+
+it('recovers the full frame rate when the active path acquires a longer steady round trip', () => {
+    const network = cameraNetwork(); network(16000, { rtt: 60 });
+    network(20000, { rtt: 250 });
+    const moved = network(12000, { rtt: 250 });
+    assert.equal(moved.level, 3); assert(moved.detailed >= 270, JSON.stringify(moved));
+});
+
+it('reduces camera load when a previously fast path develops a real transmission queue', t => {
+    const network = cameraNetwork(); network(20000, { rtt: 150 });
+    network(18000, { rtt: 150, bytesPerMs: 96 });
+    const slow = network(12000, { rtt: 150, bytesPerMs: 96 });
+    t.diagnostic(`768 kbps after a sudden slowdown: ${slow.displayed} pictures in 12 s, p95 capture-to-display ${slow.p95} ms`);
+    assert(slow.level < 3 && slow.displayed > 32 && slow.p95 < 650, JSON.stringify(slow));
+    network(18000, { rtt: 150 });
+    assert(network(5000, { rtt: 150 }).detailed >= 105);
+});

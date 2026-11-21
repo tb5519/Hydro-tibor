@@ -80,12 +80,34 @@ describe('lesson media protocol', () => {
             { type: 'screen-state', lessonId: 'lesson-testing', state: 'granted' },
             { type: 'screen-state', lessonId: 'lesson-testing', state: 'sharing', to: 2 },
             { type: 'screen', lessonId: 'lesson-testing', seq: -1, data: jpeg() },
-            { type: 'screen', lessonId: 'lesson-testing', seq: 1, data: jpeg(1281, 720) },
-            { type: 'screen', lessonId: 'lesson-testing', seq: 1, data: jpeg(1280, 721) },
+            { type: 'screen', lessonId: 'lesson-testing', seq: 1, data: jpeg(1921, 1080) },
+            { type: 'screen', lessonId: 'lesson-testing', seq: 1, data: jpeg(1920, 1081) },
             { type: 'screen', lessonId: 'lesson-testing', seq: 1, data: jpeg(1280, 720, 200000) },
             { type: 'screen', lessonId: 'lesson-testing', seq: 1, data: 'data:image/svg+xml;base64,PHN2Zz4=' },
             { type: 'screen', lessonId: 'lesson-testing', seq: 1, data: jpeg(), streamId: 'forged-stream' },
         ]) assert.throws(() => protocol.validateLessonMessage(value), code('INVALID_MESSAGE'));
+    });
+    it('accepts bounded screen detail tiles and negotiated VP8 camera frames', () => {
+        const base = { lessonId: 'lesson-testing', seq: 12, ticket: 4 };
+        const tile = { x: 1280, y: 720, width: 1920, height: 1080 };
+        const screen = { ...base, type: 'screen', data: jpeg(640, 360), tile };
+        protocol.validateLessonMessage(screen);
+        protocol.validateLessonMessage({ ...screen, tile: { ...tile, base: 0 } });
+        protocol.validateLessonMessage({ ...base, type: 'screen', data: jpeg(1920, 1080) });
+        const video = { ...base, type: 'video', codec: 'vp8', frame: 0, key: true,
+            data: Buffer.from([0x10, 0, 0, 0x9d, 1, 0x2a, 128, 2, 104, 1]).toString('base64') };
+        protocol.validateLessonMessage(video);
+        protocol.validateLessonMessage({ ...video, frame: 1, key: false, data: 'EQAA' });
+        const request = { type: 'camera-window', lessonId: base.lessonId, seq: 8, level: 2, codec: 'vp8', key: true };
+        protocol.validateLessonMessage(request);
+        for (const item of [
+            { ...screen, tile: { ...tile, x: 1281 } }, { ...screen, tile: { ...tile, y: -1 } },
+            { ...screen, tile: { ...tile, base: base.seq } }, { ...screen, tile: { ...tile, base: -1 } },
+            { ...screen, tile: { ...tile, caption: 'unexpected' } }, { ...screen, data: jpeg(640, 360, 48000) },
+            { ...video, key: false }, { ...video, codec: 'unknown' }, { ...video, frame: -1 }, { ...video, ticket: undefined },
+            { ...video, data: Buffer.from([0x10, 0, 0, 0x9d, 1, 0x2a, 128, 9, 104, 1]).toString('base64') },
+            { ...request, key: 'yes' }, { ...request, codec: undefined },
+        ]) assert.throws(() => protocol.validateLessonMessage(item), code('INVALID_MESSAGE'));
     });
     it('bounds screen frame and byte bursts independently of camera, microphone and control budgets', () => {
         const frameLimiter = new protocol.LessonRateLimit();

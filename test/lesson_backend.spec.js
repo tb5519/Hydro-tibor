@@ -816,6 +816,139 @@ describe('learner whole-screen media authorization', () => {
     });
 });
 
+describe('negotiated classroom image formats', () => {
+    before(setupDatabase);
+    // Two consecutive frames from Chromium's VP8 encoder for a 16x16 canvas.
+    const keyFrame = '8AIAnQEqEAAQAAAHCIWFiJmEiAEkEBOtUB/AH9AQam9w/vp5X/+rs3HpB//V23/ynscV9H/lAgA=';
+    const deltaFrame = 'sQEAABAJIADAAYH/oGAHeP735J//o4litJn/o43/3H4r/j8V/yAfv3A=';
+    const video = (seq, key = true, ticket = 1) => ({ type: 'video', seq, key, frame: seq, ticket, codec: 'vp8', data: key ? keyFrame : deltaFrame });
+    const cameraWindow = seq => ({ type: 'camera-window', seq, level: 3, codec: 'vp8', key: true });
+    const screenWindow = seq => ({ type: 'screen-window', seq, level: 3 });
+    const detail = { type: 'screen-view', watching: true, mode: 'detail', flow: true, tiles: true };
+    const sharing = { type: 'screen-state', state: 'sharing', flow: true };
+    const geometry = { x: 640, y: 360, width: 1920, height: 1080 };
+    const tile = (seq, ticket = 1) => ({ type: 'screen', seq, ticket, tile: geometry, data: jpeg(160, 90) });
+    const fullScreen = (seq, ticket) => ({ type: 'screen', seq, data: jpeg(1280, 720), ...(ticket && { ticket }) });
+    const received = (fixture, type) => fixture.sent.filter(m => m.type === type);
+    const envelope = type => busCalls.map(call => call.event).findLast(e => e.message.type === type);
+    async function send(room, fixture, payload) {
+        await fixture.instance.message({ lessonId: room._id, ...payload });
+        await settle();
+    }
+
+    it('negotiates VP8 per direction and returns to complete JPEG frames for a legacy receiver', async () => {
+        const { room, teacher, student } = await activePair();
+        for (const peer of [teacher, student]) assert.equal(received(peer, 'ready')[0].cameraVp8, true);
+        await send(room, student, video(1));
+        await send(room, student, { type: 'video', seq: 2, data: jpeg() });
+        assert.deepEqual(received(teacher, 'video').map(m => m.seq), [2]);
+
+        await send(room, teacher, cameraWindow(1));
+        const request = received(student, 'camera-window').at(-1);
+        assert.deepEqual([request.uid, request.codec, request.key, request.level], [2, 'vp8', true, 3]);
+        await send(room, student, video(3));
+        await send(room, student, video(4, false));
+        assert.deepEqual(received(teacher, 'video').slice(1).map(m => [m.uid, m.ticket, m.codec, m.key, m.frame, m.data]),
+            [[10, 1, 'vp8', true, 3, keyFrame], [10, 1, 'vp8', false, 4, deltaFrame]]);
+        const delayed = envelope('video');
+        await send(room, teacher, video(1));
+        await send(room, teacher, { type: 'video', seq: 2, data: jpeg() });
+        assert.deepEqual(received(student, 'video').map(m => [m.seq, m.data]), [[2, jpeg()]]);
+
+        await send(room, teacher, { type: 'camera-window', seq: 2, level: 3, seen: 4 });
+        assert.equal(received(student, 'camera-window').at(-1).codec, undefined);
+        await teacher.instance.onLessonEvent({ ...delayed, sentAt: Date.now() });
+        await send(room, student, video(5));
+        await send(room, student, { type: 'video', seq: 6, data: jpeg() });
+        assert.deepEqual(received(teacher, 'video').map(m => m.seq), [2, 3, 4, 6]);
+    });
+
+    it('delivers detail tiles only with learner consent and an observing tile-capable teacher', async () => {
+        const { room, teacher, student } = await activePair();
+        for (const peer of [teacher, student]) assert.equal(received(peer, 'ready')[0].screenTiles, true);
+        await send(room, teacher, detail);
+        await send(room, student, tile(1));
+        assert.equal(received(teacher, 'screen').length, 0);
+        await send(room, teacher, { type: 'screen-view', watching: true });
+        await send(room, student, sharing);
+        await send(room, student, tile(2));
+        await send(room, student, fullScreen(3));
+        assert.deepEqual(received(teacher, 'screen').map(m => [m.seq, m.tile]), [[3, undefined]]);
+
+        await send(room, teacher, detail);
+        assert.equal(received(student, 'screen-view').at(-1).tiles, true);
+        await send(room, teacher, screenWindow(1));
+        assert.equal(received(student, 'screen-window').at(-1).seq, 1);
+        await send(room, student, fullScreen(4, 1));
+        await send(room, student, tile(5));
+        const packet = received(teacher, 'screen').at(-1);
+        assert.deepEqual([packet.seq, packet.tile, packet.data, packet.ticket, packet.uid], [5, geometry, jpeg(160, 90), 1, 10]);
+        const patch = { ...tile(6), tile: { ...geometry, x: 650, y: 370, base: 5 } };
+        await send(room, student, patch);
+        assert.deepEqual(received(teacher, 'screen').at(-1).tile, patch.tile);
+        const delayed = envelope('screen');
+        await send(room, teacher, { type: 'screen-view', watching: true, flow: true, mode: 'preview' });
+        await teacher.instance.onLessonEvent({ ...delayed, sentAt: Date.now() });
+        await send(room, student, { ...patch, seq: 7 });
+        await send(room, teacher, screenWindow(2));
+        assert.equal(received(student, 'screen-window').at(-1).seq, 2);
+        await send(room, student, fullScreen(8, 2));
+        await send(room, teacher, { type: 'screen-view', watching: false });
+        await send(room, student, fullScreen(9));
+        await send(room, teacher, detail);
+        await send(room, student, { type: 'screen-state', state: 'stopped' });
+        await teacher.instance.onLessonEvent({ ...delayed, sentAt: Date.now() });
+        await send(room, student, tile(10));
+        await send(room, student, fullScreen(11));
+        assert.deepEqual(received(teacher, 'screen').map(m => m.seq), [3, 4, 5, 6, 8]);
+        assert.equal(received(student, 'screen').length, 0);
+    });
+
+    for (const role of ['teacher', 'student']) it(`renegotiates VP8 and tiles after replacing the ${role} socket`, async () => {
+        const pair = await activePair();
+        const { room } = pair;
+        await send(room, pair.teacher, cameraWindow(1));
+        await send(room, pair.teacher, detail);
+        await send(room, pair.student, sharing);
+        await send(room, pair.teacher, screenWindow(1));
+        await send(room, pair.student, video(1));
+        await send(room, pair.student, tile(1));
+        const controls = ['camera-window', 'screen-view', 'screen-state', 'screen-window'].map(envelope);
+        const frames = ['video', 'screen'].map(envelope);
+        assert.equal(received(pair.teacher, 'video').length, 1);
+        assert.equal(received(pair.teacher, 'screen').length, 1);
+
+        const uid = role === 'teacher' ? 2 : 10;
+        const tabId = `rebound-${role}-classroom`;
+        await model.resume(uid, tabId, handlers.emitLesson); await settle();
+        pair[role] = connection(uid);
+        await connect(pair[role], uid, room._id, tabId);
+        for (const peer of [pair.student, pair.teacher]) await peer.instance.message({ type: 'pulse' });
+        await settle();
+        const beforeVideo = received(pair.teacher, 'video').length;
+        const beforeScreen = received(pair.teacher, 'screen').length;
+        for (const event of [...controls, ...frames]) {
+            const receiver = event.uid === 2 ? pair.teacher : pair.student;
+            await receiver.instance.onLessonEvent({ ...event, sentAt: Date.now() });
+        }
+        await send(room, pair.student, video(2));
+        await send(room, pair.student, tile(2));
+        await send(room, pair.student, fullScreen(3));
+        assert.equal(received(pair.teacher, 'video').length, beforeVideo);
+        assert.equal(received(pair.teacher, 'screen').length, beforeScreen);
+
+        await send(room, pair.student, { type: 'video', seq: 3, data: jpeg() });
+        await send(room, pair.teacher, cameraWindow(2));
+        await send(room, pair.teacher, detail);
+        await send(room, pair.student, sharing);
+        await send(room, pair.teacher, screenWindow(2));
+        await send(room, pair.student, video(4, true, 2));
+        await send(room, pair.student, tile(4, 2));
+        assert.deepEqual(received(pair.teacher, 'video').slice(beforeVideo).map(m => [m.seq, m.data]), [[3, jpeg()], [4, keyFrame]]);
+        assert.deepEqual(received(pair.teacher, 'screen').slice(beforeScreen).map(m => [m.seq, m.tile]), [[4, geometry]]);
+    });
+});
+
 describe('durable classroom recovery', () => {
     before(setupDatabase);
     async function legacyStudent() {

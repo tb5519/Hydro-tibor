@@ -88,7 +88,8 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
   let recoveryQueued = false;
   let recoveryPaused = false;
   let lastServerMessageAt = 0;
-  let lastPulseReply = 0;
+  let lastPulseAttempt = 0;
+  let unansweredPulseSince: number | undefined;
   let memoryHint: RecoveryHint | null = null;
   let hintStorageFailed = false;
   let allowNavigationUntil = 0;
@@ -393,6 +394,10 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
       };
       connection.onmessage = event => {
         if (!valid() || typeof event.data !== 'string' || event.data.length > 8192) return;
+        if (event.data === 'ping') {
+          try { connection.send('pong'); } catch { reconnectNotifications(); }
+          return;
+        }
         let message: any; try { message = JSON.parse(event.data); } catch { return; }
         if (message.uid !== undefined && message.uid !== config.uid) { dispose(); return; }
         if (message.type === 'error') {
@@ -779,6 +784,25 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
     closeSocket(); media.setConnected(false); renderActive('连接中断，正在自动续课…');
     scheduleRecovery();
   }
+  function checkLessonHeartbeat(idleLimit: number, replyLimit: number) {
+    if (!socketReady) return;
+    const at = now();
+    if (at - lastServerMessageAt > idleLimit) { reconnect(); return; }
+    if (unansweredPulseSince !== undefined && at - unansweredPulseSince >= replyLimit) {
+      // If timers and network events were suspended, give the first new packet
+      // a chance to re-establish the round trip before closing a live socket.
+      if (at - lastPulseAttempt >= replyLimit) unansweredPulseSince = undefined;
+      else { reconnect(); return; }
+    }
+    if (at - lastPulseAttempt < 5000) return;
+    lastPulseAttempt = at;
+    unansweredPulseSince ??= at;
+    send({ type: 'pulse' });
+  }
+  function maintainLessonHeartbeat() {
+    const hidden = document.hidden;
+    checkLessonHeartbeat(hidden ? 120000 : 30000, hidden ? 120000 : 20000);
+  }
   function connect() {
     if (!active || disposed || socket || recoveryPaused) return;
     const lessonId = active._id;
@@ -791,6 +815,12 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
       connection.onopen = () => { if (valid()) connection.send(JSON.stringify({ type: 'join', lessonId, tabId })); };
       connection.onmessage = event => {
         if (!valid()) return;
+        if (event.data === 'ping') {
+          try { connection.send('pong'); } catch { reconnect(); return; }
+          lastServerMessageAt = now();
+          maintainLessonHeartbeat();
+          return;
+        }
         let message: any;
         try { message = JSON.parse(event.data); } catch { return; }
         if (!message || typeof message !== 'object') return;
@@ -799,10 +829,11 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
           if (message.lesson?._id !== lessonId) return;
           clearTimeout(handshakeTimer);
           recoveryQueued = false;
-          lastPulseReply = now();
+          lastPulseAttempt = now(); unansweredPulseSince = undefined;
           socketReady = true; peerOnline = !!message.peerOnline; reconnectAttempt = 0;
           media.setConnected(true); media.receive({ type: 'peer', online: peerOnline, streamId: message.peerStreamId,
-            cameraFlow: message.cameraFlow === true, screenFlow: message.screenFlow === true, screenModes: message.screenModes === true });
+            cameraFlow: message.cameraFlow === true, screenFlow: message.screenFlow === true, screenModes: message.screenModes === true,
+            screenTiles: message.screenTiles === true, cameraVp8: message.cameraVp8 === true });
           replaceLesson(message.lesson); renderActive(); updateSharing(true);
         } else if (message.type === 'lesson' && message.lesson?._id === lessonId) replaceLesson(message.lesson);
         else if (message.type === 'ended' && (!message.lessonId || message.lessonId === lessonId)) {
@@ -817,13 +848,16 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
           } else if (/^(NOT_JOINED|JOIN_REQUIRED|OFFLINE|UNAVAILABLE|RATE_LIMIT|TOO_EARLY)$/.test(message.code || '')) reconnect();
           else { showMessage(message.message || '课堂连接暂时不可用'); renderActive(message.message); }
         } else {
-          if (message.type === 'pulse') lastPulseReply = now();
+          if (message.type === 'pulse') unansweredPulseSince = undefined;
           media.receive(message);
           if (message.type === 'peer') {
             peerOnline = !!message.online; updateSharing(peerOnline);
             renderActive(message.online ? '正在上课' : '对方暂时离开，等待重新加入…');
           }
         }
+        // Incoming packets still run while a background tab's clock is throttled.
+        // Only a pulse acknowledgement proves that the upload path also works.
+        if (valid()) maintainLessonHeartbeat();
       };
       const disconnected = () => {
         if (!valid()) return;
@@ -1067,7 +1101,7 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
     else if (!notificationSocket) scheduleNotifications(true);
     void refreshInbox();
     if (recoveryPaused) return;
-    if (socketReady && (now() - lastServerMessageAt > 30000 || now() - lastPulseReply > 30000)) reconnect();
+    if (socketReady) checkLessonHeartbeat(30000, 30000);
     else if (!socket) scheduleRecovery(true);
     void refresh(); updateReminder();
   };
@@ -1075,7 +1109,8 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
   // Returning from another Mac app or unlocking a visible Safari window may
   // restore focus without a network or document visibility transition.
   const checkOnReturn = () => {
-    if (!document.hidden && active && (!socket || now() - lastPulseReply > 30000)) wake();
+    if (!document.hidden && active && (!socket || now() - lastServerMessageAt > 30000 || now() - lastPulseAttempt > 30000
+      || (unansweredPulseSince !== undefined && now() - unansweredPulseSince >= 30000))) wake();
   };
   on(window, 'focus', checkOnReturn);
   on(window, 'pageshow', checkOnReturn);
@@ -1096,12 +1131,7 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
         try { notificationSocket.send(JSON.stringify({ type: 'pulse' })); } catch { reconnectNotifications(); }
       }
     }
-    if (!socketReady) return;
-    // Media may still arrive over a half-open downlink even when the uplink
-    // cannot deliver a single control. Require a round trip as well as traffic.
-    if (now() - lastServerMessageAt > (document.hidden ? 120000 : 30000)
-      || now() - lastPulseReply > (document.hidden ? 120000 : 20000)) reconnect();
-    else send({ type: 'pulse' });
+    maintainLessonHeartbeat();
   }, 5000);
   const clock = window.setInterval(() => {
     renderHomeCards(); updateReminder();

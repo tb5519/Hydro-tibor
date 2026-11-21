@@ -320,6 +320,13 @@ export class LessonConnectionHandler extends ConnectionHandler {
     private screenSharing = false;
     private otherScreenWatching = false;
     private otherScreenDetail = false;
+    private otherScreenTiles = false;
+    private screenTiles = false;
+    private remoteAcceptsVp8 = false;
+    private localAcceptsVp8 = false;
+    private incomingNative = 0;
+    private maxScreenWidth = 0;
+    private maxScreenHeight = 0;
     private sampleStart = 0;
     private incomingCamera = 0;
     private outgoingCamera = 0;
@@ -334,6 +341,10 @@ export class LessonConnectionHandler extends ConnectionHandler {
         if (this.session.sudoUid) throw new LessonError('FORBIDDEN', '代登录状态不能上课。');
         checkShareOrigin(this.request.headers.origin, this.request.host);
         await this.limitRate('lesson_connect', 60, 30);
+        this.conn.once?.('close', (code: number) => {
+            if (this.room) this.ctx.logger?.info?.('Lesson socket %s %s closed %d', this.room._id,
+                this.room.teacherUid === this.user._id ? 'teacher' : 'learner', code);
+        });
         const access = await lesson.scope(this.user._id, this.domain._id);
         this.canTeach = access.canTeach;
         this.checkPerm(this.canTeach ? PERM.PERM_EDIT_DOMAIN : PERM.PERM_VIEW);
@@ -365,7 +376,17 @@ export class LessonConnectionHandler extends ConnectionHandler {
         if (this.closing) return;
         const receivedAt = Date.now();
         try {
-            validateLessonMessage(payload);
+            const size = validateLessonMessage(payload);
+            if (this.sampleStart && this.room?._id === payload.lessonId) {
+                if (payload.type === 'video' && payload.codec === 'vp8') this.incomingNative++;
+                if (payload.type === 'screen' && size && this.screenSharing && this.otherScreenDetail) {
+                    const width = payload.tile?.width ?? size.width;
+                    const height = payload.tile?.height ?? size.height;
+                    if (width * height > this.maxScreenWidth * this.maxScreenHeight) {
+                        this.maxScreenWidth = width; this.maxScreenHeight = height;
+                    }
+                }
+            }
             if (payload.type === 'video' && this.sampleStart && this.room?._id === payload.lessonId) this.incomingCamera++;
             if (!this.limiter.accept(payload.type, payload.data?.length || 0, receivedAt, this.otherScreenDetail)) return;
             if (['video', 'audio', 'screen', 'camera-window', 'screen-window'].includes(payload.type)) {
@@ -410,6 +431,9 @@ export class LessonConnectionHandler extends ConnectionHandler {
         if (!this.room || !this.peer || !this.other || this.closing || payload.lessonId !== this.room._id
             || Date.now() - this.lastAuthorization > 6500 || Date.now() - this.lastLoginCheck > 6500
             || payload.seq <= this.sequences[payload.type] || this.other.serverId !== serverId) return;
+        if (payload.type === 'camera-window') this.localAcceptsVp8 = payload.codec === 'vp8';
+        if (payload.type === 'video' && payload.codec === 'vp8' && !this.remoteAcceptsVp8) return;
+        if (payload.tile && !this.otherScreenTiles) return;
         if (payload.type === 'screen' && (this.user._id !== this.room.studentUid
             || !this.screenSharing || !this.otherScreenWatching)) return;
         if (payload.type === 'screen-window' && (this.user._id !== this.room.teacherUid
@@ -428,15 +452,21 @@ export class LessonConnectionHandler extends ConnectionHandler {
             this.ctx.logger?.info?.('Lesson camera %s %s over %ss: from browser %s fps, to browser %s fps',
                 this.room._id, this.room.teacherUid === this.user._id ? 'teacher' : 'learner', Math.round(seconds),
                 (this.incomingCamera / seconds).toFixed(1), (this.outgoingCamera / seconds).toFixed(1));
+            if (this.incomingNative || this.maxScreenWidth) this.ctx.logger?.info?.('Lesson media %s %s: VP8 in %s fps, largest detail canvas %sx%s',
+                this.room._id, this.room.teacherUid === this.user._id ? 'teacher' : 'learner',
+                (this.incomingNative / seconds).toFixed(1), this.maxScreenWidth, this.maxScreenHeight);
         }
         this.sampleStart = paired ? now : 0;
-        this.incomingCamera = 0; this.outgoingCamera = 0;
+        this.incomingCamera = 0; this.outgoingCamera = 0; this.incomingNative = 0;
+        this.maxScreenWidth = 0; this.maxScreenHeight = 0;
     }
 
     private resetScreen() {
         this.screenWatching = false; this.screenSharing = false;
         this.otherScreenWatching = false; this.otherScreenDetail = false; this.otherScreenSharing = false;
         this.otherScreenControlVersion = -1;
+        this.screenTiles = false; this.otherScreenTiles = false;
+        this.localAcceptsVp8 = false; this.remoteAcceptsVp8 = false;
     }
 
     private screenControl(payload: any, receivedAt: number) {
@@ -449,7 +479,10 @@ export class LessonConnectionHandler extends ConnectionHandler {
         }
         if (this.closing || Date.now() - this.lastAuthorization > 6500 || Date.now() - this.lastLoginCheck > 6500) return;
         this.lastActivity = Math.max(this.lastActivity, receivedAt);
-        if (payload.type === 'screen-view') this.screenWatching = payload.watching;
+        if (payload.type === 'screen-view') {
+            this.screenWatching = payload.watching;
+            this.screenTiles = payload.watching && payload.mode === 'detail' && payload.tiles === true;
+        }
         else this.screenSharing = payload.state === 'sharing';
         if (!this.other || this.other.serverId !== serverId) return;
         emitLesson({ uid: this.other._id, lessonId: this.room._id, connectionId: this.other.connectionId,
@@ -475,7 +508,7 @@ export class LessonConnectionHandler extends ConnectionHandler {
             if (changed) this.resetScreen();
             this.room = room; this.other = other; this.lastAuthorization = Date.now();
             this.sampleCamera(!!other);
-            if (announce) this.send({ type: 'ready', cameraFlow: true, screenFlow: true, screenModes: true, lesson: await lesson.snapshot(room), peerOnline: !!other,
+            if (announce) this.send({ type: 'ready', cameraFlow: true, cameraVp8: true, screenFlow: true, screenModes: true, screenTiles: true, lesson: await lesson.snapshot(room), peerOnline: !!other,
                 ...(other ? { peerStreamId: other.connectionId } : {}) });
             else if (changed) this.send({ type: 'peer', online: !!other, ...(other ? { streamId: other.connectionId } : {}) });
             if (other) {
@@ -510,6 +543,7 @@ export class LessonConnectionHandler extends ConnectionHandler {
                 if (teacher || typeof message.watching !== 'boolean' || message.uid !== this.room.teacherUid) return;
                 this.otherScreenWatching = message.watching;
                 this.otherScreenDetail = message.watching && message.mode === 'detail';
+                this.otherScreenTiles = this.otherScreenDetail && message.tiles === true;
             } else {
                 if (!teacher || !['sharing', 'stopped', 'declined'].includes(message.state) || message.uid !== this.room.studentUid) return;
                 this.otherScreenSharing = message.state === 'sharing';
@@ -531,6 +565,9 @@ export class LessonConnectionHandler extends ConnectionHandler {
                 || !this.screenWatching || !this.otherScreenSharing)) return;
             if (message.type === 'screen-window' && (this.user._id !== this.room.studentUid || message.uid !== this.room.teacherUid
                 || !this.screenSharing || !this.otherScreenWatching)) return;
+            if (message.tile && !this.screenTiles) return;
+            if (message.type === 'video' && message.codec === 'vp8' && !this.localAcceptsVp8) return;
+            if (message.type === 'camera-window') this.remoteAcceptsVp8 = message.codec === 'vp8';
             this.send(message);
             if (message.type === 'video' && this.sampleStart) this.outgoingCamera++;
             return;

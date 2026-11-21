@@ -10,7 +10,7 @@ const css = `
 .lesson-screen-view button,.lesson-screen-dock__recall{font:600 11px/1.3 system-ui,sans-serif;min-height:24px;background:#2d4059;border:1px solid #647b96;border-radius:5px;color:#edf5ff;cursor:pointer;margin:0;padding:2px 7px}
 .lesson-screen-view button:focus-visible,.lesson-screen-dock__recall:focus-visible,.lesson-screen-view__bar:focus-visible{outline:2px solid #9ed2ff;outline-offset:-2px}
 .lesson-screen-view__picture{position:relative;display:grid;place-items:center;width:100%;aspect-ratio:16/9;background:#0b1220;overflow:hidden}
-.lesson-screen-view__picture img{position:absolute;inset:0;width:100%;height:100%;max-width:none;object-fit:contain;transform:none;pointer-events:none}
+.lesson-screen-view__picture :is(img,canvas){position:absolute;inset:0;width:100%;height:100%;max-width:none;object-fit:contain;transform:none;pointer-events:none}
 .lesson-screen-view__picture span{color:#bfcde0;font:12px/1.5 system-ui,sans-serif}
 .lesson-screen-view button.lesson-screen-view__resize{position:absolute;bottom:0;right:0;min-width:28px;min-height:28px;cursor:nwse-resize;background:#17283bde;border-radius:7px 0 0 0;color:#fff;font-size:16px}
 .lesson-screen-dock__recall{display:block;width:100%;min-height:38px}

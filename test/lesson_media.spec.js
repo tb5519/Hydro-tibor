@@ -17,6 +17,7 @@ const tick = () => new Promise((resolve) => setImmediate(resolve));
 
 const guideCode = buildSync({ entryPoints: [path.join(path.dirname(source), '../voice_call/permission_guide.ts')], bundle: true, write: false, format: 'cjs' }).outputFiles[0].text;
 const screenViewCode = buildSync({ entryPoints: [path.join(path.dirname(source), 'screen_view.ts')], bundle: true, write: false, format: 'cjs' }).outputFiles[0].text;
+const screenCode = buildSync({ entryPoints: [path.join(path.dirname(source), 'screen.ts')], bundle: true, write: false, format: 'cjs' }).outputFiles[0].text;
 
 function fixture(t, options = {}) {
     const dom = new JSDOM('<main>学习页面</main>', { url: 'https://onebyone.test/', pretendToBeVisual: true });
@@ -116,12 +117,15 @@ function fixture(t, options = {}) {
     const flowModule = { exports: {} };
     vm.runInNewContext(transformSync(fs.readFileSync(path.join(path.dirname(source), 'camera_flow.ts'), 'utf8'),
         { loader: 'ts', format: 'cjs' }).code, { module: flowModule, exports: flowModule.exports, performance: window.performance, Date: fixtureDate });
+    const codecModule = { exports: {} };
+    vm.runInNewContext(transformSync(fs.readFileSync(path.join(path.dirname(source), 'camera_codec.ts'), 'utf8'),
+        { loader: 'ts', format: 'cjs' }).code, { module: codecModule, exports: codecModule.exports });
     const screenModule = { exports: {} };
     const screenViewModule = { exports: {} };
     vm.runInNewContext(screenViewCode, { module: screenViewModule, exports: screenViewModule.exports });
-    vm.runInNewContext(transformSync(fs.readFileSync(path.join(path.dirname(source), 'screen.ts'), 'utf8'), { loader: 'ts', format: 'cjs' }).code,
+    vm.runInNewContext(screenCode,
         { module: screenModule, exports: screenModule.exports, window, document: window.document, navigator: window.navigator,
-            require: () => flowModule.exports, Date: fixtureDate, console, setTimeout: window.setTimeout.bind(window), clearTimeout: window.clearTimeout.bind(window) });
+            Date: fixtureDate, console, setTimeout: window.setTimeout.bind(window), clearTimeout: window.clearTimeout.bind(window) });
     vm.runInNewContext(code, {
         module, exports: module.exports, window, document: window.document, navigator: window.navigator,
         HTMLElement: window.HTMLElement, HTMLVideoElement: window.HTMLVideoElement, Image: window.Image,
@@ -138,6 +142,7 @@ function fixture(t, options = {}) {
             if (name.includes('voice_call/audio')) return { VoiceAudio: function FakeAudio() {}, microphoneError: (error) => error.message };
             if (name === './beauty') return beautyModule.exports;
             if (name === './camera_flow') return flowModule.exports;
+            if (name === './camera_codec') return codecModule.exports;
             if (name === './device_recovery') return recoveryModule.exports;
             if (name === './screen') return screenModule.exports;
             if (name === './screen_view') return screenViewModule.exports;

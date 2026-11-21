@@ -6,6 +6,9 @@ const path = require('node:path');
 const { it } = require('node:test');
 const { buildSync } = require('esbuild');
 const { WebSocketServer, WebSocket } = require('ws');
+const protocol = { exports: {} };
+require('node:vm').runInNewContext(buildSync({ entryPoints: [path.join(__dirname, '../packages/hydrooj/src/lib/lesson.ts')],
+    bundle: true, write: false, platform: 'node', format: 'cjs' }).outputFiles[0].text, { module: protocol, exports: protocol.exports, Buffer });
 const { chromium, webkit } = require('playwright');
 
 const classroom = { _id: 'lesson-camera-latency', domainId: 'class', workspaceId: 'workspace', teacherUid: 2, studentUid: 5,
@@ -81,6 +84,17 @@ async function fixture(t, options = {}) {
                     };
                 }
             };
+            window.nativePaints = [];
+            if (${!!options.nativeCamera}) {
+                const draw = CanvasRenderingContext2D.prototype.drawImage;
+                CanvasRenderingContext2D.prototype.drawImage = function(source, ...args) {
+                    const result = draw.call(this, source, ...args);
+                    if (this.canvas.hasAttribute('data-lesson-decoded-camera') && !this.canvas.hidden && this.canvas.isConnected) {
+                        nativePaints.push({ at: Date.now(), width: this.canvas.width });
+                    }
+                    return result;
+                };
+            }
             window.deviceTracks = [];
             window.screenCaptureTracks = []; window.audioArrivals = []; window.playedAudio = [];
             if (${!!options.complexScreen}) {
@@ -92,7 +106,7 @@ async function fixture(t, options = {}) {
                 };
             }
             if (${!!options.complexScreen}) navigator.mediaDevices.getDisplayMedia = async () => {
-                const canvas = document.createElement('canvas'); canvas.width = 1280; canvas.height = 720;
+                const canvas = document.createElement('canvas'); canvas.width = ${options.screenTiles ? 1920 : 1280}; canvas.height = ${options.screenTiles ? 1080 : 720};
                 const ctx = canvas.getContext('2d'); const texture = ctx.createImageData(${options.screenModes ? '180, 125' : '680, 500'});
                 let seed = 91;
                 for (let i = 0; i < texture.data.length; i += 4) {
@@ -107,6 +121,22 @@ async function fixture(t, options = {}) {
                 screenCaptureTracks.push(track);
                 function paint() {
                     if (track.readyState === 'ended') return;
+                    if (${!!options.screenTiles}) {
+                        window.detailSource = canvas;
+                        ctx.fillStyle = '#f8f9fa'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+                        ctx.font = '14px monospace';
+                        const lines = ['def move_player(x, y):', '    if x >= 19 and y < 8:', '        return (x - 1, y + 3)',
+                            '    return (x, y)', 'print(move_player(24, 7))', '# 将星星的分数增加一分，观察学员的代码'];
+                        for (let col = 0; col < 3; col++) for (let n = 0; n < 52; n++) {
+                            ctx.fillStyle = ['#21384c', '#335184', '#613c5a'][n % 3];
+                            ctx.fillText((n + 1) + '  ' + lines[n % lines.length], 24 + col * 640, 29 + n * 20);
+                        }
+                        // A changing line lets the test distinguish a current, fully
+                        // decoded frame from a previous high-quality screen.
+                        ctx.fillStyle = window.detailMark || '#cc2020'; ctx.fillRect(600, 540, 30, 30);
+                        ctx.fillStyle = '#21384c'; ctx.fillText(window.detailMark === '#159624' ? 'score = 42' : 'score = 12', 634, 559);
+                        setTimeout(paint, 1000 / fps); return;
+                    }
                     ctx.fillStyle = '#f1f5f9'; ctx.fillRect(0, 0, 1280, 720);
                     if (${!options.screenModes || !!options.texturedDesktop}) ctx.putImageData(texture, 0, 40);
                     else {
@@ -203,9 +233,9 @@ async function fixture(t, options = {}) {
     });
     const sockets = new WebSocketServer({ server: httpServer });
     const peers = new Map(); const timers = new Set(); const frames = new Map();
-    let serial = 0; let nextArrival = 0;
+    let serial = 0; let nextArrival = 0; const cameraArrival = new Map();
     const link = { bytesPerMs: 0, pauseCamera: false, blocked: null, maxBacklogMs: 0, audioSent: { 2: 0, 5: 0 },
-        forcedCameraLevel: options.texturedCamera ? 0 : undefined };
+        nativeSamples: [], forcedCameraLevel: options.texturedCamera ? 0 : undefined };
     const screenFrames = []; const audioTimes = new Map();
     const send = (peer, packet) => { if (peer?.ws.readyState === WebSocket.OPEN) peer.ws.send(JSON.stringify(packet)); };
     sockets.on('connection', (ws, request) => {
@@ -214,13 +244,17 @@ async function fixture(t, options = {}) {
         const self = { ws, id: `socket-${++serial}` };
         ws.on('message', raw => {
             const message = JSON.parse(raw); const other = peers.get(otherUid);
+            if (options.nativeCamera || options.screenTiles) {
+                try { protocol.exports.validateLessonMessage(message); }
+                catch { errors.push('Invalid classroom ' + message.type + ' message'); return; }
+            }
             if (message.type === 'join') {
                 if (room.status !== 'active' || !room[uid === room.teacherUid ? 'teacherJoined' : 'studentJoined']) {
                     send(self, { type: 'error', code: 'ENDED' }); return;
                 }
                 peers.set(uid, self);
-                const capabilities = options.screenModes ? { screenModes: true, screenFlow: true } : {};
-                send(self, { type: 'ready', lesson: room, peerOnline: !!other, peerStreamId: other?.id, cameraFlow: true, screenFlow: true, ...capabilities });
+                const capabilities = options.screenModes ? { screenModes: true, screenFlow: true, ...(options.screenTiles && { screenTiles: true }) } : {};
+                send(self, { type: 'ready', ...(options.nativeCamera && { cameraVp8: true }), lesson: room, peerOnline: !!other, peerStreamId: other?.id, cameraFlow: true, screenFlow: true, ...capabilities });
                 send(other, { type: 'peer', online: true, streamId: self.id, cameraFlow: true, ...capabilities }); return;
             }
             if (message.type === 'pulse') { send(self, { type: 'pulse' }); return; }
@@ -237,13 +271,23 @@ async function fixture(t, options = {}) {
             if (uid === 5 && options.complexScreen) {
                 if (message.type === 'audio') audioTimes.set(message.seq, Date.now());
                 if (message.type === 'screen') {
-                    screenFrames.push({ at: Date.now(), bytes: raw.length, ticket: message.ticket });
+                    screenFrames.push({ at: Date.now(), bytes: raw.length, ticket: message.ticket, tile: message.tile });
                     link.lastScreen = packet;
                 }
             }
             if (uid === 5 && message.type === 'video') {
                 frames.set(message.seq, Date.now());
+                if (options.screenTiles) (link.screenCameraTraffic ||= []).push({ at: Date.now(), bytes: raw.length });
                 if (link.pauseCamera) { link.blocked = packet; return; }
+            }
+            if (options.nativeCamera && (packet.type === 'video' || packet.type === 'camera-window')) {
+                link.nativeSamples.push({ at: Date.now(), uid, type: packet.type, codec: packet.codec, key: packet.key, bytes: raw.length, level: packet.level });
+            }
+            if (options.nativeCamera && link.bytesPerMs) {
+                const arrival = Math.max(Date.now(), cameraArrival.get(uid) || 0) + raw.length / link.bytesPerMs;
+                cameraArrival.set(uid, arrival);
+                const timer = setTimeout(() => { timers.delete(timer); send(other, packet); }, arrival - Date.now() + 75);
+                timers.add(timer); return;
             }
             if (uid !== 5 || !link.bytesPerMs) { send(other, packet); return; }
             // Serialize audio, camera and controls through one ordered downlink.
@@ -303,7 +347,7 @@ async function fixture(t, options = {}) {
             }
         }
     }
-    if (options.texturedCamera) await teacher.waitForFunction(() => audioPackets > 0);
+    if (options.texturedCamera || options.nativeCamera) await teacher.waitForFunction(() => audioPackets > 0);
     else await teacher.waitForFunction(() => displayed.length >= 5 && audioPackets > 0, null, { polling: 50 });
     return { teacher, learner, peers, link, frames, screenFrames, audioTimes, errors, room, actions, unreachable,
         deliver: packet => send(peers.get(2), packet) };
@@ -771,3 +815,131 @@ for (const [webkitUid, label, texturedDesktop] of screenPairs) it(`two live brow
     assert(await learner.evaluate(() => screenCaptureTracks.length === 1 && screenCaptureTracks[0].readyState === 'live'));
     assert.deepEqual(errors, []);
 });
+
+const detailPairs = [[undefined, false], [undefined, true], ...(process.env.LESSON_MAC_BROWSERS === '1' ? [[2, false], [5, false]] : [])];
+for (const [webkitUid, nativeCamera] of detailPairs) it(`reads 14 px code in the detached screen and updates it on a constrained shared link (WebKit: ${webkitUid || 'none'}, VP8: ${nativeCamera})`, async t => {
+    const { teacher, learner, link, screenFrames, audioTimes, errors } = await fixture(t, { screenModes: true, screenTiles: true, complexScreen: true, webkitUid, nativeCamera });
+    await teacher.locator('[data-lesson-screen-toggle]').click();
+    await learner.locator('[data-lesson-screen-share]').click(); await learner.locator('[data-permission-continue]').click();
+    await teacher.waitForFunction(() => document.querySelector('[data-lesson-remote-screen]')?.naturalWidth > 0);
+    await teacher.locator('[data-lesson-screen-float]').click();
+    const detail = teacher.locator('.lesson-screen-view__picture canvas');
+    async function waitForColor(green, timeout, minWidth = 1280) {
+        try {
+            await teacher.waitForFunction(({ green, minWidth }) => {
+                const c = document.querySelector('.lesson-screen-view__picture canvas');
+                if (!c || !c.getClientRects().length || c.width < minWidth) return false;
+                const [r,g] = c.getContext('2d').getImageData(Math.floor(615 * c.width / 1920), Math.floor(555 * c.height / 1080), 1, 1).data;
+                return green ? g > r + 50 : r > g + 50;
+            }, { green, minWidth }, { timeout });
+        } catch (e) {
+            t.diagnostic(JSON.stringify({ last: link.lastScreenView, level: link.screenLevel, frames: screenFrames.length,
+                tiles: screenFrames.filter(f => f.tile).length, lastTile: screenFrames.filter(f => f.tile).at(-1),
+                starts: screenFrames.filter(f => f.tile?.x === 0 && f.tile.y === 0).map(f => [f.at - screenFrames[0].at, f.tile.width]),
+                lastStrips: screenFrames.slice(-20).map(f => f.tile ? [f.tile.x, f.tile.y] : null),
+                maxQueue: link.maxBacklogMs, lastSentMsAgo: Date.now() - screenFrames.at(-1)?.at,
+                studentAudioSend: link.audioSent[5], lastAudioMsAgo: await teacher.evaluate(() => Date.now() - lastPlayableAt),
+                camera: await teacher.evaluate(() => displayed.length), canvases: await detail.count(), errors }));
+            throw e;
+        }
+    }
+    await waitForColor(false, 22000, 1920);
+    const sizes = await detail.evaluate(c => [c.width, c.height]); assert.deepEqual(sizes, [1920, 1080]);
+    // Compare original glyph strokes to the pixels the teacher actually sees,
+    // independently of canvas dimensions or an advertised profile.
+    const strip = async (page, selector, region = [23, 16, 370, 15]) => page.evaluate(({ selector, region }) => {
+        const canvas = selector ? document.querySelector(selector) : window.detailSource;
+        const rgb = canvas.getContext('2d').getImageData(...region).data;
+        return Array.from({ length: rgb.length / 4 }, (_, i) => rgb[i * 4 + 1]);
+    }, { selector, region });
+    const source = await strip(learner, null); const decoded = await strip(teacher, '.lesson-screen-view__picture canvas');
+    let ink = 0, missed = 0; source.forEach((pixel, i) => { if (pixel < 130) { ink++; if (Math.abs(pixel - decoded[i]) > 42) missed++; } });
+    assert(ink > 80 && missed / ink < .15, 'native-size text strokes survive the transport');
+    assert(screenFrames.filter(f => f.tile).every(f => f.bytes < 23000));
+    const slow = Date.now(); link.bytesPerMs = 96;
+    await learner.evaluate(() => { window.detailMark = '#159624'; });
+    await waitForColor(true, 30000);
+    const editMs = Date.now() - slow;
+    assert(editMs < 3500 && screenFrames.some(f => f.at >= slow && f.tile?.base !== undefined), 'a small edit stays sharp without resending the entire screen');
+    const changedSource = await strip(learner, null, [634, 545, 92, 16]);
+    const changedView = await strip(teacher, '.lesson-screen-view__picture canvas', [634, 545, 92, 16]);
+    const changedInk = changedSource.map((pixel, i) => pixel < 130 ? Math.abs(pixel - changedView[i]) : null).filter(value => value !== null);
+    assert(changedInk.length > 30 && changedInk.filter(delta => delta < 42).length / changedInk.length > .85, 'the new assignment is readable in the same committed patch as its marker');
+    await wait(3500);
+    const played = await teacher.evaluate(at => ({ audio: playedAudio.filter(f => f.at >= at), camera: [...displayed, ...nativePaints].filter(f => f.at >= at).length }), slow + 1000);
+    const ages = played.audio.filter(f => audioTimes.has(f.seq)).map(f => f.at - audioTimes.get(f.seq)).sort((a,b) => a-b);
+    const p95 = ages[Math.floor(ages.length * .95)];
+    const traffic = list => list.filter(f => f.at >= slow && f.at <= slow + 3500).reduce((sum, f) => sum + f.bytes, 0);
+    t.diagnostic('First 3.5 s of the bandwidth change (screen / camera bytes): ' + traffic(screenFrames) + ' / ' + traffic(link.screenCameraTraffic || []));
+    if (!nativeCamera) assert(traffic(link.screenCameraTraffic) <= 168000, 'JPEG camera packets fit the shared wire budget, including burst and message headers');
+    t.diagnostic('Native screen ' + sizes.join('x') + ', retained ' + (ink - missed) + '/' + ink + ' ink pixels; constrained edit ' + editMs + ' ms, p95 speech ' + p95 + ' ms, camera frames ' + played.camera);
+    assert(ages.length > 45 && played.camera > 7 && p95 < 850);
+    if (nativeCamera) {
+        for (const p of [teacher, learner]) assert(await p.evaluate(at =>
+            nativePaints.filter(f => f.at >= at).length > 7 && lastPlayableAt > at, slow + 1000));
+        assert.deepEqual([...new Set(link.nativeSamples.filter(f => f.codec === 'vp8' && f.type === 'video' && f.at >= slow).map(f => f.uid))].sort(), [2, 5]);
+    }
+    await teacher.locator('[data-lesson-screen-float]').click();
+    await detail.waitFor({ state: 'hidden' }); assert.equal(link.lastScreenView.mode, 'preview');
+    if (!nativeCamera) {
+        // A newly opened view cannot borrow a previous canvas or patch base.
+        link.bytesPerMs = 192;
+        await learner.evaluate(() => { window.detailMark = '#cc2020'; });
+        const reopen = Date.now(); await teacher.locator('[data-lesson-screen-float]').click();
+        await waitForColor(false, 25000);
+        t.diagnostic('Completed a cold detailed desktop at 1.54 Mbps in ' + (Date.now() - reopen) + ' ms, width ' + await detail.evaluate(c => c.width));
+    }
+    assert.deepEqual(errors, []);
+});
+
+
+it('displays both native classroom cameras with screens closed on independent 768 kbps links and recovers the live pictures', async t => {
+    const { teacher, learner, peers, link, errors } = await fixture(t, { nativeCamera: true, texturedCamera: true });
+    link.forcedCameraLevel = undefined; link.bytesPerMs = 96;
+    const pages = [teacher, learner];
+    await Promise.all(pages.map(p => p.waitForFunction(() => nativePaints.length > 30 && audioPlayed > 0, null, { timeout: 20000 })));
+    await wait(10000);
+    const since = Date.now();
+    const sampleMs = Math.max(8000, Number(process.env.LESSON_NATIVE_SOAK_MS) || 0);
+    await wait(sampleMs);
+    for (const [i, page] of pages.entries()) {
+        const stats = await page.evaluate(at => ({
+            frames: nativePaints.filter(f => f.at > at), audioAt: lastPlayableAt,
+            screens: screenCaptureTracks.length,
+        }), since);
+        const gaps = stats.frames.slice(1).map((frame, j) => frame.at - stats.frames[j].at).sort((a,b) => a-b);
+        const widths = stats.frames.map(f => f.width).sort((a,b) => a-b);
+        const sent = link.nativeSamples.filter(f => f.at >= since && f.uid === (i ? 2 : 5) && f.type === 'video');
+        const ctl = link.nativeSamples.filter(f => f.at >= since && f.uid === (i ? 5 : 2) && f.type === 'camera-window');
+        t.diagnostic(JSON.stringify({ native: sent.filter(f => f.codec).length, jpeg: sent.filter(f => !f.codec).length, keys: sent.filter(f => f.key).length,
+            keyRequests: ctl.filter(f=>f.key).length, levels: [...new Set(ctl.map(f=>f.level))], cameraKbps: Math.round(sent.reduce((n,f)=>n+f.bytes,0)*8/sampleMs) }));
+        const fps = stats.frames.length * 1000 / sampleMs; const p95 = gaps[Math.floor(gaps.length * .95)];
+        t.diagnostic((i ? 'Learner' : 'Teacher') + ' displayed ' + fps + ' fps, p95 frame interval ' + p95 + 'ms, median width ' + widths[Math.floor(widths.length/2)]);
+        assert(fps >= 17 && p95 < 180, 'camera stays visibly fluid while speech shares the capped connection');
+        assert(Date.now() - stats.audioAt < 1200 && stats.screens === 0);
+    }
+    // Interrupt both the native reference chain and the transport; a protected
+    // old delta cannot revive the picture before its new peer sends a keyframe.
+    const previous = peers.get(5); previous.ws.terminate();
+    await Promise.all(pages.map(p => p.waitForFunction(at => nativePaints.filter(f => f.at > at).length >= 12 && lastPlayableAt > at, Date.now()+1200, { timeout: 15000 })));
+    assert.notEqual(peers.get(5), previous);
+    assert.deepEqual(errors, []);
+});
+
+if (process.env.LESSON_MAC_BROWSERS === '1') {
+    for (const webkitUid of [2, 5]) it(`keeps macOS WebKit in the normal negotiated camera call in role ${webkitUid}, including recovery`, async t => {
+        const { teacher, learner, peers, errors } = await fixture(t, { nativeCamera: true, webkitUid });
+        const pages = [teacher, learner];
+        const verify = after => Promise.all(pages.map(page => page.waitForFunction(at =>
+            nativePaints.concat(displayed).filter(f => f.at > at).length >= 10 && lastPlayableAt > at,
+        after, { timeout: 20000 })));
+        await verify(Date.now());
+        peers.get(webkitUid).ws.terminate();
+        await verify(Date.now() + 1600);
+        for (const page of pages) {
+            const counts = await page.evaluate(() => [nativePaints.length, displayed.length]);
+            t.diagnostic(`decoded native/JPEG frames: ${counts.join('/')}`);
+        }
+        assert.deepEqual(errors, []);
+    });
+}

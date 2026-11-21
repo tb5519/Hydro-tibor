@@ -14,7 +14,7 @@ export function lessonId(value: unknown): value is string {
     return typeof value === 'string' && /^[a-zA-Z0-9_-]{8,96}$/.test(value);
 }
 
-function validJpeg(value: string) {
+function jpegDimensions(value: string) {
     const prefix = 'data:image/jpeg;base64,';
     if (!value.startsWith(prefix) || value.length > LESSON_VIDEO_MAX_LENGTH) return false;
     const encoded = value.slice(prefix.length);
@@ -36,11 +36,24 @@ function validJpeg(value: string) {
         if ([0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf].includes(marker)) {
             if (length < 8) return false;
             const height = data.readUInt16BE(offset + 3); const width = data.readUInt16BE(offset + 5);
-            return width > 0 && height > 0 && width <= 1280 && height <= 720;
+            return width > 0 && height > 0 && { width, height };
         }
         offset += length;
     }
     return false;
+}
+
+function validCameraChunk(value: any) {
+    if (value.codec !== 'vp8' || typeof value.key !== 'boolean' || !Number.isSafeInteger(value.frame) || value.frame < 0
+        || value.ticket === undefined || value.data.length < 4 || value.data.length > 64 * 1024
+        || !/^[A-Za-z0-9+/]+={0,2}$/.test(value.data)) return false;
+    const data = Buffer.from(value.data, 'base64');
+    if (data.length < 3 || data.toString('base64') !== value.data || value.key !== ((data[0] & 1) === 0)) return false;
+    if (!value.key) return true;
+    if (data.length < 10 || data[3] !== 0x9d || data[4] !== 0x01 || data[5] !== 0x2a) return false;
+    const width = data.readUInt16LE(6) & 0x3fff;
+    const height = data.readUInt16LE(8) & 0x3fff;
+    return width > 0 && height > 0 && width <= 960 && height <= 540;
 }
 
 export function validateLessonMessage(value: any) {
@@ -48,11 +61,11 @@ export function validateLessonMessage(value: any) {
     if (!value || typeof value !== 'object' || Array.isArray(value)) invalid();
     const fields: Record<string, string[]> = {
         join: ['type', 'lessonId', 'tabId'], pulse: ['type'],
-        video: ['type', 'lessonId', 'seq', 'data', 'ticket'],
-        'camera-window': ['type', 'lessonId', 'seq', 'level', 'seen'], audio: ['type', 'lessonId', 'seq', 'data', 'ticket'],
+        video: ['type', 'lessonId', 'seq', 'data', 'ticket', 'codec', 'key', 'frame'],
+        'camera-window': ['type', 'lessonId', 'seq', 'level', 'seen', 'codec', 'key'], audio: ['type', 'lessonId', 'seq', 'data', 'ticket'],
         'screen-window': ['type', 'lessonId', 'seq', 'level', 'seen'],
-        screen: ['type', 'lessonId', 'seq', 'data', 'ticket'],
-        'screen-view': ['type', 'lessonId', 'watching', 'flow', 'mode'], 'screen-state': ['type', 'lessonId', 'state', 'flow'],
+        screen: ['type', 'lessonId', 'seq', 'data', 'ticket', 'tile'],
+        'screen-view': ['type', 'lessonId', 'watching', 'flow', 'mode', 'tiles'], 'screen-state': ['type', 'lessonId', 'state', 'flow'],
     };
     if (!Object.hasOwn(fields, value.type) || Object.keys(value).some((key) => !fields[value.type].includes(key))) invalid();
     if (value.type === 'join' && (!lessonId(value.lessonId) || !lessonId(value.tabId))) invalid();
@@ -67,7 +80,27 @@ export function validateLessonMessage(value: any) {
     if (value.type === 'screen-state' && !['sharing', 'stopped', 'declined'].includes(value.state)) invalid();
     if (['video', 'audio', 'screen'].includes(value.type) && (!lessonId(value.lessonId) || !Number.isSafeInteger(value.seq)
         || value.seq < 0 || typeof value.data !== 'string')) invalid();
-    if (['video', 'screen'].includes(value.type) && !validJpeg(value.data)) invalid();
+    if (value.type === 'camera-window' && ((value.codec !== undefined && value.codec !== 'vp8')
+        || (value.key !== undefined && (value.key !== true || value.codec !== 'vp8')))) invalid();
+    if (value.tiles !== undefined && (value.tiles !== true || value.mode !== 'detail' || value.flow !== true)) invalid();
+    if (value.type === 'video' && value.codec !== undefined) {
+        if (!validCameraChunk(value)) invalid();
+    } else if (value.type === 'video' || value.type === 'screen') {
+        const size = jpegDimensions(value.data);
+        const screen = value.type === 'screen';
+        if (!size || size.width > (screen ? 1920 : 1280) || size.height > (screen ? 1080 : 720)
+            || value.key !== undefined || value.frame !== undefined) invalid();
+        if (value.tile !== undefined) {
+            const tile = value.tile;
+            if (!tile || typeof tile !== 'object' || Array.isArray(tile) || Object.keys(tile).some(k => !['x', 'y', 'width', 'height', 'base'].includes(k))
+                || (tile.base !== undefined && (!Number.isSafeInteger(tile.base) || tile.base < 0 || tile.base >= value.seq))
+                || !['x', 'y', 'width', 'height'].every(k => Number.isSafeInteger(tile[k]))
+                || value.ticket === undefined || value.data.length > 48 * 1024 || tile.x < 0 || tile.y < 0
+                || tile.width > 1920 || tile.height > 1080 || !size
+                || tile.x + size.width > tile.width || tile.y + size.height > tile.height) invalid();
+        }
+        return size;
+    }
     if (value.type === 'audio' && (value.data.length !== 856 || !/^[A-Za-z0-9+/]{854}==$/.test(value.data)
         || Buffer.from(value.data, 'base64').length !== 640 || Buffer.from(value.data, 'base64').toString('base64') !== value.data)) invalid();
 }

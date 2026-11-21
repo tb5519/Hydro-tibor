@@ -3,6 +3,10 @@
 export const CAMERA_WINDOW_MS = 250;
 const FRESH_MS = 900;
 const SPEECH_FRESH_MS = 2500;
+// An established connection can move from Wi-Fi to a slower route without
+// closing. Let the observed minimum rise gradually (12 ms per second).
+const BASELINE_DRIFT = .012;
+const MAX_UNCONFIRMED_FRAMES = 12;
 const cameraProfiles = [
   { width: 320, height: 180, fps: 5, bytes: 3500 },
   { width: 480, height: 270, fps: 10, bytes: 8000 },
@@ -16,10 +20,15 @@ export class LessonCameraFlow {
   private remoteAt = -Infinity;
   private remoteWall = -Infinity;
   private remoteLevel = 1;
+  private nativeLevel = 1;
+  private candidateLevel = 1;
+  private candidateSince = 0;
   private lastPicture = -Infinity;
   private sentAt = -Infinity;
   private adjustedAt = 0;
   private bestAge = Infinity;
+  private minimumPictureAge = Infinity;
+  private minimumAckAge = Infinity;
   private totalAge = 0;
   private received = 0;
   private level = 1;
@@ -32,13 +41,17 @@ export class LessonCameraFlow {
   private acknowledgedBudget = 48000;
   private lastProbe = -Infinity;
   constructor(private now = () => performance.now(), private profiles = cameraProfiles) {}
+  private get cameraTransit() {
+    return this.profiles === cameraProfiles && Number.isFinite(this.minimumAckAge) ? Math.min(250, this.minimumAckAge) : 0;
+  }
   setProfiles(profiles: typeof cameraProfiles) {
     if (this.profiles !== profiles) { this.profiles = profiles; this.reset(); }
   }
   reset() {
     this.negotiatingAt = this.now(); this.highestSeen = -1; this.unconfirmed = []; this.lastProbe = -Infinity; this.quickAcknowledgements = 0;
     this.acknowledgedBudget = 48000; this.issued.clear(); this.remoteTicket = -1; this.remoteAt = -Infinity; this.remoteWall = -Infinity;
-    this.lastPicture = -Infinity; this.sentAt = -Infinity; this.remoteLevel = 1;
+    this.lastPicture = -Infinity; this.sentAt = -Infinity; this.remoteLevel = 1; this.nativeLevel = 1; this.candidateLevel = 1; this.candidateSince = this.now();
+    this.minimumPictureAge = Infinity; this.minimumAckAge = Infinity;
     this.adjustedAt = this.now(); this.bestAge = Infinity; this.totalAge = 0; this.received = 0; this.level = 1; this.tagged = false; this.taggedAudio = false;
   }
   request(send: (seq: number, level: number, seen?: number) => boolean) {
@@ -51,10 +64,16 @@ export class LessonCameraFlow {
       const meanAge = this.totalAge / Math.max(1, this.received);
       // A low-fps webcam or a busy encoder can still deliver fresh, detailed
       // frames. Reduce resolution for actual delay or a stalled stream.
-      const slow = this.bestAge > 360 || meanAge > 460 || fps < Math.min(2, this.profiles[this.level].fps * .55);
+      // This age includes the receiver's request travelling to the other device,
+      // as well as the frame travelling back. Only the excess above a site's
+      // observed round trip should act like congestion on an otherwise healthy camera.
+      const base = this.profiles === cameraProfiles && Number.isFinite(this.minimumPictureAge)
+        ? Math.max(0, Math.min(180, this.minimumPictureAge - 50)) : 0;
+      const slow = this.bestAge > 360 + base || meanAge > 460 + base || fps < Math.min(2, this.profiles[this.level].fps * .55);
       if (slow || elapsed >= 3500) {
         if (slow) this.level = Math.max(0, this.level - 1);
-        else if (this.bestAge < 240 && meanAge < 300) this.level = Math.min(this.profiles.length - 1, this.level + 1);
+        else if (this.bestAge < 240 + base && meanAge < 300 + base) this.level = Math.min(this.profiles.length - 1, this.level + 1);
+        if (this.received) this.minimumPictureAge = Math.min(this.bestAge, this.minimumPictureAge + elapsed * BASELINE_DRIFT);
         this.received = 0; this.bestAge = Infinity; this.totalAge = 0; this.adjustedAt = now;
       }
     }
@@ -65,28 +84,50 @@ export class LessonCameraFlow {
   acceptWindow(seq: number, level: number, seen?: number) {
     if (!Number.isSafeInteger(seq) || seq <= 0 || seq <= this.remoteTicket || !Number.isInteger(level) || !this.profiles[level]) return;
     if (typeof seen === 'number' && Number.isSafeInteger(seen) && this.unconfirmed.length && this.unconfirmed[0].seq <= seen) {
-      const age = this.now() - this.unconfirmed[0].at;
-      this.quickAcknowledgements = age <= 300 ? Math.min(4, this.quickAcknowledgements + 1) : 0;
-      const confirmedBytes = this.unconfirmed.reduce((sum, frame) => sum + (frame.seq <= seen ? frame.bytes : 0), 0);
-      this.acknowledgedBudget = age <= 300 ? Math.max(48000, Math.min(256000, 24000 + confirmedBytes * 1.8)) : 48000;
+      const now = this.now(); const confirmed = this.unconfirmed.filter(frame => frame.seq <= seen);
+      const oldestAge = now - confirmed[0].at;
+      const newestAge = now - confirmed[confirmed.length - 1].at;
+      this.minimumAckAge = Math.min(this.minimumAckAge + (now - this.remoteAt) * BASELINE_DRIFT, newestAge);
+      // The oldest picture in one acknowledgement also waited for the next
+      // 160–250 ms feedback tick. The youngest gives a closer RTT estimate.
+      const transit = this.cameraTransit;
+      const timely = oldestAge <= 300 + transit && (this.profiles !== cameraProfiles || newestAge <= transit + 140);
+      this.quickAcknowledgements = timely ? Math.min(4, this.quickAcknowledgements + 1) : 0;
+      const confirmedBytes = confirmed.reduce((sum, frame) => sum + frame.bytes, 0);
+      const cap = this.profiles === cameraProfiles ? 480 * 1024 : 256000;
+      // A small timely batch often lands between two larger ones. Let its
+      // estimate taper while a late batch immediately restores the small cap.
+      const carried = this.profiles === cameraProfiles ? this.acknowledgedBudget * .8 : 0;
+      this.acknowledgedBudget = timely
+        ? Math.max(48000, carried, Math.min(cap, 24000 + confirmedBytes * (1.8 + transit / 160))) : 48000;
       this.unconfirmed = this.unconfirmed.filter(frame => frame.seq > seen);
     }
     this.remoteTicket = seq; this.remoteLevel = level; this.remoteAt = this.now(); this.remoteWall = Date.now();
   }
-  nextPicture() {
+  nextPicture(interFrameCamera = false) {
     const now = this.now();
     // Allow time for a current peer's first window before the legacy fallback.
     if (this.remoteTicket < 0) return now - this.negotiatingAt < 1200 ? null : undefined;
-    const requested = this.profiles[this.remoteLevel];
+    const native = interFrameCamera && this.profiles === cameraProfiles;
+    if (native && this.candidateLevel !== this.remoteLevel) {
+      this.candidateLevel = this.remoteLevel; this.candidateSince = now;
+    }
+    // A resolution change requires a whole new keyframe. Absorb a transient
+    // queue or feedback spike before switching the native encoder's dimensions.
+    if (native && now - this.candidateSince >= 3000) this.nativeLevel = this.candidateLevel;
+    const requested = this.profiles[native ? this.nativeLevel : this.remoteLevel];
     // A healthy 25 fps camera sends four or five frames before the next
     // acknowledgement. Once several acknowledgements have arrived promptly,
     // allow that interval's frames without mistaking normal batching for loss.
-    const frames = this.quickAcknowledgements >= 3 && requested.fps >= 16 ? Math.ceil(requested.fps * .24) + 1 : 4;
-    const budget = frames > 4 ? Math.min(this.acknowledgedBudget, requested.bytes * frames) : 48000;
+    const frames = native ? MAX_UNCONFIRMED_FRAMES : this.quickAcknowledgements >= 3 && requested.fps >= 16
+      ? Math.min(MAX_UNCONFIRMED_FRAMES, Math.ceil(requested.fps * (.24 + this.cameraTransit / 1000)) + 1) : 4;
+    // Native deltas usually fit in a few kilobytes. Keep a bounded window
+    // through one feedback interval without repeatedly reconfiguring the codec.
+    const budget = native ? 64 * 1024 : frames > 4 ? Math.min(this.acknowledgedBudget, requested.bytes * frames) : 48000;
     const busy = this.unconfirmed.length >= frames || this.unconfirmed.reduce((sum, frame) => sum + frame.bytes, 0) >= budget;
     if (busy && (now - this.unconfirmed[0].at < 200 || now - this.lastProbe < 900)) return null;
-    const profile = busy ? this.profiles[0] : requested;
-    const due = this.lastPicture + 1000 / profile.fps;
+    const profile = busy && !native ? this.profiles[0] : requested;
+    const due = this.lastPicture + 1000 / (native ? (this.nativeLevel === 0 ? 16 : 25) : profile.fps);
     if (now - this.remoteAt > FRESH_MS || Date.now() - this.remoteWall > FRESH_MS || now < due - 7) return null;
     if (busy) this.lastProbe = now;
     // Keep the target cadence through small timer jitter. Never catch up a backlog.
@@ -96,7 +137,7 @@ export class LessonCameraFlow {
   sent(seq: number, bytes: number) {
     // A lost packet does not hold the window open forever. A later small probe
     // acknowledges the whole prefix when it arrives across the reliable transport.
-    if (this.unconfirmed.length >= 12) this.unconfirmed.shift();
+    if (this.unconfirmed.length >= MAX_UNCONFIRMED_FRAMES) this.unconfirmed.shift();
     this.unconfirmed.push({ seq, bytes, at: this.now() });
   }
   arrived(seq: number, ticket?: number) {
@@ -123,6 +164,7 @@ export class LessonCameraFlow {
     if (!request) return;
     this.tagged = true; this.received++;
     const age = this.now() - request.at;
+    this.minimumPictureAge = Math.min(this.minimumPictureAge, age);
     this.bestAge = Math.min(this.bestAge, age); this.totalAge += age;
   }
 }

@@ -50,6 +50,15 @@ async function fixture(t, options = {}) {
                     const canvas = document.createElement('canvas'); canvas.width = 800; canvas.height = 450;
                     const draw = canvas.getContext('2d'); draw.fillStyle = '#546ae8'; draw.fillRect(0, 0, 800, 450);
                     const stream = canvas.captureStream(8); window.screenTrack = stream.getVideoTracks()[0];
+                    // Like a desktop capture, produce pixels after the video sink
+                    // attaches, even if the classroom admission took longer.
+                    const track = window.screenTrack;
+                    const paint = () => {
+                        if (track.readyState === 'ended') return;
+                        draw.fillRect(0, 0, canvas.width, canvas.height);
+                        setTimeout(paint, 125);
+                    };
+                    paint();
                     const settings = screenTrack.getSettings.bind(screenTrack);
                     screenTrack.getSettings = () => ({ ...settings(), displaySurface: surface });
                     resolve(stream);
@@ -360,6 +369,59 @@ it('classroom media stays in the host across content navigation and the next cla
     await page.evaluate(() => window.dispatchEvent(new Event('onebyone:session-ended')));
     assert.equal(await page.locator('.lesson-picker').count(), 0);
     assert.equal(await page.frameLocator('#content').locator('[data-lesson-home]').count(), 0);
+    assert.deepEqual(errors, []);
+});
+
+it('keeps a busy classroom connected when its heartbeat timer is suspended and replies to framework pings', async t => {
+    const room = lesson({ status: 'active', teacherJoined: true, studentJoined: true });
+    const { page, errors } = await fixture(t, { lessons: [room], resumeLessonId: room._id, notifications: true, peerOnline: true });
+    await page.waitForFunction(() => mediaConnections.includes(true) && noticeMessages.some(m => m.type === 'subscribe'));
+    const result = await page.evaluate(() => {
+        const socket = connections[0];
+        const rawReplies = [];
+        for (const channel of [socket, noticeConnections[0]]) {
+            const send = channel.send.bind(channel);
+            channel.send = packet => { if (packet === 'pong') rawReplies.push(channel.url); else send(packet); };
+            channel.onmessage({ data: 'ping' });
+        }
+        // Deliver forty seconds of packets in one browser task without firing a
+        // single interval. The actual controller sends each probe over its socket.
+        for (let seq = 1; seq <= 160; seq++) {
+            window.fakeNow += 250;
+            socket.deliver({ type: 'camera-window', lessonId: rows[0]._id, uid: 5, seq, level: 1 });
+        }
+        window.dispatchEvent(new Event('focus'));
+        document.dispatchEvent(new Event('visibilitychange'));
+        return { sockets: connections.length, state: socket.readyState, probes: messages.filter(m => m.type === 'pulse').length,
+            received: mediaReceives.filter(m => m.type === 'camera-window').length, rawReplies, starts: mediaStarts, statuses: mediaConnections };
+    });
+    assert.equal(result.sockets, 1); assert.equal(result.state, 1); assert.equal(result.starts, 1);
+    assert.equal(result.received, 160); assert.deepEqual(result.statuses, [true]); assert.equal(result.probes, 8);
+    assert.deepEqual(result.rawReplies, ['wss://lesson-ui.test/d/C0001/lesson/conn', 'wss://lesson-ui.test/d/C0001/lesson/notifications']);
+    assert.deepEqual(errors, []);
+});
+
+it('probes after a timer gap but disconnects a genuinely one-way classroom even with continuous incoming packets', async t => {
+    const room = lesson({ status: 'active', teacherJoined: true, studentJoined: true });
+    const { page, errors } = await fixture(t, { lessons: [room], resumeLessonId: room._id, peerOnline: true });
+    await page.waitForFunction(() => mediaConnections.includes(true));
+    const result = await page.evaluate(() => {
+        const socket = connections[0];
+        let attempts = 0;
+        socket.send = data => { if (JSON.parse(data).type === 'pulse') attempts++; };
+        const inbound = () => socket.deliver({ type: 'camera-window', lessonId: rows[0]._id, uid: 5, seq: attempts + 1, level: 1 });
+        window.fakeNow += 5000;
+        inbound(); // One old probe was in flight before the browser was suspended.
+        window.fakeNow += 35000;
+        inbound();
+        window.dispatchEvent(new Event('focus'));
+        const afterFirstProbe = socket.readyState;
+        for (let i = 0; i < 80; i++) { window.fakeNow += 250; inbound(); }
+        return { afterFirstProbe, attempts, finalState: socket.readyState, statuses: mediaConnections, starts: mediaStarts };
+    });
+    assert.equal(result.afterFirstProbe, 1, 'the first probe after a delayed timer gets an opportunity to return');
+    assert.equal(result.attempts, 5); assert.equal(result.finalState, 3);
+    assert.deepEqual(result.statuses, [true, false]); assert.equal(result.starts, 1);
     assert.deepEqual(errors, []);
 });
 

@@ -1,12 +1,12 @@
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const { it } = require('node:test');
-const { transformSync } = require('esbuild');
+const { buildSync } = require('esbuild');
 const { JSDOM } = require('jsdom');
 
 const source = path.join(__dirname, '../packages/ui-default/components/lesson/screen.ts');
+const screenCode = buildSync({ entryPoints: [source], bundle: true, write: false, format: 'cjs' }).outputFiles[0].text;
 const lesson = { _id: 'lesson-screen-123', teacherUid: 2, studentUid: 10 };
 const jpeg = 'data:image/jpeg;base64,/9j/2Q==';
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -82,14 +82,11 @@ function fixture(t, options = {}) {
     };
     const module = { exports: {} };
     const fixtureDate = class extends Date { static now() { return now; } };
-    const flowModule = { exports: {} };
-    vm.runInNewContext(transformSync(fs.readFileSync(path.join(path.dirname(source), 'camera_flow.ts'), 'utf8'),
-        { loader: 'ts', format: 'cjs' }).code, { module: flowModule, exports: flowModule.exports, Date: fixtureDate });
     Object.defineProperty(window.performance, 'now', { value: () => now });
-    vm.runInNewContext(transformSync(fs.readFileSync(source, 'utf8'), { loader: 'ts', format: 'cjs' }).code, {
+    vm.runInNewContext(screenCode, {
         module, exports: module.exports, window, document: window.document, navigator: window.navigator,
         HTMLVideoElement: window.HTMLVideoElement, Image: window.Image, console,
-        require: () => flowModule.exports, Date: fixtureDate,
+        Date: fixtureDate,
         setTimeout: window.setTimeout.bind(window), clearTimeout: window.clearTimeout.bind(window),
         setInterval: window.setInterval.bind(window), clearInterval: window.clearInterval.bind(window),
     });
@@ -103,6 +100,7 @@ function fixture(t, options = {}) {
         },
         canSendPicture: options.canSendPicture,
         preparePicture: options.preparePicture,
+        displayDetail: options.displayDetail,
         onChange() { changes++; },
     });
     screen.start(lesson); screen.setConnected(true); screen.setPeerOnline(true);
@@ -536,11 +534,14 @@ it('sends a low-rate preview only after a teacher request and changes to 25 fps 
         return { frames: learner.sent.filter(msg => msg.type === 'screen').length - before, width: Math.max(...pictures) };
     }
     const preview = countFrames(); assert.equal(preview.frames, 2); assert.equal(preview.width, 480);
+    assert.equal(learner.screen.isSendingDetail(), false);
     teacher.screen.setExpanded(true); assert.equal(latestView().mode, 'detail');
     learner.screen.receive(request(true, { mode: 'detail', flow: true }));
+    assert.equal(learner.screen.isSendingDetail(), true);
     const detail = countFrames(); assert.equal(detail.frames, 25); assert.equal(detail.width, 1280);
     teacher.screen.setExpanded(false); assert.equal(latestView().mode, 'preview');
     learner.screen.receive(request(true, { mode: 'preview', flow: true }));
+    assert.equal(learner.screen.isSendingDetail(), false);
     assert(countFrames().frames <= 2);
     learner.screen.receive(request(false)); assert.equal(countFrames().frames, 0);
     assert.equal(learner.captures.length, 1);
@@ -558,4 +559,61 @@ it('reuses a fitting screen size between full-resolution probes and recovers det
     assert(f.encodes.length && f.encodes.every(x => x.width === 960));
     f.advance(300); f.screen.capture();
     assert.equal(f.encodes.at(-1).width, 1280);
+});
+
+it('publishes complete detail frames atomically and discards missing, expired and cancelled strips', async t => {
+    const { document, HTMLImageElement } = fixture(t).window;
+    const code = buildSync({ entryPoints: [path.join(path.dirname(source), 'screen_detail.ts')], bundle: true, write: false, format: 'cjs' }).outputFiles[0].text;
+    const module = { exports: {} }; vm.runInNewContext(code, { module, exports: module.exports, document, Date });
+    let delay; let hold = false;
+    HTMLImageElement.prototype.decode = function () { return hold ? new Promise(resolve => { delay = resolve; }) : Promise.resolve(); };
+    Object.defineProperty(HTMLImageElement.prototype, 'naturalWidth', { get: () => 160 });
+    Object.defineProperty(HTMLImageElement.prototype, 'naturalHeight', { get: () => 144 });
+    const shown = []; const r = new module.exports.ScreenDetailReceiver(c => shown.push(c));
+    const add = (x, y, fresh = true, seq = 0) => r.receive({ x, y, width: 320, height: 288 }, jpeg, () => fresh, () => {}, seq);
+    add(0, 0); add(160, 0); add(160, 144); await tick();
+    assert.equal(shown.length, 0, 'a missing strip never leaves two versions of code on the screen');
+    add(0, 0); add(160, 0); add(0, 144); await tick(); assert.equal(shown.length, 0);
+    add(160, 144, true, 40); await tick(); assert.equal(shown.length, 1); assert.equal(shown[0].width, 320);
+    const updates = [];
+    const patch = (base, seq) => r.receive({ x: 70, y: 12, width: 320, height: 288, base }, jpeg,
+        () => true, () => updates.push(seq), seq);
+    patch(39, 41); patch(40, 42); patch(41, 43); patch(42, 44); await tick();
+    assert.deepEqual(updates, [42, 44], 'only edits based on the displayed, complete desktop can change its text');
+    add(0, 0); add(160, 0, false); add(0, 144); add(160, 144); await tick(); assert.equal(shown.length, 1);
+    add(0, 0); add(160, 0); add(0, 144); await tick(); hold = true; add(160, 144); await tick();
+    r.clear(); delay(); await tick(); assert.deepEqual(shown.slice(1), [null], 'late image decode after disconnect cannot restore a closed desktop');
+    hold = false;
+    const full = seq => { add(0, 0); add(160, 0); add(0, 144); add(160, 144, true, seq); };
+    full(60); await tick(); hold = true; patch(60, 61); await tick(); const latePatch = delay;
+    r.clear(); hold = false; full(70); await tick(); patch(70, 71); await tick();
+    assert.equal(updates.at(-1), 71, 'the reconnected desktop accepts edits while the abandoned patch decoder is still frozen');
+    latePatch(); await tick(); assert(!updates.includes(61));
+});
+
+it('requests high-resolution strips only from the expanded, flow-aware viewer and drops capability on disconnect or redock', t => {
+    const f = fixture(t, { teacher: true, displayDetail() {} });
+    const lastView = () => f.sent.filter(m => m.type === 'screen-view').at(-1);
+    f.screen.setPeerOnline(true, 'student-tab-A', true, true, true);
+    f.screen.toggleView(); assert.equal(lastView().tiles, undefined);
+    f.screen.setExpanded(true); assert.equal(lastView().tiles, true);
+    f.screen.setExpanded(false); assert.equal(lastView().tiles, undefined);
+    f.screen.setConnected(false); f.screen.setConnected(true);
+    f.screen.setPeerOnline(true, 'student-tab-B', true, true, false);
+    f.screen.setExpanded(true); assert.equal(lastView().tiles, undefined);
+});
+
+it('does not discard the first complete refinement when an earlier baseline finishes decoding later', async t => {
+    let release; const shown = [];
+    const f = fixture(t, { teacher: true, preparePicture: () => new Promise(r => { release = () => r(() => {}); }), displayDetail(c) { shown.push(c); } });
+    f.window.HTMLImageElement.prototype.decode = async () => {};
+    Object.defineProperty(f.window.HTMLImageElement.prototype, 'naturalWidth', { get: () => 160 });
+    Object.defineProperty(f.window.HTMLImageElement.prototype, 'naturalHeight', { get: () => 144 });
+    f.screen.setPeerOnline(true, 'student-tab-A', true, true, true);
+    f.screen.toggleView(); f.screen.setExpanded(true); f.screen.receive(state('sharing', { flow: true }));
+    const ticket = f.sent.findLast(m => m.type === 'screen-window').seq;
+    f.screen.receive(frame(1, { ticket }));
+    f.screen.receive(frame(2, { ticket, tile: { x: 0, y: 0, width: 160, height: 144 } }));
+    await tick(); const high = shown.at(-1); assert.equal(high.width, 160);
+    release(); await tick(); assert.equal(shown.at(-1), high);
 });
