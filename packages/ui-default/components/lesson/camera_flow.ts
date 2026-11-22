@@ -7,11 +7,13 @@ const SPEECH_FRESH_MS = 2500;
 // closing. Let the observed minimum rise gradually (12 ms per second).
 const BASELINE_DRIFT = .012;
 const MAX_UNCONFIRMED_FRAMES = 12;
+export const CAMERA_TARGET_FPS = 30;
+const MAX_NATIVE_FRAMES = 20;
 const cameraProfiles = [
   { width: 320, height: 180, fps: 5, bytes: 3500 },
   { width: 480, height: 270, fps: 10, bytes: 8000 },
   { width: 640, height: 360, fps: 16, bytes: 22000 },
-  { width: 960, height: 540, fps: 25, bytes: 42000 },
+  { width: 960, height: 540, fps: CAMERA_TARGET_FPS, bytes: 42000 },
 ];
 export class LessonCameraFlow {
   private issued = new Map<number, { at: number; wall: number }>();
@@ -54,9 +56,9 @@ export class LessonCameraFlow {
     this.minimumPictureAge = Infinity; this.minimumAckAge = Infinity;
     this.adjustedAt = this.now(); this.bestAge = Infinity; this.totalAge = 0; this.received = 0; this.level = 1; this.tagged = false; this.taggedAudio = false;
   }
-  request(send: (seq: number, level: number, seen?: number) => boolean) {
+  request(send: (seq: number, level: number, seen?: number) => boolean, missingKey = false) {
     const now = this.now();
-    if (now - this.sentAt < (this.level >= 2 ? 160 : CAMERA_WINDOW_MS)) return;
+    if (now - this.sentAt < (missingKey ? 140 : this.level >= 2 ? 160 : CAMERA_WINDOW_MS)) return;
     for (const [id, request] of this.issued) if (now - request.at > SPEECH_FRESH_MS || Date.now() - request.wall > SPEECH_FRESH_MS) this.issued.delete(id);
     const elapsed = now - this.adjustedAt;
     if (elapsed >= 1200) {
@@ -104,11 +106,14 @@ export class LessonCameraFlow {
     }
     this.remoteTicket = seq; this.remoteLevel = level; this.remoteAt = this.now(); this.remoteWall = Date.now();
   }
-  nextPicture(interFrameCamera = false) {
+  startVideo() {
+    // A screen already has live feedback from the preceding JPEG updates.
+    this.candidateLevel = this.nativeLevel = this.remoteLevel; this.candidateSince = this.now();
+  }
+  nextPicture(native = false) {
     const now = this.now();
     // Allow time for a current peer's first window before the legacy fallback.
     if (this.remoteTicket < 0) return now - this.negotiatingAt < 1200 ? null : undefined;
-    const native = interFrameCamera && this.profiles === cameraProfiles;
     if (native && this.candidateLevel !== this.remoteLevel) {
       this.candidateLevel = this.remoteLevel; this.candidateSince = now;
     }
@@ -119,7 +124,11 @@ export class LessonCameraFlow {
     // A healthy 25 fps camera sends four or five frames before the next
     // acknowledgement. Once several acknowledgements have arrived promptly,
     // allow that interval's frames without mistaking normal batching for loss.
-    const frames = native ? MAX_UNCONFIRMED_FRAMES : this.quickAcknowledgements >= 3 && requested.fps >= 16
+    const nativeFps = this.profiles === cameraProfiles ? (this.nativeLevel === 0 ? 16 : CAMERA_TARGET_FPS) : requested.fps;
+    // Feedback includes both network legs and up to one 250 ms receiver tick.
+    // A 12-frame ceiling throttles a 30 fps camera through ordinary RTT jitter.
+    const frames = native ? Math.min(MAX_NATIVE_FRAMES, Math.ceil(nativeFps * (.34 + this.cameraTransit / 1000)) + 2)
+      : this.quickAcknowledgements >= 3 && requested.fps >= 16
       ? Math.min(MAX_UNCONFIRMED_FRAMES, Math.ceil(requested.fps * (.24 + this.cameraTransit / 1000)) + 1) : 4;
     // Native deltas usually fit in a few kilobytes. Keep a bounded window
     // through one feedback interval without repeatedly reconfiguring the codec.
@@ -127,7 +136,7 @@ export class LessonCameraFlow {
     const busy = this.unconfirmed.length >= frames || this.unconfirmed.reduce((sum, frame) => sum + frame.bytes, 0) >= budget;
     if (busy && (now - this.unconfirmed[0].at < 200 || now - this.lastProbe < 900)) return null;
     const profile = busy && !native ? this.profiles[0] : requested;
-    const due = this.lastPicture + 1000 / (native ? (this.nativeLevel === 0 ? 16 : 25) : profile.fps);
+    const due = this.lastPicture + 1000 / (native ? nativeFps : profile.fps);
     if (now - this.remoteAt > FRESH_MS || Date.now() - this.remoteWall > FRESH_MS || now < due - 7) return null;
     if (busy) this.lastProbe = now;
     // Keep the target cadence through small timer jitter. Never catch up a backlog.
@@ -137,7 +146,7 @@ export class LessonCameraFlow {
   sent(seq: number, bytes: number) {
     // A lost packet does not hold the window open forever. A later small probe
     // acknowledges the whole prefix when it arrives across the reliable transport.
-    if (this.unconfirmed.length >= MAX_UNCONFIRMED_FRAMES) this.unconfirmed.shift();
+    if (this.unconfirmed.length >= MAX_NATIVE_FRAMES) this.unconfirmed.shift();
     this.unconfirmed.push({ seq, bytes, at: this.now() });
   }
   arrived(seq: number, ticket?: number) {
@@ -153,10 +162,10 @@ export class LessonCameraFlow {
     if (!request || this.now() - request.at > SPEECH_FRESH_MS || Date.now() - request.wall > SPEECH_FRESH_MS) return false;
     this.taggedAudio = true; return true;
   }
-  fresh(ticket?: number) {
+  fresh(ticket?: number, maxAge = FRESH_MS) {
     if (ticket === undefined) return !this.tagged;
     const request = this.issued.get(ticket);
-    return !!request && this.now() - request.at <= FRESH_MS && Date.now() - request.wall <= FRESH_MS;
+    return !!request && this.now() - request.at <= maxAge && Date.now() - request.wall <= maxAge;
   }
   displayed(ticket?: number) {
     if (ticket === undefined) return;
@@ -166,5 +175,38 @@ export class LessonCameraFlow {
     const age = this.now() - request.at;
     this.minimumPictureAge = Math.min(this.minimumPictureAge, age);
     this.bestAge = Math.min(this.bestAge, age); this.totalAge += age;
+  }
+}
+
+// Only counts and time intervals leave the browser. A sample belongs to one
+// visible receiver and one peer connection, across either camera decoder.
+export class LessonDisplayStats {
+  private start = -1;
+  private last = -1;
+  private frames = 0;
+  private stalls = 0;
+  private longest = 0;
+  private gapCounted = false;
+  reset() {
+    this.start = this.last = -1; this.frames = this.stalls = this.longest = 0; this.gapCounted = false;
+  }
+  private gap(at: number) {
+    this.longest = Math.max(this.longest, at - Math.max(this.start, this.last));
+    if (at - this.last >= 250 && !this.gapCounted) { this.stalls++; this.gapCounted = true; }
+  }
+  frame(at: number) {
+    if (this.start < 0) this.start = at;
+    else this.gap(at);
+    this.last = at; this.frames++; this.gapCounted = false;
+  }
+  sample(at: number) {
+    if (this.start < 0 || at - this.start < 25000) return undefined;
+    const duration = Math.round(at - this.start);
+    if (duration > 90000) { this.reset(); return undefined; }
+    this.gap(at);
+    const stats = { duration, frames: this.frames, stalls: this.stalls, longest: Math.round(this.longest) };
+    if (this.frames === 0) this.reset();
+    else { this.start = at; this.frames = this.stalls = this.longest = 0; }
+    return stats;
   }
 }

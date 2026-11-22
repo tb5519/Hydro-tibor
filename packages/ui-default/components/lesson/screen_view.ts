@@ -1,10 +1,15 @@
 const css = `
-.lesson-screen-dock{width:100%;min-width:0;flex:none;background:#111b2d;color:#dce8f5}
+.lesson-screen-dock{position:relative;box-sizing:border-box;width:100%;min-width:0;aspect-ratio:16/9;background:#111b2d;color:#dce8f5}
+.lesson-media__tile.is-compact+.lesson-screen-dock{aspect-ratio:auto;height:40px}
+.lesson-media.is-desktop .lesson-screen-dock{flex:1 1 0;aspect-ratio:auto;min-height:58px}
+.lesson-media.is-desktop .lesson-media__tile.is-compact+.lesson-screen-dock{flex:0 0 40px;min-height:40px}
 .lesson-screen-view{box-sizing:border-box;overflow:hidden;border:1px solid #415472;border-radius:8px;background:#101826;color:#eaf2fc;font:12px/1.4 system-ui,sans-serif;text-align:left;touch-action:none;user-select:none;cursor:grab}
 .lesson-screen-view *{box-sizing:border-box}
 .lesson-screen-view[hidden],.lesson-screen-dock[hidden],.lesson-screen-view [hidden],.lesson-screen-dock [hidden]{display:none!important}
 .lesson-screen-view.is-expanded{position:fixed;z-index:2147483006;border-radius:12px;box-shadow:0 10px 40px #0a17294d}
-.lesson-screen-dock.is-target{outline:2px solid #87beff;outline-offset:-2px}
+.lesson-screen-dock .lesson-screen-view{position:absolute;inset:0;border:0;border-radius:0}
+.lesson-screen-dock .lesson-screen-view__bar{position:absolute;top:0;left:0;right:0;z-index:1;background:linear-gradient(#132035cf,transparent)}
+.lesson-screen-dock .lesson-screen-view__picture{height:100%;aspect-ratio:auto}
 .lesson-screen-view__bar{height:31px;display:flex;align-items:center;justify-content:space-between;gap:6px;padding:2px 6px 2px 9px;background:#1d2d43}
 .lesson-screen-view__bar strong{color:#edf5ff;font:600 12px/1.4 system-ui,sans-serif}
 .lesson-screen-view button,.lesson-screen-dock__recall{font:600 11px/1.3 system-ui,sans-serif;min-height:24px;background:#2d4059;border:1px solid #647b96;border-radius:5px;color:#edf5ff;cursor:pointer;margin:0;padding:2px 7px}
@@ -13,8 +18,9 @@ const css = `
 .lesson-screen-view__picture :is(img,canvas){position:absolute;inset:0;width:100%;height:100%;max-width:none;object-fit:contain;transform:none;pointer-events:none}
 .lesson-screen-view__picture span{color:#bfcde0;font:12px/1.5 system-ui,sans-serif}
 .lesson-screen-view button.lesson-screen-view__resize{position:absolute;bottom:0;right:0;min-width:28px;min-height:28px;cursor:nwse-resize;background:#17283bde;border-radius:7px 0 0 0;color:#fff;font-size:16px}
-.lesson-screen-dock__recall{display:block;width:100%;min-height:38px}
-@media(min-aspect-ratio:3/2) and (min-width:320px){.lesson-media.is-desktop .lesson-media__grid.has-two-pictures:has(.lesson-screen-dock:not([hidden])){display:grid;grid-template-columns:1fr 1fr;grid-template-rows:minmax(58px,1fr) auto}.lesson-media.is-desktop .lesson-media__grid.has-two-pictures:has(.lesson-screen-dock:not([hidden]))>[data-lesson-participant=teacher]{grid-row:1/span 2;grid-column:1}.lesson-media.is-desktop .lesson-screen-dock{grid-column:2}}
+.lesson-screen-dock .lesson-screen-dock__recall{position:absolute;inset:0;width:100%;height:100%;border:0;border-radius:0;background:transparent;color:transparent}
+.lesson-screen-dock .lesson-screen-dock__recall:focus-visible{color:#edf5ff}
+@media(min-aspect-ratio:3/2) and (min-width:320px){.lesson-media.is-desktop .lesson-media__grid.has-two-pictures:has(.lesson-screen-dock:not([hidden])){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:repeat(2,minmax(58px,1fr))}.lesson-media.is-desktop .lesson-media__grid.has-two-pictures:has(.lesson-screen-dock:not([hidden]))>[data-lesson-participant=teacher]{grid-row:1/span 2;grid-column:1}.lesson-media.is-desktop .lesson-media__grid.has-two-pictures:has(.lesson-screen-dock:not([hidden]))>[data-lesson-participant=student]{grid-area:1/2}.lesson-media.is-desktop .lesson-screen-dock{grid-area:2/2}}
 `;
 
 function installStyle(doc: Document) {
@@ -75,7 +81,7 @@ export function mountLessonScreenView(doc: Document, studentTile: HTMLElement, o
     panel.classList.toggle('is-expanded', next);
     resize.hidden = !next; recall.hidden = !next;
     toggle.textContent = next ? '收回' : '放大';
-    bar.title = next ? '拖回学员摄像头即可收回。按 Alt 加方向键也可以移动。' : '拖出可放大屏幕，或点「放大」';
+    bar.title = next ? '拖回学员摄像头下方的空位即可收回。按 Alt 加方向键也可以移动。' : '拖出可放大屏幕，或点「放大」';
     toggle.setAttribute('aria-expanded', String(next));
     if (next) {
       doc.body.append(panel);
@@ -89,57 +95,64 @@ export function mountLessonScreenView(doc: Document, studentTile: HTMLElement, o
     const host = studentTile.ownerDocument.defaultView;
     if (!host) return false;
     const { x, y } = inWindow(event, source, host);
-    return [studentTile, dock].some(element => {
-      const box = element.getBoundingClientRect();
-      return x >= box.left && x <= box.right && y >= box.top && y <= box.bottom;
-    });
+    const box = dock.getBoundingClientRect();
+    return x >= box.left && x <= box.right && y >= box.top && y <= box.bottom;
   }
   function start(event: PointerEvent) {
-    if (event.button !== 0 || !event.isPrimary || stopDragging || toggle.disabled) return;
+    if (event.button !== 0 || !event.isPrimary || toggle.disabled) return;
+    stopDragging?.();
     const resizing = resize.contains(event.target as Node);
     if (!resizing && (event.target as Element).closest('button')) return;
     const host = panel.ownerDocument.defaultView!;
     const target = host.document.documentElement;
     const pointer = event.pointerId; const initial = inWindow(event, host, page);
+    const windows = new Set([host, page, dock.ownerDocument.defaultView!]);
     const rect = panel.getBoundingClientRect();
     const fractionX = between((event.clientX - rect.left) / rect.width, 0, 1);
     const fractionY = between((event.clientY - rect.top) / rect.height, 0, 1);
     let origin = { ...bounds }; let anchor = initial; let moved = false;
+    let outside = !hitDock(event, host);
     const move = (e: PointerEvent) => {
       if (e.pointerId !== pointer) return;
-      const point = inWindow(e, host, page);
+      if (!(e.buttons & 1)) { cancel(); return; }
+      const source = e.view || host;
+      const point = inWindow(e, source, page);
       if (!moved && Math.hypot(point.x - initial.x, point.y - initial.y) < 6) return;
       moved = true;
+      const inside = hitDock(e, source);
       if (!expanded) {
+        if (inside) return;
         const width = Math.min(640, page.innerWidth - 12);
         float(true, { x: point.x - fractionX * width, y: point.y - fractionY * (32 + width * 9 / 16), width });
         origin = { ...bounds }; anchor = point;
       }
+      if (!resizing && outside && inside) { cancel(); float(false); e.preventDefault(); return; }
+      if (!inside) outside = true;
       const dx = point.x - anchor.x; const dy = point.y - anchor.y;
       if (resizing) apply({ ...origin, width: origin.width + (Math.abs(dx) > Math.abs(dy * 16 / 9) ? dx : dy * 16 / 9) });
-      else {
-        apply({ ...origin, x: origin.x + dx, y: origin.y + dy });
-        dock.classList.toggle('is-target', hitDock(e, host));
-      }
+      else apply({ ...origin, x: origin.x + dx, y: origin.y + dy });
       e.preventDefault();
     };
     const finish = (e: PointerEvent) => {
       if (e.pointerId !== pointer) return;
-      const snap = e.type === 'pointerup' && moved && !resizing && hitDock(e, host);
+      const snap = e.type === 'pointerup' && moved && !resizing && hitDock(e, e.view || host);
       cancel();
       if (snap) float(false);
       else if (moved && expanded && host !== page) page.focus();
     };
     const cancel = () => {
-      stopDragging = undefined; dock.classList.remove('is-target');
-      target.removeEventListener('pointermove', move); target.removeEventListener('pointerup', finish);
-      target.removeEventListener('pointercancel', finish); target.removeEventListener('lostpointercapture', finish);
-      host.removeEventListener('pagehide', cancel);
+      stopDragging = undefined;
+      for (const view of windows) {
+        view.removeEventListener('pointermove', move, true); view.removeEventListener('pointerup', finish, true);
+        view.removeEventListener('pointercancel', finish, true); view.removeEventListener('pagehide', cancel);
+      }
       try { if (target.hasPointerCapture(pointer)) target.releasePointerCapture(pointer); } catch { /* Window closed. */ }
     };
     stopDragging = cancel;
-    target.addEventListener('pointermove', move); target.addEventListener('pointerup', finish);
-    target.addEventListener('pointercancel', finish); target.addEventListener('lostpointercapture', finish); host.addEventListener('pagehide', cancel);
+    for (const view of windows) {
+      view.addEventListener('pointermove', move, true); view.addEventListener('pointerup', finish, true);
+      view.addEventListener('pointercancel', finish, true); view.addEventListener('pagehide', cancel);
+    }
     try { target.setPointerCapture(pointer); } catch { /* Document listeners still cover this viewport. */ }
     event.preventDefault();
   }
@@ -162,10 +175,10 @@ export function mountLessonScreenView(doc: Document, studentTile: HTMLElement, o
   recall.addEventListener('click', () => { float(false); toggle.focus(); });
   panel.addEventListener('keydown', keyboard); panel.addEventListener('pointerdown', start); page.addEventListener('resize', onResize);
   let hostDoc = doc;
-  return { dock, picture,
+  return { dock, picture, get expanded() { return expanded; },
     update(watching: boolean, sharing: boolean, showing: boolean) {
       if (hostDoc !== dock.ownerDocument) { hostDoc = dock.ownerDocument; installStyle(hostDoc); }
-      if ((!watching || !sharing) && expanded) { stopDragging?.(); float(false); }
+      if (!watching || !sharing) { stopDragging?.(); if (expanded) float(false); }
       toggle.disabled = !watching || !sharing;
       dock.hidden = !watching;
       waiting.hidden = showing;

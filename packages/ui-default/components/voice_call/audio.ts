@@ -10,18 +10,27 @@ class OneByOneVoiceProcessor extends AudioWorkletProcessor {
     this.enabled = false; this.frame = new Uint8Array(640); this.frameIndex = 0;
     this.weight = 0; this.sum = 0; this.level = 0;
     this.queue = []; this.offset = 0; this.phase = 0; this.playing = false;
+    this.rendered = 0; this.underrun = -1; this.stableSince = 0; this.prefill = 2;
     this.port.onmessage = ({ data }) => {
       if (data.type === 'capture') {
         if (this.enabled === !!data.enabled) return;
         this.enabled = !!data.enabled;
         this.frameIndex = 0; this.weight = 0; this.sum = 0; this.level = 0;
       } else if (data.type === 'play' && data.bytes?.length === 640) {
+        if (this.underrun >= 0) {
+          // A brief gap followed by more speech usually means the network
+          // held several packets. Add one frame of reserve when restarting.
+          if (this.rendered - this.underrun < sampleRate * .25) this.prefill = Math.min(4, this.prefill + 1);
+          else this.prefill = 2;
+          this.underrun = -1; this.stableSince = this.rendered;
+        }
         const pcm = new Float32Array(640);
         for (let i = 0; i < pcm.length; i++) pcm[i] = this.decode(data.bytes[i]);
         this.queue.push(pcm);
-        if (this.queue.length > 6) { this.queue = this.queue.slice(-3); this.offset = 0; this.phase = 0; }
+        if (this.queue.length > 6) { this.queue = this.queue.slice(-this.prefill); this.offset = 0; this.phase = 0; }
       } else if (data.type === 'clear') {
         this.queue.length = 0; this.offset = 0; this.phase = 0; this.playing = false;
+        this.underrun = -1; this.prefill = 2; this.stableSince = this.rendered;
       }
     };
   }
@@ -63,11 +72,19 @@ class OneByOneVoiceProcessor extends AudioWorkletProcessor {
     }
     if (output) {
       output.fill(0);
-      if (!this.playing && this.queue.length >= 2) this.playing = true;
-      const step = 16000 / sampleRate;
+      this.rendered += output.length;
+      if (!this.playing && this.queue.length >= this.prefill) this.playing = true;
+      if (this.playing && this.prefill > 2 && this.rendered - this.stableSince > 8 * sampleRate) {
+        this.prefill--; this.stableSince = this.rendered;
+      }
+      // After a burst, gently drain excess delay without skipping entire words.
+      const depth = this.queue.length - this.offset / 640;
+      const step = 16000 / sampleRate * (depth > this.prefill + .5 ? 1.015 : 1);
       for (let i = 0; i < output.length && this.playing; i++) {
         const frame = this.queue[0];
-        if (!frame) { this.playing = false; this.offset = 0; this.phase = 0; break; }
+        if (!frame) {
+          this.playing = false; this.offset = 0; this.phase = 0; this.underrun = this.rendered; break;
+        }
         const next = this.offset + 1 < frame.length ? frame[this.offset + 1] : this.queue[1]?.[0] ?? frame[this.offset];
         output[i] = frame[this.offset] + (next - frame[this.offset]) * this.phase;
         this.phase += step;

@@ -863,6 +863,61 @@ describe('negotiated classroom image formats', () => {
         assert.deepEqual(received(teacher, 'video').map(m => m.seq), [2, 3, 4, 6]);
     });
 
+    it('relays a screen video track only while the student is sharing and the expanded viewer asks for its codec', async () => {
+        const { room, teacher, student } = await activePair();
+        const screen = seq => ({ ...video(seq), type: 'screen' });
+        assert.equal(received(teacher, 'ready')[0].screenVp8, true);
+        await send(room, teacher, detail);
+        await send(room, student, sharing);
+        await send(room, student, screen(1));
+        assert.equal(received(teacher, 'screen').length, 0);
+        await send(room, teacher, { ...screenWindow(1), codec: 'vp8', key: true });
+        await send(room, student, screen(2));
+        assert.equal(received(teacher, 'screen').at(-1).seq, 2);
+        const previous = envelope('screen');
+        await send(room, teacher, { type: 'screen-view', watching: true, flow: true, mode: 'preview' });
+        await teacher.instance.onLessonEvent({ ...previous, sentAt: Date.now() });
+        await send(room, student, screen(3));
+        assert.equal(received(teacher, 'screen').length, 1);
+    });
+
+    it('logs bounded receiver display counts without relaying diagnostics to the peer', async () => {
+        const { teacher, student } = await activePair();
+        const measured = [];
+        teacher.instance.ctx.logger = { info: (...args) => measured.push(args) };
+        const pulse = { type: 'pulse', display: { duration: 30000, frames: 885, stalls: 2, longest: 420 } };
+        await teacher.instance.message(pulse);
+        await teacher.instance.message(pulse);
+        const samples = measured.filter(args => args[0].startsWith('Lesson camera display'));
+        assert.equal(samples.length, 1);
+        assert.deepEqual(samples[0].slice(2), ['teacher', 30000, '29.5', 2, 420]);
+        assert.equal(received(teacher, 'pulse').at(-1).display, undefined);
+        assert(!student.sent.some(message => message.display));
+    });
+
+    for (const type of ['video', 'screen']) it('requests a fresh ' + type + ' key after a downlink discard', async () => {
+        const { room, teacher, student } = await activePair();
+        if (type === 'screen') { await send(room, teacher, detail); await send(room, student, sharing); }
+        const request = seq => ({ type: type === 'video' ? 'camera-window' : 'screen-window', level: 3, codec: 'vp8', seq });
+        const image = (seq, key) => ({ ...video(seq, key), type });
+        await send(room, teacher, request(1));
+        await send(room, student, image(1, true));
+        teacher.instance.conn.bufferedAmount = 24000;
+        await send(room, student, image(2, false));
+        teacher.instance.conn.bufferedAmount = 0;
+        await send(room, student, image(3, false));
+        assert.deepEqual(received(teacher, type).map(m => m.seq), [1]);
+        await new Promise(resolve => setTimeout(resolve, 140));
+        await send(room, teacher, request(2));
+        assert.equal(received(student, request(2).type).at(-1).key, true);
+        await send(room, student, image(4, true));
+        await send(room, student, image(5, false));
+        assert.deepEqual(received(teacher, type).map(m => m.seq), [1, 4, 5]);
+        await new Promise(resolve => setTimeout(resolve, 140));
+        await send(room, teacher, request(3));
+        assert.equal(received(student, request(3).type).at(-1).key, undefined);
+    });
+
     it('delivers detail tiles only with learner consent and an observing tile-capable teacher', async () => {
         const { room, teacher, student } = await activePair();
         for (const peer of [teacher, student]) assert.equal(received(peer, 'ready')[0].screenTiles, true);

@@ -69,6 +69,32 @@ it('playback starts after a short jitter buffer, stays bounded, and clears old s
     assert.equal(output.some(Boolean), false); assert.equal(p.instance.queue.length, 0);
 });
 
+it('adapts speaker playout to repeated ordered 120 ms delivery stalls and gives the reserve back on a stable link', () => {
+    const p = processor(16000);
+    const frame = new Uint8Array(640).fill(p.instance.encode(.2));
+    const arrivals = [];
+    for (let at = 0; at < 25000; at += 40) {
+        const phase = at % 1000;
+        arrivals.push(at >= 1000 && at < 6000 && phase < 120 ? at + 120 - phase : at);
+    }
+    let next = 0; let lateSilence = 0; let earlySilence = 0; let largestQueue = 0; let maxPrefill = 0;
+    for (let at = 0; at < 24000; at += 8) {
+        while (next < arrivals.length && arrivals[next] <= at) { p.message({ type: 'play', bytes: frame }); next++; }
+        const output = new Float32Array(128);
+        p.instance.process([], [[output]]);
+        if (!output.some(Boolean)) {
+            if (at >= 1000 && at < 2500) earlySilence++;
+            if (at >= 3500 && at < 6000) lateSilence++;
+        }
+        maxPrefill = Math.max(maxPrefill, p.instance.prefill);
+        largestQueue = Math.max(largestQueue, p.instance.queue.length);
+    }
+    assert(earlySilence > 0, 'the first burst actually exhausted the initial low-latency reserve');
+    assert.equal(lateSilence, 0, 'repeated stalls no longer interrupt an audible signal after adaptation');
+    assert(maxPrefill >= 3 && largestQueue <= 6);
+    assert.equal(p.instance.prefill, 2, 'healthy playback returns to the initial reserve');
+});
+
 function audioFixture({ capture, resume, setupState, inputPaused } = {}) {
     const nodes = []; const errors = []; const states = []; const calls = []; const tracks = [];
     let captures = 0;

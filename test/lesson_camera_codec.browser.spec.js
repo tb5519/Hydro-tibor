@@ -114,7 +114,7 @@ it('encodes a textured camera across two Chromium pages on an 800 kbps WebSocket
     const jpeg = await sender.evaluate(() => jpegBytes.reduce((a, b) => a + b, 0) / jpegBytes.length);
     assert(fps >= 18, 'moving picture should reach at least 18 fps over the bounded link');
     assert(steady.every(f => f.width === 640 && f.height === 360 && f.luma > 0));
-    assert(wire.some(p => p.key) && wire.some(p => !p.key));
+    assert(samples.some(p => p.key) && wire.some(p => !p.key));
     assert(bytes * 8 / (end - start) <= 800 && ages.at(-1) <= 900);
     assert(bytes / wire.length < jpeg / 3);
     const previousRequests = await viewer.evaluate(() => keyRequests);

@@ -61,6 +61,15 @@ function fixture(options = {}) {
     return { processor, canvas, gl, calls, resources, deleted, contexts, statuses, listeners, options, event };
 }
 
+it('uses the selected camera width for a compact preview and retains full detail for a larger view', () => {
+    const f = fixture();
+    const source = frame(960, 540);
+    for (const width of [640, 960]) {
+        f.processor.process(source, DEFAULT_TEACHER_BEAUTY, width);
+        assert.equal(f.canvas.width, width); assert.equal(f.canvas.height, width * 9 / 16);
+    }
+});
+
 it('normalizes persisted slider values without trusting malformed or non-finite values', () => {
     assert.deepEqual(plain(DEFAULT_TEACHER_BEAUTY), { whitening: 20, smoothing: 25, eyeBrightening: 20 });
     for (const value of [undefined, null, false, '90', [], {}]) {

@@ -348,7 +348,7 @@ export function createTeacherCameraBeauty(canvas: HTMLCanvasElement, onStatus?: 
   canvas.addEventListener('webglcontextrestored', contextRestored);
 
   return {
-    process(source: HTMLVideoElement, settings: CameraBeautySettings): HTMLVideoElement | HTMLCanvasElement {
+    process(source: HTMLVideoElement, settings: CameraBeautySettings, targetWidth = 960): HTMLVideoElement | HTMLCanvasElement {
       const value = normalizeBeautySettings(settings);
       if (disposed) return source;
       if (!value.whitening && !value.smoothing && !value.eyeBrightening) { clearEyes(); status(''); return source; }
@@ -361,7 +361,7 @@ export function createTeacherCameraBeauty(canvas: HTMLCanvasElement, onStatus?: 
       }
       const eyes = currentEyes(source, value.eyeBrightening > 0);
       if (!value.whitening && !value.smoothing && eyes.length !== 2) { status(EYE_STATUS); return source; }
-      const scale = Math.min(1, 960 / source.videoWidth, 540 / source.videoHeight);
+      const scale = Math.min(1, targetWidth / source.videoWidth, targetWidth * 9 / 16 / source.videoHeight);
       const width = Math.max(1, Math.floor(source.videoWidth * scale));
       const height = Math.max(1, Math.floor(source.videoHeight * scale));
       if (canvas.width !== width) canvas.width = width;

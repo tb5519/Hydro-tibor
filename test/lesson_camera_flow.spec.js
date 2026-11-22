@@ -246,3 +246,21 @@ it('reduces camera load when a previously fast path develops a real transmission
     network(18000, { rtt: 150 });
     assert(network(5000, { rtt: 150 }).detailed >= 105);
 });
+
+
+it('reports receiver pauses once across heartbeat windows and resets on room or visibility changes', () => {
+    const module = { exports: {} };
+    vm.runInNewContext(compiled, { module, exports: module.exports });
+    const stats = new module.exports.LessonDisplayStats();
+    assert.equal(stats.sample(50000), undefined);
+    for (let at = 0; at <= 24600; at += 40) stats.frame(at);
+    const first = stats.sample(25000);
+    assert.equal(first.frames, 616); assert.equal(first.longest, 400); assert.equal(first.stalls, 1);
+    stats.frame(25200); stats.frame(25240); stats.frame(25540);
+    const next = stats.sample(50000);
+    assert.equal(next.stalls, 2, 'the previous window already counted the pause ending at 25.2s');
+    assert.equal(next.longest, 24460);
+    stats.reset(); stats.frame(80000);
+    assert.equal(stats.sample(86000), undefined);
+    assert.equal(stats.sample(180000), undefined, 'sleep must not report a multi-minute camera stall');
+});

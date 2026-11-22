@@ -2,7 +2,7 @@ import { microphoneError, VoiceAudio } from '../voice_call/audio';
 import { macBrowser, macSystemPermission, mountLessonDeviceGuides, permissionDenied } from '../voice_call/permission_guide';
 import { watchLostDevice } from './device_recovery';
 import { createTeacherCameraBeauty, DEFAULT_TEACHER_BEAUTY, normalizeBeautySettings, type CameraBeautySettings } from './beauty';
-import { LessonCameraFlow } from './camera_flow';
+import { CAMERA_TARGET_FPS, LessonCameraFlow, LessonDisplayStats } from './camera_flow';
 import { createLessonCameraCodec } from './camera_codec';
 import { mountLessonScreen, SCREEN_INTERVAL, type LessonEntryScreen } from './screen';
 import { mountLessonScreenView } from './screen_view';
@@ -42,7 +42,7 @@ export interface LessonDesktopReservation {
 
 const VIDEO_WIDTH = 960;
 const VIDEO_HEIGHT = 540;
-const VIDEO_FPS = 25;
+const VIDEO_FPS = CAMERA_TARGET_FPS;
 const VIDEO_INTERVAL = Math.round(1000 / VIDEO_FPS);
 const VIDEO_BYTES_PER_SECOND = 3 * 1024 * 1024;
 const VIDEO_FRAME_TARGET = Math.floor(VIDEO_BYTES_PER_SECOND / VIDEO_FPS) - 256;
@@ -226,14 +226,22 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
   let decodingTicket: number | undefined;
   let newestVideo: { data: string; ticket?: number } | null = null;
   const cameraFlow = new LessonCameraFlow();
+  const displayStats = new LessonDisplayStats();
+  const visibleCamera = () => !doc.hidden || !!pip && !pip.closed || !!fallbackVideo;
+  function recordCameraFrame() {
+    if (visibleCamera()) displayStats.frame(win.performance.now());
+  }
+  function resetHiddenStats() { if (!visibleCamera()) displayStats.reset(); }
   let negotiatedFlow = false;
   let supportsNativeCamera = false;
   let peerWantsNativeCamera = false;
+  let lastCameraKeySequence = -1;
   const nativeCamera = createLessonCameraCodec(doc, {
     send(packet, ticket) {
       if (!current || !connected || !peerOnline || !cameraStream || !peerWantsNativeCamera || options.canSendCamera?.() === false) return false;
       const seq = sequence++;
       if (!options.send({ ...packet, type: 'video', lessonId: current._id, seq, ticket })) return false;
+      if (packet.key) lastCameraKeySequence = seq;
       cameraFlow.sent(seq, packet.data.length + 256);
       return true;
     },
@@ -245,10 +253,10 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
         remoteTile.insertBefore(canvas, remoteName);
       }
       remotePending = false; newestVideo = null; remoteVideo.hidden = true;
-      canvas.hidden = false; cameraFlow.displayed(ticket); remoteAt = Date.now();
+      canvas.hidden = false; recordCameraFrame(); cameraFlow.displayed(ticket); remoteAt = Date.now();
       if (!remoteReady) { remoteReady = true; render(); }
     },
-  });
+  }, { constantBitrate: true });
   let authoritativePeer = '';
   let remoteReady = false;
   let position: { x: number; y: number } | null = null;
@@ -297,8 +305,10 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
   let separateCallActive = win.__onebyoneVoiceAudioUid === config.uid;
   function renewCameraWindow() {
     if (current && connected && peerOnline && negotiatedFlow) {
+      const native = supportsNativeCamera && nativeCamera.canDecode();
+      const missingKey = native && nativeCamera.needsKey();
       cameraFlow.request((seq, level, seen) => options.send({ type: 'camera-window', lessonId: current!._id, seq, level, seen,
-        ...(supportsNativeCamera && nativeCamera.canDecode() ? { codec: 'vp8', ...(nativeCamera.needsKey() && { key: true }) } : {}) }));
+        ...(native ? { codec: 'vp8', ...(missingKey && { key: true }) } : {}) }), missingKey);
     }
   }
   const audioOptions = {
@@ -367,6 +377,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     if (cameraStream && localVideo.paused) void localVideo.play().catch(() => {});
     void recoverCamera.check(); void recoverAudio.check();
   }
+  doc.addEventListener('visibilitychange', resetHiddenStats);
   doc.addEventListener('visibilitychange', checkDevices);
   win.addEventListener('pageshow', checkDevices);
   win.addEventListener('focus', checkDevices);
@@ -397,7 +408,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
   function stopBeauty() {
     beautyProcessor?.dispose(); beautyProcessor = null; beautyPreview = false; beautyFailure = ''; localPreview.hidden = true;
   }
-  function localCameraFrame(): HTMLVideoElement | HTMLCanvasElement {
+  function localCameraFrame(targetWidth: number): HTMLVideoElement | HTMLCanvasElement {
     if (!current || config.uid !== current.teacherUid || (!beautySettings.whitening && !beautySettings.smoothing && !beautySettings.eyeBrightening)) {
       if (beautyPreview) { beautyPreview = false; render(); }
       return localVideo;
@@ -411,7 +422,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
           beautyFailure = message; if (message) beautyPreview = false; render();
         });
       }
-      source = beautyProcessor.process(localVideo, beautySettings);
+      source = beautyProcessor.process(localVideo, beautySettings, targetWidth);
     } catch {
       // A failing device/GPU filter must not interrupt the unfiltered camera.
       if (!beautyFailure) { beautyFailure = '美颜暂不可用，当前使用原画。'; render(); }
@@ -489,8 +500,9 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     status.hidden = !status.textContent;
   }
   function clearRemote() {
+    displayStats.reset();
     newestVideo = null; decodingTicket = undefined; cameraFlow.reset();
-    nativeCamera.reset(); peerWantsNativeCamera = false;
+    nativeCamera.reset(); peerWantsNativeCamera = false; lastCameraKeySequence = -1;
     nativeCanvas?.remove(); nativeCanvas = null;
     remoteAt = 0; remotePending = false; remoteReady = false; remoteSequence = -1;
     remoteVideo.removeAttribute('src'); remoteVideo.hidden = true;
@@ -586,11 +598,12 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     const remotePicture = nativeCanvas && !nativeCanvas.hidden ? nativeCanvas
       : !remoteVideo.hidden && remoteVideo.complete && remoteVideo.naturalWidth ? remoteVideo : null;
     const sharedScreen = detailCanvas || (!remoteScreen.hidden && remoteScreen.complete && remoteScreen.naturalWidth ? remoteScreen : null);
+    const screenSlot = isTeacher && !screenView.dock.hidden;
     const tiles = [
       { source: isTeacher ? local : remotePicture, label: `${current.teacherName} · 老师` },
-      { source: isTeacher ? remotePicture : local, label: `${current.studentName} · 学员` },
-      { source: isTeacher ? sharedScreen : null, label: '学员屏幕' },
-    ].filter(tile => tile.source);
+      { source: isTeacher ? remotePicture : local, label: `${current.studentName} · 学员`, reserve: screenSlot },
+      { source: screenSlot && !screenView.expanded ? sharedScreen : null, label: '学员屏幕', reserve: screenSlot },
+    ].filter(tile => tile.source || tile.reserve);
     const height = 180 * Math.max(1, tiles.length);
     if (composite.height !== height) composite.height = height;
     context.fillStyle = '#243044'; context.fillRect(0, 0, 320, height);
@@ -598,6 +611,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     if (!tiles.length) { context.fillStyle = '#cbd5e1'; context.fillText('等待摄像头画面', 12, 92); }
     tiles.forEach(({ source, label }, index) => {
       const top = 180 * index;
+      if (!source) return;
       try {
         if (source && source === sharedScreen) {
           const sw = detailCanvas?.width || remoteScreen.naturalWidth; const sh = detailCanvas?.height || remoteScreen.naturalHeight;
@@ -836,17 +850,22 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     lastCameraTick = tick;
     renewCameraWindow();
     if (!current || disposed || !cameraStream || localVideo.readyState < 2) return;
-    const frame = localCameraFrame();
-    if (!connected || (negotiatedFlow && !peerOnline) || options.canSendCamera?.() === false) return;
+    const canSend = connected && (!negotiatedFlow || peerOnline) && options.canSendCamera?.() !== false;
     const useNative = peerWantsNativeCamera && nativeCamera.canEncode();
-    const mode = negotiatedFlow ? cameraFlow.nextPicture(useNative) : undefined;
-    if (mode === null) return;
+    const mode = canSend && negotiatedFlow ? cameraFlow.nextPicture(useNative) : undefined;
+    // Keep a sharp local preview, including a resized PiP. Rendering beauty at
+    // 540p for a 360p encoder or a small preview wastes over half the shaded pixels.
+    const previewWidth = localTile.clientWidth * (captureTimerWindow.devicePixelRatio || 1);
+    const previewTier = previewWidth > 640 ? VIDEO_WIDTH : 640;
+    const encodedWidth = canSend && !useNative ? VIDEO_WIDTH : 640;
+    const frame = localCameraFrame(Math.max(previewTier, encodedWidth));
+    if (!canSend || mode === null) return;
     if (mode && useNative) {
       // The two small face tiles share the ordered link with speech. Bigger
       // periodic keyframes can block both directions even at a low average bitrate.
       const width = Math.min(640, mode.profile.width);
       const height = Math.min(360, mode.profile.height);
-      const fps = width <= 320 ? 16 : 25;
+      const fps = width <= 320 ? 16 : CAMERA_TARGET_FPS;
       // Leave room on the shared upload for speech and control messages.
       const bitrate = Math.min(205000, Math.max(80000, width * height * fps * .035));
       if (nativeCamera.encode(frame, width, height, fps, Math.round(bitrate), mode.ticket)) return;
@@ -903,6 +922,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     }
   }
   function startCaptureClock(host: Window) {
+    resetHiddenStats();
     stopCaptureClocks();
     captureTimerWindow = host;
     if (!disposed) {
@@ -931,7 +951,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     remotePending = false;
     if (current && connected && remoteAt && Date.now() - remoteAt <= STALE_VIDEO_MS && cameraFlow.fresh(decodingTicket)) {
       if (nativeCanvas) { nativeCanvas.remove(); nativeCanvas = null; remoteVideo.hidden = false; }
-      cameraFlow.displayed(decodingTicket);
+      recordCameraFrame(); cameraFlow.displayed(decodingTicket);
       if (!remoteReady) { remoteReady = true; render(); }
     } else if (remoteReady) { remoteReady = false; render(); }
   }
@@ -959,6 +979,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
   remoteVideo.addEventListener('error', () => { remoteReady = false; remotePending = false; render(); showNewestVideo(); });
 
   return {
+    takeDisplayStats() { return visibleCamera() && peerOnline ? displayStats.sample(win.performance.now()) : undefined; },
     async start(lesson: LessonMediaRoom, reservation?: LessonDesktopReservation, entryScreen?: LessonEntryScreen) {
       if (disposed) return;
       stop(reservation, entryScreen); current = lesson;
@@ -995,7 +1016,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
         peerOnline = !!message.online;
         if (typeof message.cameraFlow === 'boolean') negotiatedFlow = message.cameraFlow;
         if (typeof message.cameraVp8 === 'boolean') supportsNativeCamera = message.cameraVp8;
-        screen?.setPeerOnline(peerOnline, message.streamId, message.screenFlow, message.screenModes, message.screenTiles);
+        screen?.setPeerOnline(peerOnline, message.streamId, message.screenFlow, message.screenModes, message.screenTiles, message.screenVp8);
         if (!peerOnline || (message.streamId && authoritativePeer !== message.streamId)) clearRemote();
         authoritativePeer = peerOnline ? message.streamId || authoritativePeer : '';
         render(); return;
@@ -1008,7 +1029,12 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
       if (message.type === 'camera-window') {
         if (negotiatedFlow) {
           peerWantsNativeCamera = supportsNativeCamera && message.codec === 'vp8';
-          if (peerWantsNativeCamera && message.key === true) nativeCamera.requestKey();
+          if (peerWantsNativeCamera && message.key === true) {
+            // A request already in flight when we sent a new key should not
+            // trigger another large key. A peer past that key with a gap needs
+            // a replacement promptly, even on a recently recovered link.
+            nativeCamera.requestKey(lastCameraKeySequence >= 0 && message.seen > lastCameraKeySequence);
+          }
           cameraFlow.acceptWindow(message.seq, message.level, message.seen); renewCameraWindow(); advanceBackgroundMedia(); }
         return;
       }
@@ -1017,8 +1043,11 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
           if (!supportsNativeCamera || !Number.isSafeInteger(message.seq) || message.seq <= remoteSequence
             || !Number.isSafeInteger(message.ticket)) return;
           cameraFlow.arrived(message.seq, message.ticket);
-          if (!cameraFlow.fresh(message.ticket)) return;
-          if (nativeCamera.decode(message, message.ticket, ticket => cameraFlow.fresh(ticket))) remoteSequence = message.seq;
+          // A late delta may still be the exact dependency of the next fresh
+          // frame. Decode short-lived references without displaying late images.
+          if (nativeCamera.decode(message, message.ticket, ticket => cameraFlow.fresh(ticket),
+            ticket => cameraFlow.fresh(ticket, 1700))) remoteSequence = message.seq;
+          else if (nativeCamera.needsKey()) renewCameraWindow();
           return;
         }
         if (typeof message.data !== 'string' || message.data.length > MAX_VIDEO_LENGTH
@@ -1066,6 +1095,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
       stop(); disposed = true;
       win.removeEventListener('onebyone:voice-audio-change', syncCallAudio);
       deviceGuides.dispose();
+      doc.removeEventListener('visibilitychange', resetHiddenStats);
       doc.removeEventListener('visibilitychange', checkDevices);
       win.removeEventListener('pageshow', checkDevices); win.removeEventListener('focus', checkDevices);
       win.navigator.mediaDevices?.removeEventListener?.('devicechange', checkDevices);

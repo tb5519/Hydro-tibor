@@ -80,6 +80,7 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
   let active: Lesson | null = null;
   let socket: LessonSocket | null = null;
   let socketReady = false;
+  let supportsDisplayStats = false;
   let peerOnline = false;
   let reconnectTimer = 0;
   let reconnectAttempt = 0;
@@ -797,7 +798,8 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
     if (at - lastPulseAttempt < 5000) return;
     lastPulseAttempt = at;
     unansweredPulseSince ??= at;
-    send({ type: 'pulse' });
+    const display = supportsDisplayStats ? media.takeDisplayStats?.() : undefined;
+    send({ type: 'pulse', ...(display && { display }) });
   }
   function maintainLessonHeartbeat() {
     const hidden = document.hidden;
@@ -830,10 +832,11 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
           clearTimeout(handshakeTimer);
           recoveryQueued = false;
           lastPulseAttempt = now(); unansweredPulseSince = undefined;
+          supportsDisplayStats = message.displayStats === true;
           socketReady = true; peerOnline = !!message.peerOnline; reconnectAttempt = 0;
           media.setConnected(true); media.receive({ type: 'peer', online: peerOnline, streamId: message.peerStreamId,
             cameraFlow: message.cameraFlow === true, screenFlow: message.screenFlow === true, screenModes: message.screenModes === true,
-            screenTiles: message.screenTiles === true, cameraVp8: message.cameraVp8 === true });
+            screenTiles: message.screenTiles === true, screenVp8: message.screenVp8 === true, cameraVp8: message.cameraVp8 === true });
           replaceLesson(message.lesson); renderActive(); updateSharing(true);
         } else if (message.type === 'lesson' && message.lesson?._id === lessonId) replaceLesson(message.lesson);
         else if (message.type === 'ended' && (!message.lessonId || message.lessonId === lessonId)) {

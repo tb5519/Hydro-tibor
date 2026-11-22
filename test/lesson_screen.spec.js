@@ -510,7 +510,7 @@ it('a temporarily blocked return-to-camera control is retried once after recover
     assert.equal(f.sent.filter(message => message.type === 'screen-view' && !message.watching).length, 1);
 });
 
-it('sends a low-rate preview only after a teacher request and changes to 25 fps without asking the learner to share again', async t => {
+it('sends a low-rate preview only after a teacher request and changes to 30 fps without asking the learner to share again', async t => {
     const teacher = fixture(t, { teacher: true }); const learner = fixture(t);
     teacher.screen.setPeerOnline(true, 'student-tab-A', true, true);
     learner.screen.setPeerOnline(true, 'teacher-tab-A', true, true);
@@ -525,11 +525,11 @@ it('sends a low-rate preview only after a teacher request and changes to 25 fps 
     function countFrames() {
         const before = learner.sent.filter(msg => msg.type === 'screen').length;
         const pictures = [];
-        for (let i = 0; i < 25; i++) {
+        for (let i = 0; i < 30; i++) {
             const last = learner.sent.filter(msg => msg.type === 'screen').at(-1);
             if (i % 4 === 0) learner.screen.receive({ type: 'screen-window', lessonId: lesson._id, uid: lesson.teacherUid,
                 streamId: 'teacher-tab-A', seq: ++serial, level: 3, seen: last?.seq });
-            learner.screen.capture(); pictures.push(learner.encodes.at(-1)?.width || 0); learner.advance(40);
+            learner.screen.capture(); pictures.push(learner.encodes.at(-1)?.width || 0); learner.advance(1000 / 30);
         }
         return { frames: learner.sent.filter(msg => msg.type === 'screen').length - before, width: Math.max(...pictures) };
     }
@@ -538,7 +538,7 @@ it('sends a low-rate preview only after a teacher request and changes to 25 fps 
     teacher.screen.setExpanded(true); assert.equal(latestView().mode, 'detail');
     learner.screen.receive(request(true, { mode: 'detail', flow: true }));
     assert.equal(learner.screen.isSendingDetail(), true);
-    const detail = countFrames(); assert.equal(detail.frames, 25); assert.equal(detail.width, 1280);
+    const detail = countFrames(); assert.equal(detail.frames, 30); assert.equal(detail.width, 1280);
     teacher.screen.setExpanded(false); assert.equal(latestView().mode, 'preview');
     learner.screen.receive(request(true, { mode: 'preview', flow: true }));
     assert.equal(learner.screen.isSendingDetail(), false);
@@ -572,6 +572,7 @@ it('publishes complete detail frames atomically and discards missing, expired an
     const shown = []; const r = new module.exports.ScreenDetailReceiver(c => shown.push(c));
     const add = (x, y, fresh = true, seq = 0) => r.receive({ x, y, width: 320, height: 288 }, jpeg, () => fresh, () => {}, seq);
     add(0, 0); add(160, 0); add(160, 144); await tick();
+    assert.equal(r.needsBaseline, true);
     assert.equal(shown.length, 0, 'a missing strip never leaves two versions of code on the screen');
     add(0, 0); add(160, 0); add(0, 144); await tick(); assert.equal(shown.length, 0);
     add(160, 144, true, 40); await tick(); assert.equal(shown.length, 1); assert.equal(shown[0].width, 320);

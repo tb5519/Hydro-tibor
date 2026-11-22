@@ -18,7 +18,7 @@ let browser;
 before(async () => {
     assert(executablePath, 'Chromium is required for real camera and Picture-in-Picture verification');
     browser = await chromium.launch({ executablePath, headless: true,
-        args: ['--use-fake-device-for-media-stream=fps=25', '--use-fake-ui-for-media-stream'] });
+        args: ['--use-fake-device-for-media-stream=fps=30', '--use-fake-ui-for-media-stream'] });
 });
 after(async () => browser?.close());
 
@@ -58,6 +58,7 @@ if (process.env.LESSON_MAC_BROWSERS === '1') {
             const { page, errors } = await fixture(t, { uid, noDocumentPip: true, browser: engine });
             await page.evaluate(() => {
                 window.requests = { microphone: 0, camera: 0, screen: 0 };
+                Object.defineProperty(navigator, 'permissions', { configurable: true, value: { query: async () => ({ state: 'prompt' }) } });
                 navigator.mediaDevices.getUserMedia = async constraints => {
                     requests[constraints.audio ? 'microphone' : 'camera']++;
                     throw new DOMException('Not allowed', 'NotAllowedError');
@@ -74,6 +75,7 @@ if (process.env.LESSON_MAC_BROWSERS === '1') {
             });
             await page.click('#join');
             for (const device of ['camera', 'microphone']) {
+                await page.locator(`[data-lesson-device-permission=${device}][data-state=preview] [data-voice-permission-retry]`).click();
                 const guide = page.locator(`[data-lesson-device-permission=${device}][data-state=blocked]`);
                 await guide.waitFor();
                 assert.match(await guide.innerText(), /Safari 浏览器 → 设置 → 网站/);
@@ -85,10 +87,12 @@ if (process.env.LESSON_MAC_BROWSERS === '1') {
             if (uid === 5) {
                 await page.evaluate(() => media.receive({ type: 'screen-view', lessonId: room._id, uid: room.teacherUid, watching: true }));
                 await page.getByRole('button', { name: '选择整个屏幕' }).click();
+                await page.locator('[data-permission-continue]').click();
                 await page.getByText('在 Mac 上检查屏幕录制权限').click();
                 assert.match(await page.locator('details.lesson-media__screen-consent[open]').innerText(), /Safari 浏览器 → 设置 → 网站 → 屏幕共享/);
                 assert.equal(await page.evaluate(() => requests.screen), 1);
                 await page.getByRole('button', { name: '选择整个屏幕' }).click();
+                await page.locator('[data-permission-continue]').click();
                 await page.getByText(/浏览器没有报告共享类型/).waitFor();
                 assert.deepEqual(await page.evaluate(() => [selection.readyState, requests.screen, sent.filter(packet => packet.type === 'screen').length]), ['ended', 2, 0]);
             } else {
@@ -224,7 +228,7 @@ it('a real browser captures bounded JPEG and microphone frames, lets the camera 
     assert.equal(await page.evaluate(() => left), 1); assert.deepEqual(errors, []);
 });
 
-it('joining automatically opens a compact Document Picture-in-Picture window and targets 25 fps with teacher above learner', async (t) => {
+it('joining automatically opens a compact Document Picture-in-Picture window and targets 30 fps with teacher above learner', async (t) => {
     const { page, errors } = await fixture(t);
     if (!await page.evaluate(() => !!window.documentPictureInPicture?.requestWindow)) {
         t.skip('This installed Chromium does not expose Document Picture-in-Picture'); return;
@@ -253,8 +257,8 @@ it('joining automatically opens a compact Document Picture-in-Picture window and
             camera: pip.document.querySelector('[data-lesson-local-video]').srcObject.getVideoTracks()[0].getSettings(),
             toggleVisible: !pip.document.querySelector('[data-lesson-desktop]').hidden };
     });
-    assert(stats.fps >= 22, `expected a 25 fps target to sustain at least 22 live frames/sec, got ${stats.fps.toFixed(1)}`);
-    assert.equal(stats.camera.width, 960); assert.equal(stats.camera.height, 540); assert(stats.camera.frameRate >= 24);
+    assert(stats.fps >= 26, `expected the 30 fps camera to sustain at least 26 frames/sec, got ${stats.fps.toFixed(1)}`);
+    assert.equal(stats.camera.width, 960); assert.equal(stats.camera.height, 540); assert(stats.camera.frameRate >= 29);
     assert.deepEqual(stats.roles, ['teacher', 'student']); assert(stats.top < stats.bottom);
     assert(stats.width <= 240, `compact desktop width was ${stats.width}`); assert(stats.height <= 370, `compact desktop height was ${stats.height}`);
     assert.equal(stats.toggleVisible, false);
@@ -341,9 +345,13 @@ it('the real desktop window keeps the student camera and a docked preview while 
         const canvas = document.createElement('canvas'); canvas.width = 1280; canvas.height = 720;
         const context = canvas.getContext('2d'); context.fillStyle = '#b8e3ff'; context.fillRect(0, 0, 1280, 720);
         context.fillStyle = '#0f172a'; context.font = '48px sans-serif'; context.fillText('Entire synthetic desktop', 40, 80);
-        media.receive({ type: 'video', lessonId: room._id, uid: 5, streamId: 'learner-desktop', seq: 1, data: canvas.toDataURL('image/jpeg', .7) });
+        const image = canvas.toDataURL('image/jpeg', .7); let seq = 0;
+        const live = () => {
+            media.receive({ type: 'video', lessonId: room._id, uid: 5, streamId: 'learner-desktop', seq: ++seq, data: image });
+            media.receive({ type: 'screen', lessonId: room._id, uid: 5, streamId: 'learner-desktop', seq, data: image });
+        };
         media.receive({ type: 'screen-state', lessonId: room._id, uid: 5, streamId: 'learner-desktop', state: 'sharing' });
-        media.receive({ type: 'screen', lessonId: room._id, uid: 5, streamId: 'learner-desktop', seq: 1, data: canvas.toDataURL('image/jpeg', .7) });
+        live(); window.desktopFrames = setInterval(live, 160);
     });
     await page.waitForFunction(() => {
         const image = documentPictureInPicture.window.document.querySelector('[data-lesson-remote-screen]');
@@ -354,15 +362,40 @@ it('the real desktop window keeps the student camera and a docked preview while 
         const pip = documentPictureInPicture.window;
         const doc = pip.document; const student = doc.querySelector('[data-lesson-participant=student]');
         const dock = doc.querySelector('[data-lesson-screen-dock]');
-        const below = dock.getBoundingClientRect().top >= student.getBoundingClientRect().bottom - 1;
+        const cameraBox = student.getBoundingClientRect(); const slot = dock.getBoundingClientRect();
+        const below = Math.abs(slot.top - cameraBox.bottom) <= 2 && Math.abs(slot.left - cameraBox.left) <= 1
+            && Math.abs(slot.width - cameraBox.width) <= 1 && Math.abs(slot.height - cameraBox.height) <= 1;
         dock.querySelector('[data-lesson-screen-float]').click();
         const onPage = !!document.querySelector('[data-lesson-screen-view=expanded] [data-lesson-remote-screen]');
+        const blank = !dock.querySelector('[data-lesson-screen-view]') && Math.abs(dock.getBoundingClientRect().height - slot.height) <= 1;
         const cameraStayed = !student.querySelector('[data-lesson-remote-video]').hidden;
         doc.querySelector('[data-lesson-screen-recall]').click();
-        return { below, onPage, cameraStayed, restored: !!dock.querySelector('[data-lesson-screen-view=docked] [data-lesson-remote-screen]') };
+        return { below, blank, onPage, cameraStayed, restored: !!dock.querySelector('[data-lesson-screen-view=docked] [data-lesson-remote-screen]') };
     });
-    assert.deepEqual(separate, { below: true, onPage: true, cameraStayed: true, restored: true });
+    assert.deepEqual(separate, { below: true, blank: true, onPage: true, cameraStayed: true, restored: true });
+    const desktopPage = page.context().pages().find(other => other !== page);
+    const picture = desktopPage.locator('.lesson-screen-view__picture');
+    const preview = await picture.boundingBox(); assert(preview);
+    const from = { x: preview.x + preview.width / 2, y: preview.y + preview.height * .7 };
+    await desktopPage.mouse.move(from.x, from.y);
+    await desktopPage.mouse.down();
+    await desktopPage.mouse.move(-120, from.y - 35, { steps: 12 });
+    await page.locator('[data-lesson-screen-view=expanded]').waitFor();
+    assert.equal(await desktopPage.locator('[data-lesson-screen-view]').count(), 0);
+    await desktopPage.mouse.up();
+    const grip = await page.locator('[data-lesson-screen-grip]').boundingBox();
+    await page.mouse.move(grip.x + grip.width / 2, grip.y + 12);
+    await page.mouse.down();
+    await page.mouse.move(grip.x + grip.width * .65, grip.y + 24, { steps: 4 });
+    // DevTools targets have separate mice. Deliver the held mouse to the actual
+    // desktop window when it crosses over, before releasing the page's button.
+    const desktopInput = await page.context().newCDPSession(desktopPage);
+    await desktopInput.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: from.x, y: from.y, buttons: 1, button: 'left' });
+    await desktopPage.locator('[data-lesson-screen-view=docked]').waitFor({ timeout: 3000 });
+    await page.mouse.up();
+    await desktopInput.detach();
     const received = await page.evaluate(() => {
+        clearInterval(window.desktopFrames);
         const pip = documentPictureInPicture.window; const doc = pip.document;
         const image = doc.querySelector('[data-lesson-remote-screen]');
         const style = pip.getComputedStyle(image);
@@ -473,6 +506,17 @@ it('fits one or two cameras against the real Document PiP edges at compact, tall
         assertPanelFits(both, horizontal);
         assert(Math.abs(both.tiles[0].height - both.tiles[1].height) <= 1);
         if (width === 540) assert(horizontal, 'the landscape PiP lays out both cameras side by side');
+        const slots = await panel.evaluate(root => {
+            const toggle = root.querySelector('[data-lesson-screen-toggle]');
+            toggle.click();
+            const camera = root.querySelector('[data-lesson-participant=student]').getBoundingClientRect().toJSON();
+            const screen = root.querySelector('[data-lesson-screen-dock]').getBoundingClientRect().toJSON();
+            toggle.click();
+            return { camera, screen };
+        });
+        assert(Math.abs(slots.screen.top - slots.camera.bottom) <= 2 && Math.abs(slots.screen.left - slots.camera.left) <= 1
+            && Math.abs(slots.screen.width - slots.camera.width) <= 1 && Math.abs(slots.screen.height - slots.camera.height) <= 1,
+            `the screen fits below the learner camera in the ${width}×${height} desktop window: ${JSON.stringify(slots)}`);
         await page.evaluate(() => {
             const doc = documentPictureInPicture.window.document;
             doc.querySelector('[data-lesson-camera]').click();
@@ -522,6 +566,43 @@ it('keeps the page fallback tight at desktop and mobile widths and crops the vid
     await page.evaluate(() => document.exitPictureInPicture());
     await page.locator('[data-lesson-media-leave]').click(); await page.locator('[data-lesson-exit-confirm]').click();
     assert.equal(await page.evaluate(() => left), 1); assert.deepEqual(errors, []);
+});
+
+it('reserves the full screen slot below the learner camera in native video PiP while the teacher moves or docks its page view', async t => {
+    const { page, errors } = await fixture(t, { noDocumentPip: true });
+    await page.locator('#join').click(); await page.evaluate(() => joined);
+    await page.waitForFunction(() => !!document.pictureInPictureElement);
+    await page.locator('[data-lesson-screen-toggle]').click();
+    await page.evaluate(() => {
+        const solid = color => {
+            const canvas = document.createElement('canvas'); canvas.width = 320; canvas.height = 180;
+            const ctx = canvas.getContext('2d'); ctx.fillStyle = color; ctx.fillRect(0, 0, 320, 180);
+            return canvas.toDataURL('image/jpeg');
+        };
+        const peer = { uid: 5, lessonId: room._id, streamId: 'classroom-video-pip' };
+        const camera = solid('#256eac'); const screen = solid('#12b33e'); let seq = 0;
+        media.receive({ ...peer, type: 'screen-state', state: 'sharing' });
+        window.pipFeed = setInterval(() => {
+            media.receive({ ...peer, type: 'video', seq: ++seq, data: camera });
+            media.receive({ ...peer, type: 'screen', seq, data: screen });
+        }, 160);
+        const sample = document.createElement('canvas'); sample.width = 1; sample.height = 1;
+        const ctx = sample.getContext('2d', { willReadFrequently: true });
+        window.pipMatches = filled => {
+            const video = document.pictureInPictureElement; if (!video || video.videoHeight !== 540) return false;
+            const pixel = y => { ctx.drawImage(video, 160, y, 1, 1, 0, 0, 1, 1); return ctx.getImageData(0, 0, 1, 1).data; };
+            const student = pixel(270); const screenSlot = pixel(450);
+            return student[2] > student[1] + 30 && (filled ? screenSlot[1] > 120 && screenSlot[0] < 65
+                : screenSlot[0] < 60 && screenSlot[1] < 75 && screenSlot[2] < 90);
+        };
+    });
+    await page.waitForFunction(() => pipMatches(true), null, { timeout: 6000 });
+    await page.locator('[data-lesson-screen-float]').click();
+    await page.waitForFunction(() => pipMatches(false), null, { timeout: 4000 });
+    await page.locator('[data-lesson-screen-recall]').click();
+    await page.waitForFunction(() => pipMatches(true), null, { timeout: 4000 });
+    await page.evaluate(() => { clearInterval(pipFeed); media.stop(); });
+    assert.deepEqual(errors, []);
 });
 
 it('previews only the unapproved device on entry without screen selection and keeps the other device working', async t => {
@@ -596,7 +677,8 @@ for (const engine of process.env.LESSON_MAC_BROWSERS === '1' ? ['chromium', 'web
         assert.equal(await camera.isVisible(), true);
         assert.equal(await screen.evaluate(node => node.closest('[data-lesson-participant]')), null, 'the preview has its own display surface');
         const tile = await student.boundingBox(); const thumb = await screen.boundingBox();
-        assert(thumb.y >= tile.y + tile.height - 1 && thumb.width <= tile.width + 1);
+        assert(Math.abs(thumb.y - tile.y - tile.height) <= 2 && Math.abs(thumb.x - tile.x) <= 1
+            && Math.abs(thumb.width - tile.width) <= 1 && Math.abs(thumb.height - tile.height) <= 1, JSON.stringify({ tile, thumb }));
         async function drag(start, end) {
             await page.mouse.move(start.x, start.y); await page.mouse.down();
             await page.mouse.move(end.x, end.y, { steps: 10 }); await page.mouse.up();
@@ -605,9 +687,13 @@ for (const engine of process.env.LESSON_MAC_BROWSERS === '1' ? ['chromium', 'web
         const point = async (element, x, y) => {
             const b = await element.boundingBox(); return { x: b.x + b.width * x, y: b.y + b.height * y };
         };
+        await drag(await point(screen, .5, .5), await point(screen, .65, .67));
+        assert.equal(await panel.getAttribute('data-lesson-screen-view'), 'docked');
         await drag(await point(screen, .5, .5), { x: 465, y: 350 });
         assert.equal(await panel.getAttribute('data-lesson-screen-view'), 'expanded');
         assert.equal(await camera.isVisible(), true);
+        assert.equal(await dock.locator('[data-lesson-screen-view]').count(), 0);
+        assert.deepEqual(await dock.boundingBox(), thumb, 'the empty slot keeps the exact preview geometry');
         const box = await panel.boundingBox(); assert(box.width > thumb.width * 2);
         const handle = await point(grip, .17, .5);
         await drag(handle, { x: handle.x + 100, y: handle.y + 50 });
@@ -616,7 +702,22 @@ for (const engine of process.env.LESSON_MAC_BROWSERS === '1' ? ['chromium', 'web
         await drag(corner, { x: corner.x + 100, y: corner.y + 48 });
         const bigger = await panel.boundingBox(); assert(bigger.width > moved.width + 70 && bigger.height > moved.height + 30);
         if (process.env.LESSON_PERMISSION_SCREENSHOTS) await page.screenshot({ path: `/tmp/onebyone-lesson-${engine}-detached-screen.png` });
-        await drag(await point(grip, .22, .5), await point(student, .5, .5));
+        const start = await point(grip, .22, .5);
+        const teacher = await point(page.locator('[data-lesson-participant=teacher]'), .56, .5);
+        const footer = await point(page.locator('[data-lesson-media-leave]'), .5, .5);
+        const inside = await point(dock, .56, .5);
+        const outside = thumb.x - 32;
+        await page.mouse.move(start.x, start.y); await page.mouse.down();
+        await page.mouse.move(outside, teacher.y, { steps: 8 });
+        await page.mouse.move(teacher.x, teacher.y, { steps: 8 });
+        assert.equal(await panel.getAttribute('data-lesson-screen-view'), 'expanded', 'crossing the teacher camera leaves the screen floating');
+        await page.mouse.move(outside, teacher.y, { steps: 8 });
+        await page.mouse.move(outside, footer.y, { steps: 8 });
+        await page.mouse.move(footer.x, footer.y, { steps: 8 });
+        assert.equal(await panel.getAttribute('data-lesson-screen-view'), 'expanded', 'crossing the classroom controls leaves the screen floating');
+        await page.mouse.move(inside.x, inside.y, { steps: 12 });
+        assert.equal(await panel.getAttribute('data-lesson-screen-view'), 'docked', 'entering the empty slot docks the preview before the button is released');
+        await page.mouse.up();
         assert.equal(await panel.getAttribute('data-lesson-screen-view'), 'docked'); assert.equal(await dock.locator('[data-lesson-remote-screen]').count(), 1);
         if (process.env.LESSON_PERMISSION_SCREENSHOTS) await page.screenshot({ path: `/tmp/onebyone-lesson-${engine}-screen-preview.png` });
         await page.locator('[data-lesson-screen-float]').focus(); await page.keyboard.press('Enter');

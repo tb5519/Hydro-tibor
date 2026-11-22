@@ -15,7 +15,7 @@ function picture(key = true, width = 640, height = 360) {
 async function fixture(options = {}) {
     let time = 1000; const outputs = []; const issued = []; const encoders = []; const decoders = []; const painted = [];
     class Encode {
-        static async isConfigSupported() { return { supported: options.encode !== false }; }
+        static async isConfigSupported(config) { return { supported: options.encode !== false && (config.bitrateMode !== 'constant' || !options.rejectCbr) }; }
         constructor(callbacks) { this.callbacks = callbacks; this.encodeQueueSize = 0; this.state = 'configured'; encoders.push(this); }
         configure(config) { this.config = config; }
         encode(frame, flags) { issued.push({ timestamp: frame.timestamp, key: flags.keyFrame }); }
@@ -29,8 +29,8 @@ async function fixture(options = {}) {
         constructor(callbacks) { this.callbacks = callbacks; this.decodeQueueSize = 0; this.state = 'configured'; decoders.push(this); }
         configure(config) { this.config = config; }
         decode(frame) { this.latest = frame; }
-        emit() {
-            const frame = { timestamp: this.latest.timestamp, displayWidth: 640, displayHeight: 360, close() { this.closed = true; } };
+        emit(timestamp = this.latest.timestamp) {
+            const frame = { timestamp, displayWidth: 640, displayHeight: 360, close() { this.closed = true; } };
             this.callbacks.output(frame); return frame;
         }
         close() { this.state = 'closed'; }
@@ -41,7 +41,7 @@ async function fixture(options = {}) {
     const canvas = { width: 0, height: 0, getContext: () => ({ drawImage() {}, clearRect() {} }) };
     const doc = { defaultView: win, createElement: () => canvas };
     const codec = create(doc, { send: (packet, ticket) => { outputs.push({ packet, ticket }); return !options.block; },
-        publish: (bitmap, ticket) => painted.push({ bitmap, ticket }) });
+        publish: (bitmap, ticket) => painted.push({ bitmap, ticket }) }, { constantBitrate: options.constantBitrate });
     await new Promise(resolve => setImmediate(resolve));
     const encode = () => codec.encode(canvas, 640, 360, 25, 450000, 7);
     const packet = (frame, key = true, bytes = picture(key)) => ({ codec: 'vp8', frame, key, data: Buffer.from(bytes).toString('base64') });
@@ -57,7 +57,10 @@ it('negotiates VP8 encoding and decoding separately and falls back when either d
 
 it('bounds the encode queue, throttles key requests and sends a key immediately after a local packet is dropped', async () => {
     const options = {}; const f = await fixture(options); assert(f.encode());
-    const encoder = f.encoders[0]; encoder.emit(); assert(f.outputs.at(-1).packet.key);
+    const encoder = f.encoders[0];
+    for (let i = 0; i < 5; i++) { f.advance(20); assert(f.encode()); }
+    assert.equal(f.issued.length, 1, 'only one complete picture may be in the native worker before its output arrives');
+    encoder.emit(); assert(f.outputs.at(-1).packet.key);
     for (let index = 0; index < 4; index++) {
         f.advance(60); f.codec.requestKey(); f.encode(); assert(!f.issued.at(-1).key); encoder.emit();
     }
@@ -68,7 +71,7 @@ it('bounds the encode queue, throttles key requests and sends a key immediately 
     options.block = true; f.advance(40); f.encode(); assert(!f.issued.at(-1).key); encoder.emit();
     options.block = false; f.advance(40); f.encode(); assert(f.issued.at(-1).key); encoder.emit();
     assert.equal(f.outputs.at(-1).ticket, 7);
-    f.advance(3990); f.encode(); assert(!f.issued.at(-1).key, 'steady video stays on deltas for four seconds'); encoder.emit();
+    f.advance(19990); f.encode(); assert(!f.issued.at(-1).key, 'steady video avoids recurring keyframe bursts'); encoder.emit();
     f.advance(10); f.encode(); assert(f.issued.at(-1).key, 'a periodic key repairs missed feedback');
 });
 
@@ -105,6 +108,65 @@ it('returns to JPEG after native errors, three oversized key frames, or a silent
     assert(f.codec.canDecode()); assert(f.codec.decode(f.packet(1), 1, () => true));
     f.decoders[0].callbacks.error(new Error('unsupported decoder'));
     assert(!f.codec.canDecode());
+});
+
+it('keeps its VP8 reference chain across a short TCP burst and paints the freshest frame', async () => {
+    const f = await fixture();
+    assert(f.codec.decode(f.packet(1), 1, () => true));
+    const decoder = f.decoders[0]; decoder.emit();
+    f.advance(100);
+    for (let n = 2; n <= 7; n++) {
+        decoder.decodeQueueSize = n - 2;
+        assert(f.codec.decode(f.packet(n, false), n, () => true));
+    }
+    for (let n = 2; n <= 7; n++) assert(decoder.emit(n).closed);
+    assert.equal(f.painted.at(-1).ticket, 7);
+    assert(f.painted.length <= 3, 'frames from one network batch do not all end up on the display');
+    assert.equal(f.decoders.length, 1); assert.equal(f.codec.needsKey(), false);
+    decoder.decodeQueueSize = 0;
+    assert(!f.codec.decode(f.packet(10, false), 10, () => true), 'a genuinely missing reference still requests a key');
+    assert(f.codec.needsKey());
+});
+
+it('sends a replacement key promptly when the viewer confirms a missing reference after the last key', async () => {
+    const f = await fixture();
+    f.encode(); const encoder = f.encoders[0]; encoder.emit();
+    f.advance(170); f.codec.requestKey(); f.encode();
+    assert.equal(f.issued.at(-1).key, false, 'a request still in flight after startup does not duplicate the first key');
+    encoder.emit();
+    f.advance(34); f.codec.requestKey(true); f.encode();
+    assert.equal(f.issued.at(-1).key, true);
+});
+
+it('releases skipped decoder outputs without resetting an otherwise healthy reference chain', async () => {
+    const f = await fixture();
+    for (let n = 1; n <= 32; n++) {
+        f.advance(34);
+        assert(f.codec.decode(f.packet(n, n === 1), n, () => true));
+        if (!(n % 2)) f.decoders[0].emit(n);
+    }
+    assert.equal(f.decoders.length, 1);
+    assert.equal(f.painted.at(-1).ticket, 32);
+});
+
+it('uses a slightly late delta only as a reference for newer pictures and rejects expired references', async () => {
+    const f = await fixture();
+    assert(f.codec.decode(f.packet(1), 1, () => true));
+    const decoder = f.decoders[0]; decoder.emit();
+    assert(f.codec.decode(f.packet(2, false), 2, () => false, () => true));
+    decoder.emit(); assert.equal(f.painted.length, 1);
+    assert(f.codec.decode(f.packet(3, false), 3, () => true)); decoder.emit();
+    assert.equal(f.painted.at(-1).ticket, 3); assert.equal(f.decoders.length, 1);
+    assert(!f.codec.decode(f.packet(4, false), 4, () => false, () => false));
+    assert(f.codec.needsKey());
+});
+
+it('configures a constant rate for live cameras when supported and retains native video on other encoders', async () => {
+    for (const rejectCbr of [false, true]) {
+        const f = await fixture({ constantBitrate: true, rejectCbr });
+        assert(f.encode());
+        assert.equal(f.encoders[0].config.bitrateMode, rejectCbr ? undefined : 'constant');
+    }
 });
 
 it('discards late encoded output across resets and withdraws a native decoder that repeatedly accepts keys but produces no pictures', async () => {

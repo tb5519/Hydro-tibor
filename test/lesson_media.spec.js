@@ -644,7 +644,7 @@ it('a browser rejecting automatic floating keeps a visible retry without a retur
     assert.match(f.root.textContent, /浏览器拦截/); assert.doesNotMatch(f.root.textContent, /返回页面/);
 });
 
-it('teacher stays above learner for either participant and capture targets 960x540 at 25 fps', async (t) => {
+it('teacher stays above learner for either participant and capture targets 960x540 at 30 fps', async (t) => {
     for (const uid of [lesson.teacherUid, lesson.studentUid]) {
         const f = fixture(t, { uid, manualClock: true });
         await f.media.start(lesson); f.media.setConnected(true);
@@ -652,9 +652,9 @@ it('teacher stays above learner for either participant and capture targets 960x5
         assert.deepEqual(Array.from(tiles, tile => tile.dataset.lessonParticipant), ['teacher', 'student']);
         assert.match(tiles[0].textContent, /唐老师 · 老师/); assert.match(tiles[1].textContent, /橙子 · 学员/);
         assert.equal(f.captures[0].video.width.ideal, 960); assert.equal(f.captures[0].video.height.ideal, 540);
-        assert.equal(f.captures[0].video.frameRate.ideal, 25); assert.equal(f.captures[0].video.frameRate.max, 25);
-        for (let frame = 0; frame < 25; frame++) f.advance(40);
-        assert.equal(f.sent.filter(message => message.type === 'video').length, 25);
+        assert.equal(f.captures[0].video.frameRate.ideal, 30); assert.equal(f.captures[0].video.frameRate.max, 30);
+        for (let frame = 0; frame < 30; frame++) f.advance(1000 / 30);
+        assert.equal(f.sent.filter(message => message.type === 'video').length, 30);
         assert(f.encodes.every(frame => frame.width === 960 && frame.height === 540));
     }
 });

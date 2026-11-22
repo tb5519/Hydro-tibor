@@ -97,6 +97,14 @@ describe('lesson media protocol', () => {
         const video = { ...base, type: 'video', codec: 'vp8', frame: 0, key: true,
             data: Buffer.from([0x10, 0, 0, 0x9d, 1, 0x2a, 128, 2, 104, 1]).toString('base64') };
         protocol.validateLessonMessage(video);
+        const screenKey = Buffer.from(video.data, 'base64');
+        screenKey.writeUInt16LE(1920, 6); screenKey.writeUInt16LE(1080, 8);
+        const vp8Screen = { ...video, type: 'screen', data: screenKey.toString('base64') };
+        protocol.validateLessonMessage(vp8Screen);
+        assert.throws(() => protocol.validateLessonMessage({ ...vp8Screen, type: 'video' }), code('INVALID_MESSAGE'));
+        assert.throws(() => protocol.validateLessonMessage({ ...vp8Screen, tile }), code('INVALID_MESSAGE'));
+        screenKey.writeUInt16LE(1081, 8);
+        assert.throws(() => protocol.validateLessonMessage({ ...vp8Screen, data: screenKey.toString('base64') }), code('INVALID_MESSAGE'));
         protocol.validateLessonMessage({ ...video, frame: 1, key: false, data: 'EQAA' });
         const request = { type: 'camera-window', lessonId: base.lessonId, seq: 8, level: 2, codec: 'vp8', key: true };
         protocol.validateLessonMessage(request);
@@ -108,6 +116,14 @@ describe('lesson media protocol', () => {
             { ...video, data: Buffer.from([0x10, 0, 0, 0x9d, 1, 0x2a, 128, 9, 104, 1]).toString('base64') },
             { ...request, key: 'yes' }, { ...request, codec: undefined },
         ]) assert.throws(() => protocol.validateLessonMessage(item), code('INVALID_MESSAGE'));
+    });
+    it('allows only bounded numeric display statistics on lesson heartbeats', () => {
+        const display = { duration: 30000, frames: 600, stalls: 2, longest: 310 };
+        protocol.validateLessonMessage({ type: 'pulse', display });
+        for (const change of [{ frames: -1 }, { longest: 32000 }, { name: 'unexpected' }, { stalls: 500 },
+            { duration: 100 }, { frames: 50000 }, { frames: 0.5 }]) {
+            assert.throws(() => protocol.validateLessonMessage({ type: 'pulse', display: { ...display, ...change } }), code('INVALID_MESSAGE'));
+        }
     });
     it('bounds screen frame and byte bursts independently of camera, microphone and control budgets', () => {
         const frameLimiter = new protocol.LessonRateLimit();
@@ -137,7 +153,9 @@ describe('lesson media protocol', () => {
             assert.throws(() => protocol.validateLessonMessage({ type: 'screen-view', lessonId: 'lesson-12345', watching, mode }), code('INVALID_MESSAGE'));
         }
         const limit = new protocol.LessonRateLimit();
-        for (let i = 0; i < 250; i++) assert(limit.accept('screen', 32000, 100000 + 40 * i, true));
+        for (let i = 0; i < 300; i++) assert(limit.accept('screen', 32000, 100000 + Math.round(1000 * i / 30), true));
+        const burst = Array.from({ length: 4 }, () => limit.accept('screen', 262144, 110000, true));
+        assert(burst.filter(Boolean).length <= 2);
     });
     it('keeps congested screen IPC separate from the camera, microphone and control allowances', () => {
         const pending = [];

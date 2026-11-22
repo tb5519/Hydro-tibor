@@ -43,9 +43,9 @@ function jpegDimensions(value: string) {
     return false;
 }
 
-function validCameraChunk(value: any) {
+function validVideoChunk(value: any, maxWidth: number, maxHeight: number) {
     if (value.codec !== 'vp8' || typeof value.key !== 'boolean' || !Number.isSafeInteger(value.frame) || value.frame < 0
-        || value.ticket === undefined || value.data.length < 4 || value.data.length > 64 * 1024
+        || value.ticket === undefined || value.data.length < 4 || value.data.length > (value.type === 'screen' && value.key ? 128 : 64) * 1024
         || !/^[A-Za-z0-9+/]+={0,2}$/.test(value.data)) return false;
     const data = Buffer.from(value.data, 'base64');
     if (data.length < 3 || data.toString('base64') !== value.data || value.key !== ((data[0] & 1) === 0)) return false;
@@ -53,21 +53,28 @@ function validCameraChunk(value: any) {
     if (data.length < 10 || data[3] !== 0x9d || data[4] !== 0x01 || data[5] !== 0x2a) return false;
     const width = data.readUInt16LE(6) & 0x3fff;
     const height = data.readUInt16LE(8) & 0x3fff;
-    return width > 0 && height > 0 && width <= 960 && height <= 540;
+    return width > 0 && height > 0 && width <= maxWidth && height <= maxHeight;
 }
 
 export function validateLessonMessage(value: any) {
     const invalid = () => { throw new LessonError('INVALID_MESSAGE', '课堂消息格式不正确。'); };
     if (!value || typeof value !== 'object' || Array.isArray(value)) invalid();
     const fields: Record<string, string[]> = {
-        join: ['type', 'lessonId', 'tabId'], pulse: ['type'],
+        join: ['type', 'lessonId', 'tabId'], pulse: ['type', 'display'],
         video: ['type', 'lessonId', 'seq', 'data', 'ticket', 'codec', 'key', 'frame'],
         'camera-window': ['type', 'lessonId', 'seq', 'level', 'seen', 'codec', 'key'], audio: ['type', 'lessonId', 'seq', 'data', 'ticket'],
-        'screen-window': ['type', 'lessonId', 'seq', 'level', 'seen'],
-        screen: ['type', 'lessonId', 'seq', 'data', 'ticket', 'tile'],
+        'screen-window': ['type', 'lessonId', 'seq', 'level', 'seen', 'codec', 'key', 'repair'],
+        screen: ['type', 'lessonId', 'seq', 'data', 'ticket', 'tile', 'codec', 'key', 'frame'],
         'screen-view': ['type', 'lessonId', 'watching', 'flow', 'mode', 'tiles'], 'screen-state': ['type', 'lessonId', 'state', 'flow'],
     };
     if (!Object.hasOwn(fields, value.type) || Object.keys(value).some((key) => !fields[value.type].includes(key))) invalid();
+    if (value.display !== undefined) {
+        const d = value.display;
+        if (!d || typeof d !== 'object' || Object.keys(d).length !== 4
+            || ![d.duration, d.frames, d.stalls, d.longest].every(n => Number.isSafeInteger(n) && n >= 0)
+            || d.duration < 25000 || d.duration > 90000 || d.longest > d.duration
+            || d.frames > d.duration / 4 || d.stalls > d.duration / 250 + 1) invalid();
+    }
     if (value.type === 'join' && (!lessonId(value.lessonId) || !lessonId(value.tabId))) invalid();
     if (['camera-window', 'screen-window'].includes(value.type) && (!lessonId(value.lessonId) || !Number.isSafeInteger(value.seq) || value.seq <= 0
         || !Number.isInteger(value.level) || value.level < 0 || value.level > 3
@@ -80,11 +87,13 @@ export function validateLessonMessage(value: any) {
     if (value.type === 'screen-state' && !['sharing', 'stopped', 'declined'].includes(value.state)) invalid();
     if (['video', 'audio', 'screen'].includes(value.type) && (!lessonId(value.lessonId) || !Number.isSafeInteger(value.seq)
         || value.seq < 0 || typeof value.data !== 'string')) invalid();
-    if (value.type === 'camera-window' && ((value.codec !== undefined && value.codec !== 'vp8')
+    if (['camera-window', 'screen-window'].includes(value.type) && ((value.codec !== undefined && value.codec !== 'vp8')
         || (value.key !== undefined && (value.key !== true || value.codec !== 'vp8')))) invalid();
+    if (value.repair !== undefined && typeof value.repair !== 'boolean') invalid();
     if (value.tiles !== undefined && (value.tiles !== true || value.mode !== 'detail' || value.flow !== true)) invalid();
-    if (value.type === 'video' && value.codec !== undefined) {
-        if (!validCameraChunk(value)) invalid();
+    if (['video', 'screen'].includes(value.type) && value.codec !== undefined) {
+        const screen = value.type === 'screen';
+        if (value.tile !== undefined || !validVideoChunk(value, screen ? 1920 : 960, screen ? 1080 : 540)) invalid();
     } else if (value.type === 'video' || value.type === 'screen') {
         const size = jpegDimensions(value.data);
         const screen = value.type === 'screen';
@@ -129,7 +138,7 @@ export class LessonRateLimit {
             this.lastWindow[type] = now; return true;
         }
         if (type === 'audio' || type === 'video' || type === 'screen') {
-            const bucket = this[type]; const rate = type === 'audio' ? .03 : type === 'screen' ? (detailedScreen ? .025 : .012) : .04;
+            const bucket = this[type]; const rate = type === 'audio' ? .03 : type === 'screen' ? (detailedScreen ? .03 : .012) : .04;
             bucket.tokens = Math.min(type === 'audio' ? 8 : 3, bucket.tokens + Math.max(0, now - bucket.at) * rate);
             bucket.at = now;
             if (bucket.tokens < 1) return false;
