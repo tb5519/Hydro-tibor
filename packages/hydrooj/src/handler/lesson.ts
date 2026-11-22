@@ -322,6 +322,8 @@ export class LessonConnectionHandler extends ConnectionHandler {
     private otherScreenDetail = false;
     private otherScreenTiles = false;
     private screenTiles = false;
+    private localSharp = false;
+    private remoteSharp = false;
     private localScreenVp8 = false;
     private remoteScreenVp8 = false;
     private remoteAcceptsVp8 = false;
@@ -449,6 +451,7 @@ export class LessonConnectionHandler extends ConnectionHandler {
         if (payload.type === 'video' && payload.codec === 'vp8' && !this.remoteAcceptsVp8) return;
         if (payload.type === 'screen' && payload.codec === 'vp8' && !(this.otherScreenDetail && this.remoteScreenVp8)) return;
         if (payload.tile && !this.otherScreenTiles) return;
+        if (payload.type === 'screen' && !!payload.sharp !== (this.localSharp && this.remoteSharp)) return;
         if (payload.type === 'screen' && (this.user._id !== this.room.studentUid
             || !this.screenSharing || !this.otherScreenWatching)) return;
         if (payload.type === 'screen-window' && (this.user._id !== this.room.teacherUid
@@ -486,6 +489,7 @@ export class LessonConnectionHandler extends ConnectionHandler {
         this.otherScreenWatching = false; this.otherScreenDetail = false; this.otherScreenSharing = false;
         this.otherScreenControlVersion = -1;
         this.screenTiles = false; this.otherScreenTiles = false; this.localScreenVp8 = false; this.remoteScreenVp8 = false;
+        this.localSharp = false; this.remoteSharp = false;
         this.localAcceptsVp8 = false; this.remoteAcceptsVp8 = false;
         this.needsCameraKey = false; this.needsScreenKey = false;
     }
@@ -500,6 +504,7 @@ export class LessonConnectionHandler extends ConnectionHandler {
         }
         if (this.closing || Date.now() - this.lastAuthorization > 6500 || Date.now() - this.lastLoginCheck > 6500) return;
         this.lastActivity = Math.max(this.lastActivity, receivedAt);
+        this.localSharp = payload.sharp === true;
         if (payload.type === 'screen-view') {
             this.screenWatching = payload.watching;
             this.screenTiles = payload.watching && payload.mode === 'detail' && payload.tiles === true;
@@ -530,7 +535,7 @@ export class LessonConnectionHandler extends ConnectionHandler {
             if (changed) this.resetScreen();
             this.room = room; this.other = other; this.lastAuthorization = Date.now();
             this.sampleCamera(!!other);
-            if (announce) this.send({ type: 'ready', displayStats: true, cameraFlow: true, cameraVp8: true, screenFlow: true, screenModes: true, screenTiles: true, screenVp8: true, lesson: await lesson.snapshot(room), peerOnline: !!other,
+            if (announce) this.send({ type: 'ready', displayStats: true, cameraFlow: true, cameraVp8: true, screenFlow: true, screenModes: true, screenTiles: true, screenVp8: true, screenSharp: true, lesson: await lesson.snapshot(room), peerOnline: !!other,
                 ...(other ? { peerStreamId: other.connectionId } : {}) });
             else if (changed) this.send({ type: 'peer', online: !!other, ...(other ? { streamId: other.connectionId } : {}) });
             if (other) {
@@ -572,6 +577,7 @@ export class LessonConnectionHandler extends ConnectionHandler {
                 this.otherScreenSharing = message.state === 'sharing';
             }
             this.otherScreenControlVersion = message.controlVersion;
+            this.remoteSharp = message.sharp === true;
             this.send(message); return;
         }
         if (['video', 'audio', 'screen', 'camera-window', 'screen-window'].includes(message.type)) {
@@ -588,6 +594,7 @@ export class LessonConnectionHandler extends ConnectionHandler {
             if (message.type === 'screen-window' && (this.user._id !== this.room.studentUid || message.uid !== this.room.teacherUid
                 || !this.screenSharing || !this.otherScreenWatching)) return;
             if (message.tile && !this.screenTiles) return;
+            if (message.type === 'screen' && !!message.sharp !== (this.localSharp && this.remoteSharp)) return;
             if (message.type === 'screen' && message.codec === 'vp8' && !this.localScreenVp8) return;
             if (message.type === 'video' && message.codec === 'vp8' && !this.localAcceptsVp8) return;
             const cameraDeltaStream = message.type === 'video' && message.codec === 'vp8';

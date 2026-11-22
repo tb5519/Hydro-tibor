@@ -836,6 +836,26 @@ describe('negotiated classroom image formats', () => {
         await settle();
     }
 
+    it('relays sharp desktop frames only for a consenting pair with a matching expanded view', async () => {
+        const { room, teacher, student } = await activePair();
+        assert.equal(received(teacher, 'ready')[0].screenSharp, true);
+        const picture = seq => ({ ...tile(seq), sharp: true });
+        await send(room, student, { ...sharing, sharp: true });
+        await send(room, teacher, detail); await send(room, student, picture(1));
+        assert.equal(received(teacher, 'screen').length, 0);
+        await send(room, teacher, { ...detail, sharp: true });
+        await send(room, student, fullScreen(2, 1)); await send(room, student, picture(3));
+        assert.deepEqual(received(teacher, 'screen').map(m => m.seq), [3]);
+        const delayed = envelope('screen');
+        await send(room, teacher, { type: 'screen-view', watching: true, mode: 'preview', flow: true });
+        await teacher.instance.onLessonEvent({ ...delayed, sentAt: Date.now() });
+        await send(room, student, fullScreen(4, 1));
+        await send(room, teacher, { ...detail, sharp: true });
+        await send(room, student, { type: 'screen-state', state: 'stopped' });
+        await send(room, student, picture(5));
+        assert.deepEqual(received(teacher, 'screen').map(m => m.seq), [3, 4]);
+    });
+
     it('negotiates VP8 per direction and returns to complete JPEG frames for a legacy receiver', async () => {
         const { room, teacher, student } = await activePair();
         for (const peer of [teacher, student]) assert.equal(received(peer, 'ready')[0].cameraVp8, true);

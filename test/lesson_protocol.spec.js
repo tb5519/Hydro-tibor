@@ -87,6 +87,65 @@ describe('lesson media protocol', () => {
             { type: 'screen', lessonId: 'lesson-testing', seq: 1, data: jpeg(), streamId: 'forged-stream' },
         ]) assert.throws(() => protocol.validateLessonMessage(value), code('INVALID_MESSAGE'));
     });
+    it('checks the exposed strip and optional patch against the negotiated desktop geometry', () => {
+        const scroll = { x: 40, y: 10, w: 800, h: 500, dy: -16 };
+        const tile = { x: 40, y: 494, width: 1280, height: 720, base: 1, scroll };
+        const packet = { type: 'screen', lessonId: 'lesson-testing', seq: 2, ticket: 1, sharp: true, tile, data: jpeg(800, 16) };
+        protocol.validateLessonMessage(packet);
+        protocol.validateLessonMessage({ ...packet, tile: { ...tile, y: 10, scroll: { ...scroll, dy: 16 } } });
+        const extra = { x: 12, y: 24, w: 24, h: 30 };
+        protocol.validateLessonMessage({ ...packet, data: jpeg(800, 46), tile: { ...tile, extras: [extra] } });
+        const piece = { w: 800, h: 46, y: 20 };
+        const part = { ...packet, data: jpeg(800, 26), tile: { ...tile, extras: [extra], piece } };
+        protocol.validateLessonMessage(part);
+        protocol.validateLessonMessage({ ...packet, tile: { ...tile, scroll: undefined, piece: { w: 800, h: 200, y: 100 } } });
+        for (const bad of [
+            { ...part, sharp: undefined }, { ...part, tile: { ...part.tile, base: undefined } },
+            ...[{ y: -1 }, { y: 21 }, { h: 47 }, { w: 799 }, { h: 1081 }, { y: 1.5 }, { ignored: true }].map(changes => ({
+                ...part, tile: { ...part.tile, piece: { ...piece, ...changes } },
+            })),
+            { ...packet, tile: { ...tile, scroll: undefined, piece: { w: 800, h: 227, y: 0 } } },
+            { ...packet, sharp: undefined }, { ...packet, tile: { ...tile, base: undefined } },
+            { ...packet, tile: { ...tile, scroll: { ...scroll, dy: 0 } } },
+            { ...packet, tile: { ...tile, y: 10 } }, { ...packet, data: jpeg(800, 17) },
+            { ...packet, tile: { ...tile, extras: [extra] } }, { ...packet, tile: { ...tile, extras: [{ ...extra, x: 1280 }] } },
+            { ...packet, tile: { ...tile, scroll: undefined, extras: [extra] } },
+        ]) assert.throws(() => protocol.validateLessonMessage(bad), code('INVALID_MESSAGE'));
+    });
+
+    it('accepts a single bounded PNG only on the negotiated sharp desktop', () => {
+        const data = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jfWQAAAAASUVORK5CYII=';
+        const packet = { type: 'screen', lessonId: 'lesson-testing', seq: 2, ticket: 1, sharp: true,
+            tile: { width: 1920, height: 1080, x: 1, y: 1, base: 1 }, data };
+        protocol.validateLessonMessage(packet);
+        assert.throws(() => protocol.validateLessonMessage({ ...packet, sharp: undefined }), code('INVALID_MESSAGE'));
+        const webp = 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAUAAAAfQsRL1sP+BiOh/AAA=';
+        protocol.validateLessonMessage({ ...packet, data: webp });
+        const raw = Buffer.from(webp.split(',')[1], 'base64');
+        const extended = Buffer.alloc(28);
+        extended.write('VP8X'); extended.writeUInt32LE(10, 4); extended[8] = 0x20;
+        extended.writeUIntLE(1, 12, 3); extended.writeUIntLE(1, 15, 3);
+        extended.write('ICCP', 18); extended.writeUInt32LE(2, 22);
+        const profiled = Buffer.concat([raw.subarray(0, 12), extended, raw.subarray(12)]);
+        profiled.writeUInt32LE(profiled.length - 8, 4);
+        const profilePacket = () => ({ ...packet, data: 'data:image/webp;base64,' + profiled.toString('base64') });
+        protocol.validateLessonMessage(profilePacket());
+        profiled[24] = 10;
+        assert.throws(() => protocol.validateLessonMessage(profilePacket()), code('INVALID_MESSAGE'));
+        for (const mutate of [b => b.write('VP8 ', 12), b => b.write('ANIM', 12), b => b.writeUInt32LE(0, 16),
+            b => b.writeUInt32LE(0xffffffff, 21)]) {
+            const image = Buffer.from(webp.split(',')[1], 'base64'); mutate(image);
+            assert.throws(() => protocol.validateLessonMessage({ ...packet, data: 'data:image/webp;base64,' + image.toString('base64') }), code('INVALID_MESSAGE'));
+        }
+        for (const mutate of [
+            b => b.writeUInt32BE(1921, 16), b => b.writeUInt32BE(0xffffffff, 33),
+            b => b.write('acTL', 37), b => b.write('nope', b.length - 8),
+        ]) {
+            const image = Buffer.from(data.split(',')[1], 'base64'); mutate(image);
+            assert.throws(() => protocol.validateLessonMessage({ ...packet, data: 'data:image/png;base64,' + image.toString('base64') }), code('INVALID_MESSAGE'));
+        }
+    });
+
     it('accepts bounded screen detail tiles and negotiated VP8 camera frames', () => {
         const base = { lessonId: 'lesson-testing', seq: 12, ticket: 4 };
         const tile = { x: 1280, y: 720, width: 1920, height: 1080 };

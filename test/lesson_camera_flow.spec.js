@@ -106,6 +106,37 @@ it('bounds unacknowledged large pictures and uses small probes until a newer ack
     assert.equal(f.sendFrame().profile.width, 960, 'a current acknowledgement frees the outstanding byte budget');
 });
 
+it('charges a sharp desktop slot and its recovery probe only after a real packet is sent', () => {
+    const f = classroom();
+    f.sender.acceptWindow(1, 3);
+    assert(f.sender.nextPicture(true, true), 'first sample can inspect the still frame');
+    f.advance(16);
+    const updated = f.sender.nextPicture(true, true);
+    assert(updated, 'a just-decoded desktop frame can use the very next 16 ms poll');
+    f.sender.sent(1, 66000, updated.timing);
+    assert.equal(f.sender.nextPicture(true, true), null, 'a successful capture consumes its slot');
+    f.advance(240);
+    assert(f.sender.nextPicture(true, true), 'a stale unconfirmed window allows a probe');
+    f.advance(16);
+    const probe = f.sender.nextPicture(true, true);
+    assert(probe, 'an empty capture cannot spend the recovery probe');
+    f.sender.sent(2, 500, probe.timing);
+    f.advance(160);
+    assert.equal(f.sender.nextPicture(true, true), null, 'a sent probe does throttle further attempts');
+    f.sender.acceptWindow(2, 3, 2);
+    let sent = 0;
+    for (let tick = 0; tick < 125; tick++) {
+        f.advance(16);
+        if (tick % 9 === 0) f.sender.acceptWindow(3 + tick, 3, 2 + sent);
+        const picture = f.sender.nextPicture(true, true);
+        if (picture) f.sender.sent(3 + sent++, 800, picture.timing);
+    }
+    assert(sent >= 59 && sent <= 61, 'real packets remain capped at 30 fps through 16 ms timer jitter');
+    f.advance(48);
+    assert(f.sender.nextPicture(true), 'existing camera calls can still reserve before asynchronous encoding');
+    assert.equal(f.sender.nextPicture(true), null);
+});
+
 it('drops old speech after a slow downlink or system sleep while allowing slightly delayed conversation', () => {
     const f = classroom(); f.request();
     const ticket = f.sender.speechTicket();

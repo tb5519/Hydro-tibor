@@ -96,7 +96,7 @@ async function fixture(t, options = {}) {
                 };
             }
             window.deviceTracks = [];
-            window.screenCaptureTracks = []; window.audioArrivals = []; window.playedAudio = [];
+            window.screenCaptureTracks = []; window.audioArrivals = []; window.playedAudio = []; window.sharpArrivals = [];
             if (${!!options.complexScreen}) {
                 const postMessage = MessagePort.prototype.postMessage;
                 MessagePort.prototype.postMessage = function(message, ...args) {
@@ -135,11 +135,34 @@ async function fixture(t, options = {}) {
                                 ctx.fillText((n + 1) + '  ' + lines[n % lines.length], 24 + col * 640, 29 + n * 20);
                             }
                             codeBackground = document.createElement('canvas'); codeBackground.width = canvas.width; codeBackground.height = canvas.height;
-                            codeBackground.getContext('2d').drawImage(canvas, 0, 0);
+                            codeBackground.getContext('2d').drawImage(canvas, 0, 0); window.codeReference = codeBackground;
+                        }
+                        if (window.darkEditor && codeBackground) {
+                            if (!window.otherFile) {
+                                const file = document.createElement('canvas'); file.width=1920; file.height=1080;
+                                const theme = file.getContext('2d'); theme.drawImage(codeBackground, 0, 0);
+                                theme.globalCompositeOperation='difference'; theme.fillStyle='white'; theme.fillRect(0,0,1920,1080);
+                                window.otherFile = file;
+                            }
+                            ctx.drawImage(window.otherFile, 0, 0);
+                        }
+                        if (window.scrollLesson && codeBackground) {
+                            // A pinned editor title stays unchanged while a full page of small
+                            // type moves. Short reading pauses and switching files exercise
+                            // the transitions between motion video and the sharp still image.
+                            const elapsed = Date.now() - scrollLesson.start;
+                            const cycle = Math.floor(elapsed / 4800);
+                            const scroll = Math.min(3000, elapsed % 4800);
+                            const pos = Math.floor(scroll / (1000 / 30)) * 7 % 800;
+                            ctx.save();
+                            ctx.beginPath(); ctx.rect(0, 80, 1920, 1000); ctx.clip();
+                            ctx.drawImage(codeBackground, cycle % 2 ? 28 : 0, -pos);
+                            ctx.drawImage(codeBackground, cycle % 2 ? 28 : 0, 1080 - pos);
+                            ctx.restore();
                         }
                         // A changing line lets the test distinguish a current, fully
                         // decoded frame from a previous high-quality screen.
-                        if (${!!options.screenVp8} && !window.holdScreenStill) {
+                        if (${!!options.screenVp8} && !window.holdScreenStill && !window.scrollLesson) {
                             if (window.broadMotion) { ctx.fillStyle = Math.floor(Date.now() / 100) % 2 ? '#caeef0' : '#f4cdb0'; ctx.fillRect(10, 650, 1880, 350); }
                             ctx.fillStyle = '#216696'; ctx.fillRect(60 + sceneTick++ * 9 % 1280, 850, 100, 78);
                         }
@@ -222,6 +245,7 @@ async function fixture(t, options = {}) {
                         const socket = new WebSocket(url);
                         socket.addEventListener('message', event => {
                             const m = JSON.parse(event.data);
+                            if (${!!options.screenSharp} && m.type === 'screen' && m.sharp) sharpArrivals.push({at:Date.now(),seq:m.seq,ticket:m.ticket,x:m.tile?.x,y:m.tile?.y});
                             if (m.type === 'video') {
                                 expectedImages.set(m.data, m.seq);
                                 if (expectedImages.size > 96) expectedImages.delete(expectedImages.keys().next().value);
@@ -283,7 +307,7 @@ async function fixture(t, options = {}) {
                     send(self, { type: 'error', code: 'ENDED' }); return;
                 }
                 peers.set(uid, self);
-                const capabilities = options.screenModes ? { screenModes: true, screenFlow: true, ...(options.screenTiles && { screenTiles: true }), ...(options.screenVp8 && { screenVp8: true }) } : {};
+                const capabilities = options.screenModes ? { screenModes: true, screenFlow: true, ...(options.screenTiles && { screenTiles: true }), ...(options.screenVp8 && { screenVp8: true }), ...(options.screenSharp && { screenSharp: true }) } : {};
                 send(self, { type: 'ready', ...(options.nativeCamera && { cameraVp8: true }), lesson: room, peerOnline: !!other, peerStreamId: other?.id, cameraFlow: true, screenFlow: true, ...capabilities });
                 send(other, { type: 'peer', online: true, streamId: self.id, cameraFlow: true, ...capabilities }); return;
             }
@@ -295,6 +319,7 @@ async function fixture(t, options = {}) {
             if (options.screenModes && uid === 2 && message.type === 'screen-window') {
                 link.screenLevel = packet.level;
                 if (options.screenVp8 && packet.repair) link.screenRepairAt = Date.now();
+                if (options.screenSharp) (link.screenTickets ||= new Map()).set(packet.seq,{ at:Date.now(), repair:packet.repair });
             }
             if (message.type === 'camera-window' && link.forcedCameraLevel !== undefined) packet.level = link.forcedCameraLevel;
             if (message.type === 'audio') {
@@ -304,7 +329,7 @@ async function fixture(t, options = {}) {
             if (uid === 5 && options.complexScreen) {
                 if (message.type === 'audio') audioTimes.set(message.seq, Date.now());
                 if (message.type === 'screen') {
-                    screenFrames.push({ at: Date.now(), bytes: raw.length, ticket: message.ticket, tile: message.tile, codec: message.codec, key: message.key });
+                    screenFrames.push({ at: Date.now(), bytes: raw.length, ticket: message.ticket, tile: message.tile, codec: message.codec, key: message.key, sharp: message.sharp, mime:message.sharp ? message.data.slice(11,message.data.indexOf(';')) : undefined });
                     link.lastScreen = packet;
                     if (link.dropScreenPatch && message.tile?.base !== undefined) { link.dropScreenPatch = false; return; }
                     if (message.codec && link.dropScreenDeltas && !message.key) {
@@ -944,6 +969,280 @@ it('shows near-30-fps detached motion at 1080p, recovers dropped screen deltas, 
     t.diagnostic('720p broad motion ' + broadFps.toFixed(1) + ' fps; 3 missing deltas recovered in '
         + (firstFresh - link.lastScreenDrop) + ' ms. At 768 kbps, screen ' + last.width + '×' + last.height
         + ', speech p95 ' + p95 + ' ms. Recovered sharp 1080p code, then docked to preview.');
+});
+
+async function waitForSharpScreen(teacher, link, frames, errors) {
+    try {
+        await teacher.waitForFunction(() => document.querySelector('[data-lesson-screen-detail]')?.width === 1920, undefined, { timeout: 22000 });
+    } catch (error) {
+        const display = await teacher.evaluate(() => [...document.querySelectorAll('.lesson-screen-view__picture :is(canvas,img)')]
+            .map(c => ({ size: c.naturalWidth || c.width, show: !c.hidden })));
+        throw new Error('Initial full-resolution frame did not appear: ' + JSON.stringify({
+            view: link.lastScreenView, level: link.screenLevel, errors: errors.slice(0, 3), display, first: frames.slice(0, 2),
+            last: frames.slice(-2), packets: frames.length, sharp: frames.filter(f => f.sharp).length,
+        }), { cause: error });
+    }
+}
+
+const sharpScreenPairs = process.env.LESSON_MAC_BROWSERS === '1' ? [undefined, 2, 5] : [undefined];
+for (const webkitUid of sharpScreenPairs) it(`keeps fine print and live motion visible across repeated scrolls, short reading pauses and file switches (WebKit: ${webkitUid || 'none'})`, async t => {
+    const { teacher, learner, link, screenFrames, errors } = await fixture(t, {
+        complexScreen: true, screenModes: true, screenTiles: true, screenVp8: true, screenSharp: true, nativeCamera: true, webkitUid,
+    });
+    await learner.evaluate(() => { window.holdScreenStill = true; });
+    await teacher.locator('[data-lesson-screen-toggle]').click();
+    await learner.locator('[data-lesson-screen-share]').click(); await learner.locator('[data-permission-continue]').click();
+    await teacher.waitForFunction(() => document.querySelector('[data-lesson-remote-screen]')?.naturalWidth > 0);
+    await teacher.locator('[data-lesson-screen-float]').click();
+    await waitForSharpScreen(teacher, link, screenFrames, errors);
+    // Read source pixels from the captured editor itself. Its pinned title and
+    // the scrolled body must both agree with what the teacher can actually see.
+    const reference = await learner.evaluate(() => codeReference.toDataURL());
+    const start = Date.now() + 550;
+    await learner.evaluate(start => { setTimeout(() => { window.scrollLesson = { start }; }, Math.max(0, start - Date.now())); }, start);
+    const sample = await teacher.evaluate(async ({ reference, start }) => {
+        // Recognize the code visible in the top-left of the editor directly.
+        // The measurement adds no synthetic moving pixels to the scroll.
+        const row = document.createElement('canvas'); row.width = 330; row.height = 92;
+        const scan = row.getContext('2d', { willReadFrequently: true });
+        const signature = (image, x, y, w, h) => {
+            scan.drawImage(image, x, y, w, h, 0, 0, 330, 92);
+            const pixels = scan.getImageData(0, 0, 330, 92).data;
+            const signature = [];
+            // Preserve the edge contrast of glyphs. Shrinking the entire area
+            // to a tiny thumbnail can alias two different lines to the same row.
+            for (let y = 0; y < 92; y += 3) for (let x = (y % 7); x < 330; x += 9) signature.push(pixels[4 * (y * 330 + x) + 1]);
+            return signature;
+        };
+        const title = document.createElement('canvas'); title.width = 370; title.height = 32;
+        const text = title.getContext('2d', { willReadFrequently: true });
+        const source = new Image(); source.src = reference; await source.decode();
+        const sheet = document.createElement('canvas'); sheet.width = 1920; sheet.height = 1080;
+        const ink = sheet.getContext('2d', { willReadFrequently: true }); ink.drawImage(source, 0, 0);
+        const rate = (image, w, h, x, y, width, height, sourceX, sourceY) => {
+            text.drawImage(image, x * w / 1920, y * h / 1080, width * w / 1920, height * h / 1080, 0, 0, width, height);
+            const received = text.getImageData(0, 0, width, height).data;
+            const expected = ink.getImageData(sourceX, sourceY, width, height).data;
+            let count = 0, retained = 0;
+            for (let i = 1; i < expected.length; i += 4) if (expected[i] < 130) {
+                count++; if (Math.abs(expected[i] - received[i]) < 42) retained++;
+            }
+            return count >= 40 ? retained / count : 0;
+        };
+        const visible = () => Array.from(document.querySelectorAll('.lesson-screen-view__picture :is(canvas,img)'))
+            .filter(el => !el.hidden && el.getClientRects().length).at(-1);
+        await new Promise(r => setTimeout(r, 200));
+        const still = visible();
+        const steadyTitle = rate(still, still.naturalWidth || still.width, still.naturalHeight || still.height, 23, 16, 370, 15, 23, 16);
+        const offsets = Array.from({ length: 91 }, (_, i) => signature(source, 24, 140 + i * 7, 330, 92));
+        function scrollOffset(image, w, h, cycle) {
+            const probe = signature(image, (24 + (cycle % 2 ? 28 : 0)) * w / 1920, 140 * h / 1080, 330 * w / 1920, 92 * h / 1080);
+            let best = Infinity, step = 0;
+            for (let i = 0; i < offsets.length; i++) {
+                let error = 0; const expected = offsets[i];
+                for (let c = 0; c < probe.length; c++) error += Math.abs(probe[c] - expected[c]);
+                if (error < best) { best = error; step = i; }
+            }
+            return { step, correctFile: best / probe.length < 9 };
+        }
+        const scores = Array.from({ length: 3 }, () => ({ title: [], body: [] }));
+        const frames = [];
+        const motion = [[], [], []];
+        let sharpness = 0, nextTitleCheck = 0;
+        while (Date.now() < start + 3 * 4800) {
+            await new Promise(resolve => requestAnimationFrame(resolve));
+            const now = Date.now(), at = now - start;
+            if (at < 0 || at >= 3 * 4800) continue;
+            const image = visible();
+            const w = image?.naturalWidth || image?.width, h = image?.naturalHeight || image?.height;
+            if (!w || !h) { frames.push({ at, w: 0, sharpness: 0 }); continue; }
+            const cycle = Math.floor(at / 4800);
+            const measure = now >= nextTitleCheck || frames.at(-1)?.w !== w;
+            if (measure) {
+                sharpness = rate(image, w, h, 23, 16, 370, 15, 23, 16);
+                scores[cycle].title.push(sharpness);
+                nextTitleCheck = now + 120;
+            }
+            frames.push({ at, w, sharpness });
+            if (at % 4800 < 400 || at % 4800 >= 3000) continue;
+            const { step, correctFile } = scrollOffset(image, w, h, cycle);
+            if (measure) scores[cycle].body.push(rate(image, w, h, 55 + (cycle % 2 ? 28 : 0), 140, 280, 32, 55, 140 + step * 7));
+            const group = motion[cycle];
+            if (correctFile && step <= Math.ceil((at % 4800) / (1000 / 30)) + 1 && group.at(-1)?.step !== step) group.push({ at, step });
+        }
+        const sizes = {};
+        let softMs = 0;
+        frames.forEach((f, i) => {
+            const ms = (frames[i + 1]?.at ?? 14400) - f.at;
+            sizes[f.w] = (sizes[f.w] || 0) + ms;
+            if (f.sharpness < .80) softMs += ms;
+        });
+        const fps = motion.map(g => +(g.length / 2.6).toFixed(1));
+        const scrolling = motion.map((g, i) => {
+            const first = g[0]?.at, last = g.at(-1)?.at;
+            return { firstSeenMs: first == null ? null : first - i * 4800,
+                subsequentFps: last > first ? +((g.length - 1) * 1000 / (last - first)).toFixed(1) : 0 };
+        });
+        const gaps = motion.flatMap((g, i) => {
+            const times = [4800 * i + 400, ...g.map(f => f.at), 4800 * i + 3000];
+            return times.slice(1).map((t, j) => t - times[j]);
+        }).sort((a, b) => a - b);
+        const quality = scores.map(pair => Object.fromEntries(Object.entries(pair).map(([k, v]) => {
+            v.sort((a, b) => a - b); const percentile = p => Math.round(100 * (v[Math.floor(v.length * p)] || 0));
+            return [k, { samples: v.length, p10: percentile(.1), median: percentile(.5) }];
+        })));
+        return {
+            sizes, softMs, fps, scrolling, quality, steadyTitle: Math.round(100 * steadyTitle),
+            longest: gaps.at(-1), p95: gaps[Math.floor(gaps.length * .95)],
+            lowTransitions: frames.filter((f, i) => f.w < 960 && i && frames[i - 1].w >= 960).length,
+        };
+    }, { reference, start });
+    const sourceFps = await learner.evaluate(start => Array.from({ length: 3 }, (_, i) =>
+        +(sourcePaints.filter(t => t >= start + i * 4800 + 400 && t < start + i * 4800 + 3000).length / 2.6).toFixed(1)), start);
+    t.diagnostic(JSON.stringify({ scrollAndPause: sample, sourceFps }));
+    await learner.evaluate(() => { window.scrollLesson = null; window.detailMark = '#159624'; });
+    await teacher.waitForFunction(() => {
+        const c = document.querySelector('[data-lesson-screen-detail]');
+        if (c?.width !== 1920 || c.height !== 1080) return false;
+        const [r, g] = c.getContext('2d').getImageData(615, 555, 1, 1).data;
+        return g > r + 70;
+    });
+    const traffic = screenFrames.filter(f => f.at >= start && f.at < start + 14400);
+    t.diagnostic(JSON.stringify({
+        screenPackets: traffic.length, totalBytes: traffic.reduce((n, f) => n + f.bytes, 0),
+        sentScrollFps: [0, 1, 2].map(i => +(traffic.filter(f => f.tile?.scroll
+            && f.at >= start + i * 4800 + 400 && f.at < start + i * 4800 + 3000).length / 2.6).toFixed(1)),
+        keys: traffic.filter(f => f.key).length, scrolls: traffic.filter(f => f.tile?.scroll).length,
+        patches: traffic.filter(f => f.tile?.base !== undefined).length,
+        baselines: traffic.filter(f => f.tile && f.tile.base === undefined && f.tile.x === 0 && f.tile.y === 0).length,
+        audio: await teacher.evaluate(() => Date.now() - lastPlayableAt), level: link.screenLevel,
+    }));
+    assert(sample.steadyTitle >= 85, 'sampling starts from previously sharp static text');
+    assert(Object.entries(sample.sizes).every(([width, ms]) => Number(width) === 1920 || !ms),
+        'a sharp screen retains its native raster on every transition: ' + JSON.stringify(sample.sizes));
+    assert(sample.fps.every(f => f >= 18) && sample.longest < 550, 'actual scrolling stays in motion through each file switch: ' + JSON.stringify(sample));
+    assert(sample.quality.every(q => q.body.samples >= 8 && q.body.median >= 80), 'moving code should retain its strokes throughout each scroll');
+    assert(sample.softMs < 2000, 'the pinned 14px text should retain its strokes while the code beneath it moves: ' + sample.softMs);
+    assert.deepEqual(errors, []);
+});
+
+it('keeps complete full-resolution files on the teacher screen while alternating bandwidth and docking', async t => {
+    const { teacher, learner, link, screenFrames, audioTimes, errors } = await fixture(t, {
+        complexScreen: true, screenModes: true, screenTiles: true, screenVp8: true, screenSharp: true, nativeCamera: true,
+    });
+    await learner.evaluate(() => { window.holdScreenStill = true; });
+    await teacher.locator('[data-lesson-screen-toggle]').click();
+    await learner.locator('[data-lesson-screen-share]').click();
+    await learner.locator('[data-permission-continue]').click();
+    await teacher.waitForFunction(() => document.querySelector('[data-lesson-remote-screen]')?.naturalWidth);
+    await teacher.locator('[data-lesson-screen-float]').click();
+    await waitForSharpScreen(teacher, link, screenFrames, errors);
+    // Sample the actual top layer. An atomic switch may keep the prior file
+    // up while the next one travels, but its four corners must agree and its
+    // 14px glyphs must never be replaced by an upscaled miniature.
+    await teacher.evaluate(() => {
+        const points = [[480, 53], [1170, 166], [1680, 768], [550, 1055]];
+        const stamp = document.createElement('canvas'); stamp.width = 4; stamp.height = 1;
+        const g = stamp.getContext('2d', { willReadFrequently: true });
+        window.fileSamples = [];
+        window.sampleFiles = setInterval(() => {
+            const c = Array.from(document.querySelectorAll('.lesson-screen-view__picture :is(canvas,img)'))
+                .filter(e => !e.hidden && e.getClientRects().length).at(-1);
+            const w = c?.naturalWidth || c?.width, h = c?.naturalHeight || c?.height;
+            if (!w || !h) { fileSamples.push({ at: Date.now(), w: 0, colors: [] }); return; }
+            points.forEach(([x, y], i) => g.drawImage(c, x * w / 1920, y * h / 1080, 1, 1, i, 0, 1, 1));
+            const p = g.getImageData(0, 0, 4, 1).data;
+            fileSamples.push({ at: Date.now(), w, colors: points.map((_, i) => p[i * 4 + 1] > 128) });
+        }, 33);
+    });
+    const fileTimings = [];
+    let since = Date.now();
+    for (const [kbps, dark] of [[768, true], [4000, false], [768, true], [8000, false]]) {
+        link.bytesPerMs = kbps / 8;
+        since = Date.now();
+        await learner.evaluate(value => { window.darkEditor = value; }, dark);
+        try {
+            await teacher.waitForFunction(({ since, dark }) => {
+                const s = window.fileSamples.at(-1);
+                return s?.at > since && s.w === 1920 && s.colors.every(light => light !== dark);
+            }, { since, dark }, { timeout: 25000, polling: 40 });
+        } catch (err) {
+            const wire = screenFrames.filter(f => f.at >= since);
+            const received = await teacher.evaluate(() => ({
+                visible: fileSamples.at(-1), audioAge: Date.now() - lastPlayableAt,
+                audiblePackets: playedAudio.length, status: document.querySelector('[data-lesson-screen-status]')?.textContent,
+            }));
+            const session = await teacher.evaluate(since => ({ audio: playedAudio.filter(f => f.at >= since), images: sharpArrivals.filter(f => f.at >= since) }), since);
+            const quantiles = values => { values.sort((a, b) => a - b); return [values.length, values[Math.floor(values.length * .50)], values[Math.floor(values.length * .95)], values.at(-1)]; };
+            const speech = quantiles(session.audio.filter(f => audioTimes.has(f.seq)).map(f => f.at - audioTimes.get(f.seq)));
+            const tickets = quantiles(session.images.filter(f => link.screenTickets.has(f.ticket)).map(f => f.at - link.screenTickets.get(f.ticket).at));
+            const repairs = [...link.screenTickets.values()].filter(f => f.repair && f.at >= since).map(f => f.at - since);
+            const windows = Array.from({ length: 5 }, (_, j) => wire.filter(f => f.at >= since + j * 5000 && f.at < since + (j + 1) * 5000));
+            t.diagnostic(JSON.stringify({
+                kbps, dark, received, errors: errors.slice(0, 3), lastRepair: link.screenRepairAt - since, level: link.screenLevel,
+                speech, tickets, repairs, lastReceived: session.images.at(-1), count: windows.map(w => w.length),
+                bytes: windows.map(w => w.reduce((n, f) => n + f.bytes, 0)),
+                starts: wire.filter(f => f.tile && !f.tile.base && f.tile.x === 0 && f.tile.y === 0).map(f => f.at - since),
+                last: wire.slice(-3),
+            }));
+            throw err;
+        }
+        const shown = Date.now() - since;
+        await wait(300);
+        t.diagnostic(kbps + ' kbps completed the whole new 1080p file in ' + shown + ' ms');
+        const wire = screenFrames.filter(f => f.at >= since);
+        const mimes = wire.reduce((counts, f) => { const kind = f.mime || 'other'; counts[kind] = (counts[kind] || 0) + f.bytes; return counts; }, {});
+        const audio = await teacher.evaluate(since => playedAudio.filter(f => f.at >= since), since);
+        const ages = audio.filter(f => audioTimes.has(f.seq)).map(f => f.at - audioTimes.get(f.seq)).sort((a, b) => a - b);
+        t.diagnostic(JSON.stringify({ kbps, mimeBytes: mimes, packets: wire.length,
+            bases: wire.filter(f => f.tile && !f.tile.base && !f.tile.x && !f.tile.y).length,
+            speech: { packets: ages.length, median: ages[Math.floor(ages.length * .5)], p95: ages[Math.floor(ages.length * .95)], max: ages.at(-1) } }));
+        fileTimings.push(shown);
+    }
+    const samples = await teacher.evaluate(() => { clearInterval(sampleFiles); return fileSamples; });
+    const mixed = samples.filter(s => s.w !== 1920 || s.colors.some(x => x !== s.colors[0]));
+    assert.equal(mixed.length, 0, 'lower resolution or mixed file pixels: ' + JSON.stringify(mixed.slice(0, 5)));
+    const audio = await teacher.evaluate(at => ({ play: playedAudio.filter(x => x.at >= at), video: nativePaints.filter(x => x.at >= at).length }), samples[0].at);
+    const ages = audio.play.filter(f => audioTimes.has(f.seq)).map(f => f.at - audioTimes.get(f.seq)).sort((a, b) => a - b);
+    const p95 = ages[Math.floor(ages.length * .95)];
+    t.diagnostic(samples.length + ' complete frames sampled; ' + ages.length + ' speech packets, p95 ' + p95 + 'ms, ' + audio.video + ' camera frames');
+    assert(ages.length >= 25 && p95 < 850 && audio.video > 8);
+    const dropped = Date.now();
+    link.dropScreenPatch = true;
+    await learner.evaluate(() => { window.detailMark = '#159624'; });
+    await teacher.waitForFunction(() => {
+        const c = document.querySelector('[data-lesson-screen-detail]');
+        if (c?.width !== 1920 || c.height !== 1080) return false;
+        const [r, g] = c.getContext('2d').getImageData(615, 555, 1, 1).data;
+        return g > r + 70;
+    }, undefined, { timeout: 20000 });
+    assert.equal(link.dropScreenPatch, false, 'the simulated link discarded the incremental update');
+    assert(link.screenRepairAt >= dropped, 'a missing high-resolution update requests a new complete revision');
+    t.diagnostic('A missing code patch recovered at 1080p in ' + (Date.now() - dropped) + ' ms');
+    const originalSize = teacher.locator('[data-lesson-screen-original]');
+    await originalSize.click();
+    const viewport = teacher.locator('[data-lesson-screen-view=expanded] .lesson-screen-view__picture');
+    const full = await viewport.evaluate(picture => {
+        const image = picture.querySelector('[data-lesson-screen-detail]');
+        picture.scrollLeft = 420; picture.scrollTop = 200;
+        const rect = image.getBoundingClientRect();
+        return [rect.width, rect.height, picture.scrollLeft, picture.scrollTop];
+    });
+    assert.deepEqual(full, [1920, 1080, 420, 200], 'the original-size viewer scrolls through the captured desktop at 1:1');
+    await originalSize.click();
+    assert(await viewport.evaluate(picture => picture.scrollLeft === 0 && picture.scrollTop === 0
+        && picture.querySelector('[data-lesson-screen-detail]').getBoundingClientRect().width < 1920));
+    const dockAt = Date.now();
+    await teacher.locator('[data-lesson-screen-float]').click();
+    await teacher.waitForFunction(() => {
+        const i = document.querySelector('[data-lesson-screen-view="docked"] [data-lesson-remote-screen]');
+        return i && !i.hidden && i.complete && i.naturalWidth > 0 && i.naturalWidth <= 480;
+    });
+    await wait(2000);
+    const docked = screenFrames.filter(f => f.at > dockAt + 400);
+    assert(docked.length > 0 && docked.length <= 6 && docked.every(f => !f.sharp && !f.codec && !f.tile), 'docking stops all high-detail traffic');
+    assert(fileTimings.every(ms => ms < 14500), 'a full file replacement must progress on a constrained link: ' + fileTimings);
+    assert.deepEqual(errors, []);
 });
 
 const detailPairs = [[undefined, false], [undefined, true], ...(process.env.LESSON_MAC_BROWSERS === '1' ? [[2, false], [5, false]] : [])];

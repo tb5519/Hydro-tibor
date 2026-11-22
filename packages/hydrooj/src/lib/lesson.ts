@@ -56,6 +56,79 @@ function validVideoChunk(value: any, maxWidth: number, maxHeight: number) {
     return width > 0 && height > 0 && width <= maxWidth && height <= maxHeight;
 }
 
+// Only bounded, single-image PNG tiles from the negotiated sharp stream.
+function pngTileDimensions(value: string) {
+    const prefix = 'data:image/png;base64,';
+    if (!value.startsWith(prefix) || value.length > 48 * 1024) return false;
+    const encoded = value.slice(prefix.length);
+    const data = Buffer.from(encoded, 'base64');
+    if (data.length < 57 || data.toString('base64') !== encoded || data.readUInt32BE(0) !== 0x89504e47
+        || data.readUInt32BE(4) !== 0x0d0a1a0a || data.readUInt32BE(8) !== 13 || data.toString('ascii', 12, 16) !== 'IHDR') return false;
+    const width = data.readUInt32BE(16), height = data.readUInt32BE(20);
+    if (!width || !height || width > 1920 || height > 1080 || data[26] || data[27] || data[28] > 1) return false;
+    let hasPixels = false;
+    for (let offset = 33; offset + 12 <= data.length;) {
+        const length = data.readUInt32BE(offset), kind = data.toString('ascii', offset + 4, offset + 8);
+        offset += length + 12;
+        if (offset > data.length || ['IHDR', 'acTL', 'fcTL', 'fdAT'].includes(kind)) return false;
+        if (kind === 'IDAT' && length > 0) hasPixels = true;
+        if (kind === 'IEND') return length === 0 && offset === data.length && hasPixels && { width, height };
+    }
+    return false;
+}
+
+// Permit one lossless image, optionally preceded by the colour profile that
+// Chrome includes for a canvas. Validate both advertised image sizes.
+function losslessWebpDimensions(value: string) {
+    const prefix = 'data:image/webp;base64,';
+    if (!value.startsWith(prefix) || value.length > 48 * 1024) return false;
+    const encoded = value.slice(prefix.length), data = Buffer.from(encoded, 'base64');
+    if (data.length < 26 || data.toString('base64') !== encoded || data.toString('ascii', 0, 4) !== 'RIFF'
+        || data.readUInt32LE(4) !== data.length - 8 || data.toString('ascii', 8, 12) !== 'WEBP') return false;
+    let width = 0, height = 0, hasProfile = false;
+    for (let offset = 12; offset + 8 <= data.length;) {
+        const kind = data.toString('ascii', offset, offset + 4), length = data.readUInt32LE(offset + 4);
+        const start = offset + 8, end = start + length + (length % 2);
+        if (end > data.length) return false;
+        if (kind === 'VP8X' && offset === 12 && length === 10 && !(data[start] & ~0x30)) {
+            width = data.readUIntLE(start + 4, 3) + 1; height = data.readUIntLE(start + 7, 3) + 1;
+        } else if (kind === 'ICCP' && width && !hasProfile) {
+            hasProfile = true;
+        } else if (kind === 'VP8L' && length >= 6 && end === data.length && data[start] === 0x2f) {
+            const bits = data.readUInt32LE(start + 1), w = (bits & 0x3fff) + 1, h = ((bits >>> 14) & 0x3fff) + 1;
+            return !(bits >>> 29) && (!width || (w === width && h === height))
+                && w <= 1920 && h <= 1080 && { width: w, height: h };
+        } else return false;
+        offset = end;
+    }
+    return false;
+}
+
+function validScrollTile(tile: any, image: { width: number; height: number }) {
+    const { scroll, extras = [] } = tile;
+    const inside = (rect: any) => rect && ['x', 'y', 'w', 'h'].every(k => Number.isSafeInteger(rect[k]))
+        && rect.x >= 0 && rect.y >= 0 && rect.w > 0 && rect.h > 0
+        && rect.x + rect.w <= tile.width && rect.y + rect.h <= tile.height;
+    if (!inside(scroll) || Object.keys(scroll).length !== 5 || !Number.isSafeInteger(scroll.dy)
+        || !scroll.dy || Math.abs(scroll.dy) >= scroll.h || tile.base === undefined) return false;
+    if (!Array.isArray(extras) || extras.length > 16 || extras.some(r => !inside(r) || Object.keys(r).length !== 4)) return false;
+    const exposed = Math.abs(scroll.dy);
+    return tile.x === scroll.x && tile.y === scroll.y + (scroll.dy < 0 ? scroll.h - exposed : 0)
+        && image.width === Math.max(scroll.w, ...extras.map(r => r.w)) && image.height === extras.reduce((h, r) => h + r.h, exposed);
+}
+
+function validTileImage(tile: any, image: { width: number; height: number }, sharp: boolean) {
+    const part = tile.piece;
+    if (part !== undefined) {
+        if (!sharp || tile.base === undefined || !part || typeof part !== 'object'
+            || Object.keys(part).length !== 3 || ![part.y, part.w, part.h].every(Number.isSafeInteger)
+            || part.y < 0 || part.w !== image.width || part.h > 1080 || part.y + image.height > part.h) return false;
+        image = { width: part.w, height: part.h };
+    }
+    if (tile.scroll !== undefined) return sharp && validScrollTile(tile, image);
+    return tile.extras === undefined && tile.x + image.width <= tile.width && tile.y + image.height <= tile.height;
+}
+
 export function validateLessonMessage(value: any) {
     const invalid = () => { throw new LessonError('INVALID_MESSAGE', '课堂消息格式不正确。'); };
     if (!value || typeof value !== 'object' || Array.isArray(value)) invalid();
@@ -64,8 +137,8 @@ export function validateLessonMessage(value: any) {
         video: ['type', 'lessonId', 'seq', 'data', 'ticket', 'codec', 'key', 'frame'],
         'camera-window': ['type', 'lessonId', 'seq', 'level', 'seen', 'codec', 'key'], audio: ['type', 'lessonId', 'seq', 'data', 'ticket'],
         'screen-window': ['type', 'lessonId', 'seq', 'level', 'seen', 'codec', 'key', 'repair'],
-        screen: ['type', 'lessonId', 'seq', 'data', 'ticket', 'tile', 'codec', 'key', 'frame'],
-        'screen-view': ['type', 'lessonId', 'watching', 'flow', 'mode', 'tiles'], 'screen-state': ['type', 'lessonId', 'state', 'flow'],
+        screen: ['type', 'lessonId', 'seq', 'data', 'ticket', 'tile', 'codec', 'key', 'frame', 'sharp'],
+        'screen-view': ['type', 'lessonId', 'watching', 'flow', 'mode', 'tiles', 'sharp'], 'screen-state': ['type', 'lessonId', 'state', 'flow', 'sharp'],
     };
     if (!Object.hasOwn(fields, value.type) || Object.keys(value).some((key) => !fields[value.type].includes(key))) invalid();
     if (value.display !== undefined) {
@@ -91,22 +164,25 @@ export function validateLessonMessage(value: any) {
         || (value.key !== undefined && (value.key !== true || value.codec !== 'vp8')))) invalid();
     if (value.repair !== undefined && typeof value.repair !== 'boolean') invalid();
     if (value.tiles !== undefined && (value.tiles !== true || value.mode !== 'detail' || value.flow !== true)) invalid();
+    if (value.sharp !== undefined && (value.sharp !== true
+        || (value.type === 'screen-view' && value.tiles !== true)
+        || (value.type === 'screen-state' && (value.state !== 'sharing' || value.flow !== true))
+        || (value.type === 'screen' && !value.tile))) invalid();
     if (['video', 'screen'].includes(value.type) && value.codec !== undefined) {
         const screen = value.type === 'screen';
         if (value.tile !== undefined || !validVideoChunk(value, screen ? 1920 : 960, screen ? 1080 : 540)) invalid();
     } else if (value.type === 'video' || value.type === 'screen') {
-        const size = jpegDimensions(value.data);
+        const size = (value.sharp && (pngTileDimensions(value.data) || losslessWebpDimensions(value.data))) || jpegDimensions(value.data);
         const screen = value.type === 'screen';
         if (!size || size.width > (screen ? 1920 : 1280) || size.height > (screen ? 1080 : 720)
             || value.key !== undefined || value.frame !== undefined) invalid();
         if (value.tile !== undefined) {
             const tile = value.tile;
-            if (!tile || typeof tile !== 'object' || Array.isArray(tile) || Object.keys(tile).some(k => !['x', 'y', 'width', 'height', 'base'].includes(k))
+            if (!tile || typeof tile !== 'object' || Array.isArray(tile) || Object.keys(tile).some(k => !['x', 'y', 'width', 'height', 'base', 'scroll', 'extras', 'piece'].includes(k))
                 || (tile.base !== undefined && (!Number.isSafeInteger(tile.base) || tile.base < 0 || tile.base >= value.seq))
                 || !['x', 'y', 'width', 'height'].every(k => Number.isSafeInteger(tile[k]))
                 || value.ticket === undefined || value.data.length > 48 * 1024 || tile.x < 0 || tile.y < 0
-                || tile.width > 1920 || tile.height > 1080 || !size
-                || tile.x + size.width > tile.width || tile.y + size.height > tile.height) invalid();
+                || tile.width > 1920 || tile.height > 1080 || !size || !validTileImage(tile, size, value.sharp === true)) invalid();
         }
         return size;
     }

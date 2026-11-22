@@ -292,6 +292,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
         canvas.dataset.lessonScreenDetail = ''; canvas.setAttribute('aria-label', '学员共享屏幕高清画面');
         screenView.picture.append(canvas);
       }
+      screenView.setDetail(!!canvas);
     },
     openGuide(settings) {
       if (root.ownerDocument !== doc) win.focus();
@@ -457,7 +458,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     remoteVideo.hidden = !remoteReady || !!nativeCanvas;
     if (nativeCanvas) nativeCanvas.hidden = !remoteReady;
     remotePlaceholder.hidden = remoteReady;
-    screenView.update(isTeacher && screenState.watching, screenState.peerSharing, showingScreen);
+    screenView.update(isTeacher && screenState.watching, screenState.peerSharing, showingScreen, screenState.waitingForDetail, screenState.delayedDetail);
     remoteScreen.hidden = !showingScreen;
     if (showingScreen) { if (remoteScreen.getAttribute('src') !== screenState.remoteSource) remoteScreen.src = screenState.remoteSource!; }
     else remoteScreen.removeAttribute('src');
@@ -1016,7 +1017,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
         peerOnline = !!message.online;
         if (typeof message.cameraFlow === 'boolean') negotiatedFlow = message.cameraFlow;
         if (typeof message.cameraVp8 === 'boolean') supportsNativeCamera = message.cameraVp8;
-        screen?.setPeerOnline(peerOnline, message.streamId, message.screenFlow, message.screenModes, message.screenTiles, message.screenVp8);
+        screen?.setPeerOnline(peerOnline, message.streamId, message.screenFlow, message.screenModes, message.screenTiles, message.screenVp8, message.screenSharp);
         if (!peerOnline || (message.streamId && authoritativePeer !== message.streamId)) clearRemote();
         authoritativePeer = peerOnline ? message.streamId || authoritativePeer : '';
         render(); return;

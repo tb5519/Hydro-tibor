@@ -9,6 +9,7 @@ const BASELINE_DRIFT = .012;
 const MAX_UNCONFIRMED_FRAMES = 12;
 export const CAMERA_TARGET_FPS = 30;
 const MAX_NATIVE_FRAMES = 20;
+interface PictureTiming { at: number; probe: boolean }
 const cameraProfiles = [
   { width: 320, height: 180, fps: 5, bytes: 3500 },
   { width: 480, height: 270, fps: 10, bytes: 8000 },
@@ -56,9 +57,9 @@ export class LessonCameraFlow {
     this.minimumPictureAge = Infinity; this.minimumAckAge = Infinity;
     this.adjustedAt = this.now(); this.bestAge = Infinity; this.totalAge = 0; this.received = 0; this.level = 1; this.tagged = false; this.taggedAudio = false;
   }
-  request(send: (seq: number, level: number, seen?: number) => boolean, missingKey = false) {
+  request(send: (seq: number, level: number, seen?: number) => boolean, promptFeedback = false) {
     const now = this.now();
-    if (now - this.sentAt < (missingKey ? 140 : this.level >= 2 ? 160 : CAMERA_WINDOW_MS)) return;
+    if (now - this.sentAt < (promptFeedback ? 140 : this.level >= 2 ? 160 : CAMERA_WINDOW_MS)) return;
     for (const [id, request] of this.issued) if (now - request.at > SPEECH_FRESH_MS || Date.now() - request.wall > SPEECH_FRESH_MS) this.issued.delete(id);
     const elapsed = now - this.adjustedAt;
     if (elapsed >= 1200) {
@@ -110,7 +111,7 @@ export class LessonCameraFlow {
     // A screen already has live feedback from the preceding JPEG updates.
     this.candidateLevel = this.nativeLevel = this.remoteLevel; this.candidateSince = this.now();
   }
-  nextPicture(native = false) {
+  nextPicture(native = false, countOnSend = false) {
     const now = this.now();
     // Allow time for a current peer's first window before the legacy fallback.
     if (this.remoteTicket < 0) return now - this.negotiatingAt < 1200 ? null : undefined;
@@ -138,16 +139,27 @@ export class LessonCameraFlow {
     const profile = busy && !native ? this.profiles[0] : requested;
     const due = this.lastPicture + 1000 / (native ? nativeFps : profile.fps);
     if (now - this.remoteAt > FRESH_MS || Date.now() - this.remoteWall > FRESH_MS || now < due - 7) return null;
-    if (busy) this.lastProbe = now;
     // Keep the target cadence through small timer jitter. Never catch up a backlog.
-    this.lastPicture = Math.abs(now - due) <= 12 ? due : now;
-    return { ticket: this.remoteTicket, profile };
+    const at = Math.abs(now - due) <= 12 ? due : now;
+    if (!countOnSend) {
+      this.lastPicture = at;
+      if (busy) this.lastProbe = now;
+    }
+    // Sampling a desktop may see the previous decoded frame again. Charge
+    // only a capture which produced a packet, allowing the next poll to see
+    // the new video frame without spending another entire frame interval.
+    return { ticket: this.remoteTicket, profile, timing: countOnSend ? { at, probe: busy } : undefined };
   }
-  sent(seq: number, bytes: number) {
+  sent(seq: number, bytes: number, timing?: PictureTiming) {
+    const now = this.now();
+    if (timing) {
+      this.lastPicture = timing.at;
+      if (timing.probe) this.lastProbe = now;
+    }
     // A lost packet does not hold the window open forever. A later small probe
     // acknowledges the whole prefix when it arrives across the reliable transport.
     if (this.unconfirmed.length >= MAX_NATIVE_FRAMES) this.unconfirmed.shift();
-    this.unconfirmed.push({ seq, bytes, at: this.now() });
+    this.unconfirmed.push({ seq, bytes, at: now });
   }
   arrived(seq: number, ticket?: number) {
     if (ticket !== undefined) this.highestSeen = Math.max(this.highestSeen, seq);

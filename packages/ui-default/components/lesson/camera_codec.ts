@@ -137,9 +137,9 @@ export function createLessonCameraCodec(doc: Document, hooks: {
   }
   const canEncode = () => encoderSupported && !encoderFailed && !disposed;
   const canDecode = () => decoderSupported && !decoderFailed && !disposed;
-  function reset() {
+  function reset(keepDisplayed = false) {
     closeEncoder(); closeDecoder(); encoderFailed = false; decoderFailed = false; lastReceivedFrame = -1; decodeWaitingSince = undefined;
-    context?.clearRect(0, 0, canvas.width, canvas.height);
+    if (!keepDisplayed) context?.clearRect(0, 0, canvas.width, canvas.height);
   }
   return {
     canEncode, canDecode, needsKey: () => waitingForKey,

@@ -510,6 +510,31 @@ it('a temporarily blocked return-to-camera control is retried once after recover
     assert.equal(f.sent.filter(message => message.type === 'screen-view' && !message.watching).length, 1);
 });
 
+it('follows newly presented desktop frames only while a sharp view is authorized', async t => {
+    const f = fixture(t);
+    let scheduled = 0;
+    const callbacks = new Map(), cancelled = [];
+    const video = f.window.HTMLVideoElement.prototype;
+    video.requestVideoFrameCallback = fn => { callbacks.set(++scheduled, fn); return scheduled; };
+    video.cancelVideoFrameCallback = id => { cancelled.push(id); };
+    f.screen.setPeerOnline(true, 'teacher-tab-A', true, true, true, true, true);
+    const detail = () => f.screen.receive(request(true, { mode: 'detail', flow: true, tiles: true, sharp: true }));
+    detail();
+    await f.screen.startSharing();
+    f.screen.capture(); f.screen.capture();
+    assert.equal(scheduled, 1, 'timer ticks do not duplicate the video callback');
+    callbacks.get(1)();
+    assert.equal(scheduled, 2, 'the delivered frame arms the next one');
+    f.screen.receive(request(true, { mode: 'preview', flow: true }));
+    assert.deepEqual(cancelled, [2]);
+    detail(); f.screen.capture();
+    callbacks.get(2)();
+    assert.equal(scheduled, 3, 'a late callback cannot replace the new view');
+    f.screen.receive(request(false));
+    callbacks.get(3)();
+    assert.equal(scheduled, 3, 'an ended viewing session stays stopped');
+});
+
 it('sends a low-rate preview only after a teacher request and changes to 30 fps without asking the learner to share again', async t => {
     const teacher = fixture(t, { teacher: true }); const learner = fixture(t);
     teacher.screen.setPeerOnline(true, 'student-tab-A', true, true);
@@ -561,6 +586,51 @@ it('reuses a fitting screen size between full-resolution probes and recovers det
     assert.equal(f.encodes.at(-1).width, 1280);
 });
 
+it('keeps native resolution across a large local edit and replaces a changed desktop atomically', t => {
+    const { window } = fixture(t);
+    const code = buildSync({ entryPoints: [path.join(path.dirname(source), 'screen_detail.ts')], bundle: true, write: false, format: 'cjs' }).outputFiles[0].text;
+    const module = { exports: {} }; vm.runInNewContext(code, { module, exports: module.exports, document: window.document, Date });
+    const video = window.document.createElement('video');
+    const sample = new Uint8ClampedArray(192 * 108 * 4);
+    window.HTMLCanvasElement.prototype.getContext = () => ({ drawImage() {}, getImageData: () => ({ data: sample.slice() }) });
+    window.HTMLCanvasElement.prototype.toDataURL = function () {
+        return 'data:image/jpeg;base64,' + 'A'.repeat(Math.ceil(this.width * this.height / 70));
+    };
+    const encoder = new module.exports.ScreenDetailEncoder(true);
+    let seq = 0, now = 10000;
+    function next() {
+        const frame = encoder.capture(video, now, 20000, 3);
+        if (frame) encoder.sent(++seq, now);
+        now += 34;
+        return frame;
+    }
+    function finishDesktop() {
+        const strips = [];
+        for (let n = 0; n < 90; n++) {
+            const frame = next();
+            if (!frame?.tile) continue;
+            const tile = frame.tile;
+            assert.equal(tile.width, 1920);
+            assert.equal(tile.base, undefined);
+            strips.push(tile);
+            if (tile.x === 0 && tile.y === 1008) return strips;
+        }
+        assert.fail('the entire native desktop should arrive');
+    }
+    assert(!next().tile);
+    finishDesktop();
+    for (let y = 0; y < 24; y++) for (let x = 0; x < 40; x++) sample[(y * 192 + x) * 4] = 255;
+    const previousSeq = seq;
+    const edit = next();
+    assert.equal(edit.tile?.base, previousSeq, 'a solid selection covering 4.6% uses one full-detail edit');
+    assert.equal(edit.tile.width, 1920);
+    sample.fill(200);
+    const first = next();
+    assert.deepEqual([first?.tile?.x, first?.tile?.y, first?.tile?.width], [0, 0, 1920],
+        'a one-time window change starts a native replacement while the previous full-quality frame remains visible');
+    finishDesktop();
+});
+
 it('publishes complete detail frames atomically and discards missing, expired and cancelled strips', async t => {
     const { document, HTMLImageElement } = fixture(t).window;
     const code = buildSync({ entryPoints: [path.join(path.dirname(source), 'screen_detail.ts')], bundle: true, write: false, format: 'cjs' }).outputFiles[0].text;
@@ -592,6 +662,154 @@ it('publishes complete detail frames atomically and discards missing, expired an
     latePatch(); await tick(); assert(!updates.includes(61));
 });
 
+it('applies both scroll directions and the exposed code and cursor atomically, using only the matching desktop revision', async t => {
+    const { window, draws } = fixture(t);
+    const code = buildSync({ entryPoints: [path.join(path.dirname(source), 'screen_detail.ts')], bundle: true, write: false, format: 'cjs' }).outputFiles[0].text;
+    const module = { exports: {} }; vm.runInNewContext(code, { module, exports: module.exports, document: window.document, Date });
+    const dims = { w: 180, h: 144 };
+    window.HTMLImageElement.prototype.decode = async () => {};
+    Object.defineProperty(window.HTMLImageElement.prototype, 'naturalWidth', { get: () => dims.w });
+    Object.defineProperty(window.HTMLImageElement.prototype, 'naturalHeight', { get: () => dims.h });
+    const views = [], confirmed = []; const rx = new module.exports.ScreenDetailReceiver(c => views.push(c));
+    const receive = (seq, spec) => rx.receive({ width: 180, height: 200, ...spec }, jpeg, () => true, presented => confirmed.push([seq, presented]), seq, true);
+    receive(10, { x: 0, y: 0 }); await tick(); assert.deepEqual(confirmed, [[10,false]]);
+    dims.h = 56; receive(11, { x: 0, y: 144 }); await tick(); assert.deepEqual(confirmed.at(-1), [11,true]);
+    const canvas = views.at(-1); assert.equal(canvas.width, 180);
+    dims.w = 100; dims.h = 15;
+    const scroll = { x: 10, y: 30, w: 100, h: 80, dy: -9 };
+    const extra = { x: 140, y: 3, w: 5, h: 6 };
+    receive(12, { base: 11, x: 10, y: 101, scroll, extras: [extra] }); await tick();
+    assert.deepEqual(draws.at(-3), [canvas,10,39,100,71,10,30,100,71]);
+    assert.deepEqual(draws.at(-2).slice(1), [0,0,100,9,10,101,100,9]);
+    assert.deepEqual(draws.at(-1).slice(1), [0,9,5,6,140,3,5,6]);
+    assert.deepEqual(confirmed.at(-1), [12,true]);
+    dims.h = 9;
+    receive(13, { base: 12, x: 10, y: 30, scroll: { ...scroll, dy: 9 } }); await tick();
+    assert.deepEqual(draws.at(-2), [canvas,10,30,100,71,10,39,100,71]);
+    const n = draws.length;
+    receive(14, { base: 12, x: 10, y: 30, scroll: { ...scroll, dy: 9 } });
+    receive(15, { base: 13, x: 10, y: 101, scroll, extras: [extra] });
+    await tick(); assert.equal(draws.length, n, 'missing revision or invalid atlas cannot even copy stale pixels');
+    assert(rx.needsBaseline);
+    rx.clear(true); assert.equal(views.at(-1), canvas); rx.clear(); assert.equal(views.at(-1), null);
+    dims.w = 180; dims.h = 200; receive(16, { x: 0, y: 0 }); await tick();
+    assert.deepEqual(confirmed.at(-1), [16,true], 'a fitting full JPEG is one immediately visible revision');
+    assert.equal(views.at(-1).height, 200);
+    const piece = (seq, y, base = 16) => receive(seq, { x: 4, y: 17, base, piece: { w: 20, h: 18, y } });
+    dims.w = 20; dims.h = 6;
+    piece(17,0); piece(18,12); piece(19,6); await tick();
+    assert.deepEqual(confirmed.at(-1), [17,false], 'a missing middle or out-of-order fragment never writes an incomplete patch');
+    piece(20,0); piece(21,6); piece(22,6); piece(23,12); await tick();
+    assert.deepEqual(confirmed.at(-1), [21,false], 'duplicate non-initial fragments invalidate the staged update');
+    piece(24,0); piece(25,6); piece(26,12); await tick();
+    assert.deepEqual(confirmed.at(-1), [26,true]); assert.deepEqual(draws.at(-1).slice(1), [4,17]);
+    piece(27,0,26); await tick(); rx.clear(); piece(28,6,26); await tick();
+    assert.deepEqual(confirmed.at(-1), [27,false]); assert.equal(views.at(-1), null);
+});
+
+it('keeps the source size in sharp mode on a narrow budget and sends only the newly uncovered rows when code scrolls', t => {
+    const { window } = fixture(t, { width: 1920, height: 1080 });
+    const code = buildSync({ entryPoints: [path.join(path.dirname(source), 'screen_detail.ts')], bundle: true, write: false, format: 'cjs' }).outputFiles[0].text;
+    let now = 100;
+    const Clock = class extends Date { static now() { return now; } };
+    const module = { exports: {} }; vm.runInNewContext(code, { module, exports: module.exports, document: window.document, Date: Clock });
+    const w = 1920, h = 1080;
+    const raw = new Uint32Array(w*h);
+    for (let i = 0; i < raw.length; i++) raw[i] = (i * 431 + 0xff000000) >>> 0;
+    window.HTMLCanvasElement.prototype.getContext = () => ({ drawImage() {}, getImageData: () => ({ data: raw.slice() }) });
+    let encodedWidth = 0, encodedHeight = 0, wholeProbes = 0;
+    window.HTMLCanvasElement.prototype.toDataURL = function () {
+        encodedWidth = this.width; encodedHeight = this.height;
+        if (encodedWidth === w && encodedHeight === h) wholeProbes++;
+        return 'data:image/jpeg;base64,' + 'A'.repeat(Math.ceil(this.width * this.height / 25));
+    };
+    const encoder = new module.exports.ScreenDetailEncoder(true, true);
+    const video = window.document.createElement('video');
+    let seq = 0;
+    function send() {
+        const p = encoder.capture(video, now, 7000, 0); assert(p);
+        assert.deepEqual([p.tile?.width,p.tile?.height], [w,h]);
+        assert(p.data.length <= 7000);
+        encoder.sent(++seq, now); encoder.acknowledged(seq); now += 40;
+        return p.tile;
+    }
+    let packet;
+    do { packet = send(); assert(seq < 100); } while (packet.y + encodedHeight !== h || packet.x + encodedWidth !== w);
+    assert.equal(wholeProbes, 0, 'a detailed full-HD page starts transmitting strips without compressing a whole image first');
+    raw.copyWithin(0, 8 * w); raw.fill(0xff003322, (h-8) * w);
+    packet = send(); assert(packet.scroll);
+    assert.deepEqual([packet.x,packet.y,packet.scroll.dy,packet.scroll.w,packet.scroll.h], [0,h-8,-8,w,h]);
+    const old = seq;
+    raw.copyWithin(0, 120 * w); raw.fill(0xff449911, (h-120) * w);
+    let rows = 0, pieces = 0;
+    do {
+        packet = send();
+        assert.equal(packet.base, old); assert.equal(packet.scroll.dy, -120);
+        assert.equal(packet.piece.y, rows); rows += encodedHeight; pieces++;
+    } while (rows < packet.piece.h);
+    assert(pieces >= 2);
+    raw.fill(0xffabcdef);
+    packet = send();
+    assert.deepEqual([packet.x,packet.y,packet.base], [0,0,undefined], 'a different file starts an atomic original-size baseline');
+    const slide = new module.exports.ScreenDetailEncoder(true, true);
+    window.HTMLCanvasElement.prototype.toDataURL = () => jpeg;
+    const first = slide.capture(video, now, 7000, 0); assert.equal(first.tile.width, w);
+    slide.sent(99, now); raw[0] = 0xffffff;
+    const correction = slide.capture(video, now+40, 7000, 0);
+    assert.equal(correction.tile.base, 99, 'a slide that fits one packet immediately supports further edits');
+});
+
+it('decodes a burst of twelve small sharp strips and patches while bounding oversized or excessive queues', async t => {
+    const { window } = fixture(t);
+    const code = buildSync({ entryPoints: [path.join(path.dirname(source), 'screen_detail.ts')], bundle: true, write: false, format: 'cjs' }).outputFiles[0].text;
+    const module = { exports: {} }; vm.runInNewContext(code, { module, exports: module.exports, document: window.document, Date });
+    window.HTMLImageElement.prototype.decode = async () => {};
+    Object.defineProperty(window.HTMLImageElement.prototype, 'naturalWidth', { get: () => 64 });
+    Object.defineProperty(window.HTMLImageElement.prototype, 'naturalHeight', { get: () => 2 });
+    const visible = [];
+    const r = new module.exports.ScreenDetailReceiver(() => {});
+    function strips(n, bytes = jpeg) {
+        for (let i = 0; i < n; i++) {
+            r.receive({ x: 0, y: i*2, width: 64, height: n*2 }, bytes, () => true,
+                shown => { if (shown) visible.push(i+1); }, i+1, true);
+        }
+    }
+    strips(12); await tick(); assert.deepEqual(visible, [12]); assert(!r.needsBaseline);
+    for (let i = 12; i < 24; i++) {
+        r.receive({ x: 0, y: 0, width: 64, height: 24, base: i }, jpeg, () => true,
+            shown => { if (shown) visible.push(i+1); }, i+1, true);
+    }
+    await tick(); assert.deepEqual(visible, Array.from({length:13}, (_,i) => i+12)); assert(!r.needsBaseline);
+    visible.length = 0;
+    strips(9, 'x'.repeat(48*1024)); assert(r.needsBaseline, 'large buffers hit the byte limit before the count limit');
+    await tick(); assert(!visible.length);
+    r.clear(); strips(25); assert(r.needsBaseline, 'even tiny packets have a bounded count');
+    r.clear(); strips(12); await tick(); assert.deepEqual(visible,[12], 'abandoned work cannot consume slots for the next share');
+    r.clear();
+    for (let i = 0; i < 9; i++) r.receive({x: i*10, y:0, width:90, height:144}, jpeg, () => true, () => {}, i+1);
+    assert(r.needsBaseline, 'legacy streams keep the eight-packet ceiling');
+});
+
+it('uses the native lossless WebP codec for large text frames and falls back to PNG when a browser emits lossy WebP', t => {
+    const { window } = fixture(t, { width: 640, height: 360 });
+    const code = buildSync({ entryPoints: [path.join(path.dirname(source), 'screen_detail.ts')], bundle: true, write: false, format: 'cjs' }).outputFiles[0].text;
+    const module = { exports: {} }; vm.runInNewContext(code, { module, exports: module.exports, document: window.document, Date });
+    window.HTMLCanvasElement.prototype.getContext = () => ({ drawImage() {}, getImageData: () => ({ data: new Uint32Array(640*360) }) });
+    const packet = Buffer.alloc(26); packet.write('RIFF'); packet.writeUInt32LE(18,4); packet.write('WEBPVP8L',8);
+    packet.writeUInt32LE(5,16); packet[20]=0x2f; packet.writeUInt32LE(639+(359<<14),21);
+    const png = 'data:image/png;base64,iVBORw0K';
+    window.HTMLCanvasElement.prototype.toDataURL = mime => mime === 'image/webp'
+        ? 'data:image/webp;base64,'+packet.toString('base64') : png;
+    const video = window.document.createElement('video');
+    const first = () => new module.exports.ScreenDetailEncoder(true,true).capture(video,1000,7000,1).data;
+    assert(first().startsWith('data:image/webp;'));
+    packet.write('VP8 ',12); assert.equal(first(), png);
+    packet.write('VP8L',12); packet.writeUInt32LE(420+(359<<14),21); assert.equal(first(), png);
+    const requests = [];
+    window.HTMLCanvasElement.prototype.toDataURL = mime => { requests.push(mime); return png; };
+    assert.equal(first(), png); assert.deepEqual(requests, ['image/webp'], 'reuse the valid PNG an engine already encoded for an unsupported MIME');
+});
+
 it('requests high-resolution strips only from the expanded, flow-aware viewer and drops capability on disconnect or redock', t => {
     const f = fixture(t, { teacher: true, displayDetail() {} });
     const lastView = () => f.sent.filter(m => m.type === 'screen-view').at(-1);
@@ -617,4 +835,115 @@ it('does not discard the first complete refinement when an earlier baseline fini
     f.screen.receive(frame(2, { ticket, tile: { x: 0, y: 0, width: 160, height: 144 } }));
     await tick(); const high = shown.at(-1); assert.equal(high.width, 160);
     release(); await tick(); assert.equal(shown.at(-1), high);
+});
+
+it('keeps the sharp desktop visible through a new baseline decode, bounds the handoff, and clears it on stop', async t => {
+    const jobs = []; const shown = [];
+    const f = fixture(t, { teacher: true, preparePicture: () => new Promise(resolve => jobs.push(() => resolve(() => {}))),
+        displayDetail(canvas) { shown.push(canvas); } });
+    f.window.HTMLImageElement.prototype.decode = async () => {};
+    Object.defineProperty(f.window.HTMLImageElement.prototype, 'naturalWidth', { get: () => 160 });
+    Object.defineProperty(f.window.HTMLImageElement.prototype, 'naturalHeight', { get: () => 144 });
+    f.screen.setPeerOnline(true, 'student-tab-A', true, true, true);
+    f.screen.toggleView(); f.screen.setExpanded(true); f.screen.receive(state('sharing', { flow: true }));
+    const ticket = () => f.sent.findLast(m => m.type === 'screen-window').seq;
+    const sendBase = (seq, name) => f.screen.receive(frame(seq, { ticket: ticket(),
+        data: 'data:image/jpeg;base64,' + Buffer.from(name).toString('base64') }));
+    const finishSharp = seq => f.screen.receive(frame(seq, { ticket: ticket(), tile: { x: 0, y: 0, width: 160, height: 144 } }));
+    sendBase(1, 'first'); jobs.shift()(); await tick(); finishSharp(2); await tick();
+    const first = shown.at(-1); assert.equal(first.width, 160);
+    shown.length = 0;
+    sendBase(3, 'second'); jobs.shift()(); await tick(); finishSharp(4); await tick();
+    assert.equal(shown.length, 1); assert(shown[0] && shown[0] !== first, 'swap directly between complete detail surfaces');
+    f.advance(500); f.screen.capture(); assert(shown.at(-1), 'a completed refinement supersedes its fallback');
+    sendBase(5, 'third'); assert(shown.at(-1), 'an unread JPEG cannot expose the old preview');
+    jobs.shift()(); await tick(); f.advance(500); f.screen.capture();
+    assert.equal(shown.at(-1), null, 'a delayed refinement cannot hide new content indefinitely');
+    finishSharp(6); await tick(); assert(shown.at(-1));
+    sendBase(7, 'fourth'); f.screen.receive(state('stopped')); jobs.shift()(); await tick();
+    assert.equal(shown.at(-1), null); assert.equal(f.screen.snapshot().remoteSource, null);
+});
+
+it('distinguishes a late screen ACK and a reading pause from sustained congestion', t => {
+    const { window } = fixture(t);
+    const code = buildSync({ entryPoints: [path.join(path.dirname(source), 'screen_detail.ts')], bundle: true, write: false, format: 'cjs' }).outputFiles[0].text;
+    const module = { exports: {} }; vm.runInNewContext(code, { module, exports: module.exports, document: window.document });
+    const pacer = new module.exports.ScreenVideoPacer();
+    pacer.sent(1, 4000, 100); pacer.acknowledged(1, 155);
+    pacer.sent(2, 4000, 180); pacer.acknowledged(2, 470);
+    assert.equal(pacer.quality(470), 2, 'one feedback batch arriving late keeps the encoder stable');
+    pacer.sent(3, 5000, 500); pacer.idle();
+    assert.equal(pacer.quality(12500), 2, 'pausing to read must not leave a missing ACK from a previous video burst');
+    pacer.sent(4, 18000, 12600); pacer.sent(5, 6500, 12650);
+    assert.equal(pacer.quality(13300), 0, 'an outstanding video queue still cuts bitrate immediately');
+    pacer.acknowledged(5, 13400);
+    pacer.sent(6, 1400, 18450); pacer.acknowledged(6, 18510);
+    assert.equal(pacer.quality(18520), 1, 'recovery first probes an intermediate rate');
+    pacer.sent(7, 2100, 23300); pacer.acknowledged(7, 23360);
+    assert.equal(pacer.quality(23380), 2, 'a sustained healthy path returns to full quality');
+
+    const tiles = new module.exports.ScreenVideoPacer();
+    tiles.sent(1, 4000, 100, true); tiles.acknowledged(1, 150, true);
+    tiles.sent(2, 7000, 200, true);
+    assert.equal(tiles.quality(1000, true), 0);
+    tiles.acknowledged(2, 1050, true);
+    for (let i = 0; i < 3; i++) {
+        const t = 1700 + 220 * i;
+        tiles.sent(3+i, 3600, t, true); tiles.acknowledged(3+i, t+60, true);
+    }
+    assert.equal(tiles.quality(2350, true), 1, 'fresh sharp tile ACKs permit a bounded intermediate probe');
+    for (let i = 0; i < 6; i++) {
+        const t = 2430 + 210 * i;
+        tiles.sent(6+i, 6100, t, true); tiles.acknowledged(6+i, t+60, true);
+    }
+    assert.equal(tiles.quality(3580, true), 2, 'a recovered route can carry larger sharp tiles within seconds');
+    for (let i = 0; i < 3; i++) {
+        const t = 4000 + i * 360;
+        tiles.sent(12 + i, 320, t, true); tiles.acknowledged(12 + i, t + 237, true);
+    }
+    assert.equal(tiles.quality(5000, true), 2, 'a quiet desktop waiting for normal ACK ticks keeps its reading-to-scroll capacity');
+    tiles.sent(15, 320, 5100, true);
+    assert.equal(tiles.quality(6500, true), 0, 'a genuinely unacknowledged keepalive still detects a blackout');
+
+    const fast = new module.exports.ScreenVideoPacer();
+    assert.equal(fast.sharpLimit(100), 18000, 'an unmeasured connection starts with ordinary screen strips');
+    fast.sent(1, 400, 100, true); fast.acknowledged(1, 125, true);
+    assert.equal(fast.sharpLimit(125), 18000, 'a fast tiny ACK is not evidence for large strips');
+    fast.sent(2, 11000, 200, true); fast.sent(3, 13000, 233, true); fast.acknowledged(3, 290, true);
+    assert.equal(fast.sharpLimit(300), 24000, 'a promptly delivered large batch qualifies one larger file strip');
+    fast.sent(4, 18000, 320, true); fast.sent(5, 15000, 353, true); fast.acknowledged(5, 440, true);
+    assert.equal(fast.sharpLimit(2300), 32000, 'brief reading pauses preserve the measured transfer budget');
+    fast.sent(6, 31800, 2300, true); fast.sent(7, 21300, 2333, true);
+    const available = fast.sharpLimit(2366);
+    assert(available > 7000 && available + 1536 + 53100 <= 64000, 'the last strip still fits the outstanding budget including its envelope');
+    fast.acknowledged(7, 2400, true);
+    assert.equal(fast.sharpLimit(8000), 18000, 'an idle or untested route must prove its capacity again');
+    fast.sent(8, 17000, 8050, true); fast.sent(9, 13000, 8090, true); fast.acknowledged(9, 8450, true);
+    assert.equal(fast.sharpLimit(8450), 18000, 'a large but slow batch cannot promote file transfers');
+});
+
+it('keeps small moving controls sharp and holds scrolling text across short reading pauses', t => {
+    const { window } = fixture(t);
+    const code = buildSync({ entryPoints: [path.join(path.dirname(source), 'screen_detail.ts')], bundle: true, write: false, format: 'cjs' }).outputFiles[0].text;
+    const module = { exports: {} }; vm.runInNewContext(code, { module, exports: module.exports, document: window.document });
+    const motion = new module.exports.ScreenMotion(160, 90);
+    function sample(color) {
+        const rgba = new Uint8ClampedArray(160 * 90 * 4);
+        for (let y = 0; y < 90; y++) for (let x = 0; x < 160; x++) {
+            const i = (y * 160 + x) * 4;
+            rgba[i] = rgba[i + 1] = rgba[i + 2] = color(x, y);
+            rgba[i + 3] = 255;
+        }
+        return rgba;
+    }
+    const blank = sample(() => 240);
+    const popup = sample((x, y) => x < 32 && y < 18 ? 50 : 240);
+    motion.observe(blank, 0); motion.observe(popup, 100); motion.observe(blank, 200);
+    assert(!motion.active(210), 'a flashing local patch covering 4% does not re-encode the whole desktop');
+    for (let n = 0; n < 5; n++)
+        motion.observe(sample((x, y) => (y + n) % 5 === 1 && x % 20 < 14 ? 50 : 240), 300 + n * 100);
+    assert(motion.active(1820), 'a brief reading pause does not reset a moving desktop');
+    assert(!motion.active(2900), 'a longer pause returns to the still screen');
+    for (let n = 0; n < 7; n++) motion.observe(sample(() => n % 2 ? 10 : 230), 3000 + n * 100);
+    assert(motion.active(3650), 'changes distributed across the screen enter motion mode');
 });

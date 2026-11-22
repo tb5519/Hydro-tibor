@@ -12,10 +12,13 @@ const css = `
 .lesson-screen-dock .lesson-screen-view__picture{height:100%;aspect-ratio:auto}
 .lesson-screen-view__bar{height:31px;display:flex;align-items:center;justify-content:space-between;gap:6px;padding:2px 6px 2px 9px;background:#1d2d43}
 .lesson-screen-view__bar strong{color:#edf5ff;font:600 12px/1.4 system-ui,sans-serif}
+.lesson-screen-view__bar [role=status]{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#e6cea1;font-size:11px}
 .lesson-screen-view button,.lesson-screen-dock__recall{font:600 11px/1.3 system-ui,sans-serif;min-height:24px;background:#2d4059;border:1px solid #647b96;border-radius:5px;color:#edf5ff;cursor:pointer;margin:0;padding:2px 7px}
 .lesson-screen-view button:focus-visible,.lesson-screen-dock__recall:focus-visible,.lesson-screen-view__bar:focus-visible{outline:2px solid #9ed2ff;outline-offset:-2px}
 .lesson-screen-view__picture{position:relative;display:grid;place-items:center;width:100%;aspect-ratio:16/9;background:#0b1220;overflow:hidden}
 .lesson-screen-view__picture :is(img,canvas){position:absolute;inset:0;width:100%;height:100%;max-width:none;object-fit:contain;transform:none;pointer-events:none}
+.lesson-screen-view__picture.is-original{display:block;overflow:auto;overscroll-behavior:contain;touch-action:pan-x pan-y;cursor:auto}
+.lesson-screen-view__picture.is-original canvas{position:relative;inset:auto;width:auto;height:auto;display:block}
 .lesson-screen-view__picture span{color:#bfcde0;font:12px/1.5 system-ui,sans-serif}
 .lesson-screen-view button.lesson-screen-view__resize{position:absolute;bottom:0;right:0;min-width:28px;min-height:28px;cursor:nwse-resize;background:#17283bde;border-radius:7px 0 0 0;color:#fff;font-size:16px}
 .lesson-screen-dock .lesson-screen-dock__recall{position:absolute;inset:0;width:100%;height:100%;border:0;border-radius:0;background:transparent;color:transparent}
@@ -45,6 +48,10 @@ export function mountLessonScreenView(doc: Document, studentTile: HTMLElement, o
   const bar = doc.createElement('div'); bar.className = 'lesson-screen-view__bar'; bar.tabIndex = 0;
   bar.title = '拖动屏幕，或按 Alt 加方向键移动'; bar.dataset.lessonScreenGrip = '';
   const title = doc.createElement('strong'); title.textContent = '学员屏幕';
+  const progress = doc.createElement('span'); progress.setAttribute('role', 'status'); progress.hidden = true;
+  const original = doc.createElement('button'); original.type = 'button'; original.textContent = '原始大小'; original.hidden = true;
+  original.setAttribute('aria-label', '按采集像素查看学员屏幕'); original.setAttribute('aria-pressed','false');
+  original.dataset.lessonScreenOriginal = '';
   const toggle = doc.createElement('button'); toggle.type = 'button'; toggle.dataset.lessonScreenFloat = '';
   const picture = doc.createElement('div'); picture.className = 'lesson-screen-view__picture';
   const waiting = doc.createElement('span');
@@ -52,10 +59,24 @@ export function mountLessonScreenView(doc: Document, studentTile: HTMLElement, o
   resize.dataset.lessonScreenResize = ''; resize.textContent = '⤡'; resize.title = '拖动调整大小，或使用方向键'; resize.setAttribute('aria-label', '调整共享屏幕大小');
   const recall = doc.createElement('button'); recall.className = 'lesson-screen-dock__recall'; recall.type = 'button'; recall.hidden = true;
   recall.dataset.lessonScreenRecall = ''; recall.textContent = '将学员屏幕收回这里';
-  bar.append(title, toggle); picture.append(waiting); panel.append(bar, picture, resize); dock.append(panel, recall);
+  bar.append(title, progress, original, toggle); picture.append(waiting); panel.append(bar, picture, resize); dock.append(panel, recall);
 
   let expanded = false;
+  let hasDetail = false;
+  function setOriginal(next: boolean) {
+    picture.classList.toggle('is-original', next);
+    original.setAttribute('aria-pressed', String(next));
+    original.textContent = next ? '适应窗口' : '原始大小';
+    picture.tabIndex = next ? 0 : -1;
+    if (!next) { picture.scrollTop = 0; picture.scrollLeft = 0; }
+  }
+  function updateOriginal() {
+    original.hidden = !expanded || !hasDetail;
+    if (original.hidden && picture.classList.contains('is-original')) setOriginal(false);
+  }
   let bounds: Bounds = { x: 0, y: 0, width: 640 };
+  let lastWidth = 0;
+  const openingWidth = () => lastWidth || Math.max(640, Math.min(page.innerWidth * .78, (page.innerHeight - 48) * 1.45));
   let stopDragging: (() => void) | undefined;
   const decorations = new WeakMap<Window, Point>();
   function inWindow(event: PointerEvent, source: Window, target: Window): Point {
@@ -77,6 +98,7 @@ export function mountLessonScreenView(doc: Document, studentTile: HTMLElement, o
   function float(next: boolean, preferred?: Bounds) {
     if (expanded === next || (next && toggle.disabled)) return;
     expanded = next;
+    updateOriginal();
     panel.dataset.lessonScreenView = next ? 'expanded' : 'docked';
     panel.classList.toggle('is-expanded', next);
     resize.hidden = !next; recall.hidden = !next;
@@ -85,8 +107,10 @@ export function mountLessonScreenView(doc: Document, studentTile: HTMLElement, o
     toggle.setAttribute('aria-expanded', String(next));
     if (next) {
       doc.body.append(panel);
-      apply(preferred || { width: 640, x: (page.innerWidth - 640) / 2, y: (page.innerHeight - 390) / 2 });
+      const width = openingWidth();
+      apply(preferred || { width, x: (page.innerWidth - width) / 2, y: (page.innerHeight - width * 9 / 16 - 32) / 2 });
     } else {
+      lastWidth = bounds.width;
       dock.prepend(panel); panel.style.removeProperty('width'); panel.style.removeProperty('left'); panel.style.removeProperty('top');
     }
     onExpanded(next);
@@ -100,6 +124,7 @@ export function mountLessonScreenView(doc: Document, studentTile: HTMLElement, o
   }
   function start(event: PointerEvent) {
     if (event.button !== 0 || !event.isPrimary || toggle.disabled) return;
+    if (picture.classList.contains('is-original') && picture.contains(event.target as Node)) return;
     stopDragging?.();
     const resizing = resize.contains(event.target as Node);
     if (!resizing && (event.target as Element).closest('button')) return;
@@ -122,7 +147,7 @@ export function mountLessonScreenView(doc: Document, studentTile: HTMLElement, o
       const inside = hitDock(e, source);
       if (!expanded) {
         if (inside) return;
-        const width = Math.min(640, page.innerWidth - 12);
+        const width = Math.min(openingWidth(), page.innerWidth - 12, (page.innerHeight - 48) * 16 / 9);
         float(true, { x: point.x - fractionX * width, y: point.y - fractionY * (32 + width * 9 / 16), width });
         origin = { ...bounds }; anchor = point;
       }
@@ -172,17 +197,21 @@ export function mountLessonScreenView(doc: Document, studentTile: HTMLElement, o
     if (host) inWindow(event, host, host);
   }, true);
   toggle.addEventListener('click', () => { float(!expanded); panel.ownerDocument.defaultView?.focus(); toggle.focus(); });
+  original.addEventListener('click', () => { setOriginal(!picture.classList.contains('is-original')); });
   recall.addEventListener('click', () => { float(false); toggle.focus(); });
   panel.addEventListener('keydown', keyboard); panel.addEventListener('pointerdown', start); page.addEventListener('resize', onResize);
   let hostDoc = doc;
   return { dock, picture, get expanded() { return expanded; },
-    update(watching: boolean, sharing: boolean, showing: boolean) {
+    setDetail(available: boolean) { hasDetail = available; updateOriginal(); },
+    update(watching: boolean, sharing: boolean, showing: boolean, waitingForDetail = false, delayed = false) {
       if (hostDoc !== dock.ownerDocument) { hostDoc = dock.ownerDocument; installStyle(hostDoc); }
       if (!watching || !sharing) { stopDragging?.(); if (expanded) float(false); }
       toggle.disabled = !watching || !sharing;
       dock.hidden = !watching;
       waiting.hidden = showing;
-      const text = sharing ? '正在接收屏幕画面…' : '等待学员共享屏幕…';
+      progress.hidden = !expanded || !delayed;
+      if (!progress.hidden && !progress.textContent) progress.textContent = '正在更新 · 显示上一幅高清画面';
+      const text = waitingForDetail ? '正在接收首幅高清画面…' : sharing ? '正在接收屏幕画面…' : '等待学员共享屏幕…';
       if (waiting.textContent !== text) waiting.textContent = text;
     },
     dispose() { stopDragging?.(); page.removeEventListener('resize', onResize); panel.remove(); dock.remove(); },
