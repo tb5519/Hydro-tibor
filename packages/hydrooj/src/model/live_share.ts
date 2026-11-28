@@ -1,7 +1,7 @@
 import { randomBytes } from 'crypto';
 import {
     LIVE_SHARE_GRANT_MS, LIVE_SHARE_LEASE_MS, LIVE_SHARE_RECONNECT_MS, LiveShareError,
-    ShareConnection, ShareMode, ShareParticipant, ShareSession, sharePage,
+    ShareConnection, ShareParticipant, ShareSession, sharePage,
 } from '../lib/live_share';
 import db from '../service/db';
 import { BUILTIN_ROLES, PERM, PRIV } from './builtin';
@@ -83,7 +83,7 @@ export const transportRetired = (id: string) => (retiredTransports.get(id) || 0)
 
 /** The teacher's single occupancy row is the atomic authority across both room collections. */
 export async function currentTransport(room: ShareConnection) {
-    if (transportRetired(room._id)) return false;
+    if (transportRetired(room._id) || ('mode' in room && room.mode !== undefined && room.mode !== 'assist')) return false;
     const slot = await occupancy.findOne({ _id: room.teacherUid });
     if (!slot) return false;
     return slot.roomId === connectionKey(room) && !slot.closed && (!slot.transportId || slot.transportId === room._id);
@@ -291,9 +291,9 @@ export async function sessionFor(item: SharePresence, now = Date.now()) {
 
 export async function startSession(
     teacher: SharePresence, studentUid: number, tabId: string | undefined, emit: Emit,
-    now = Date.now(), mode: ShareMode = 'assist',
+    now = Date.now(), mode: 'assist' = 'assist',
 ) {
-    if (!['assist', 'observe'].includes(mode)) throw new LiveShareError('INVALID_MODE', '请选择有效的画面模式。');
+    if (mode !== 'assist') throw new LiveShareError('INVALID_MODE', '仅支持共享协助。');
     await apply();
     const tabs = await presence.find({ uid: studentUid, canTeach: false, connected: true, workspaceId: teacher.workspaceId,
         expiresAt: { $gt: new Date(now) }, ...(tabId ? { tabId } : {}) }).sort({ visible: -1, expiresAt: -1 }).limit(1).toArray();
@@ -421,6 +421,14 @@ export async function listStudents(teacherUid: number, domainId: string, now = D
     }).sort((a, b) => Number(b.online) - Number(a.online) || a.uid - b.uid);
 }
 
+async function closeLegacyObservations() {
+    // Observation rooms could never switch direction: their occupancy key is the session id.
+    const ids = await sessions.distinct('_id', { mode: 'observe', active: true });
+    if (!ids.length) return;
+    await occupancy.deleteMany({ roomId: { $in: ids } });
+    await sessions.updateMany({ _id: { $in: ids }, active: true }, { $set: { active: false } });
+}
+
 let indexesReady: Promise<any>;
 export function apply() {
     indexesReady ||= Promise.all([
@@ -433,6 +441,6 @@ export function apply() {
         sessions.createIndexes([{ key: { expiresAt: 1 }, name: 'live_share_session_expiry', expireAfterSeconds: 0 },
             { key: { teacherUid: 1 }, name: 'live_share_one_student_per_teacher', unique: true, partialFilterExpression: { active: true } },
             { key: { studentUid: 1 }, name: 'live_share_one_teacher_per_student', unique: true, partialFilterExpression: { active: true } }]),
-    ]).catch((error) => { indexesReady = undefined; throw error; });
+    ]).then(closeLegacyObservations).catch((error) => { indexesReady = undefined; throw error; });
     return indexesReady;
 }

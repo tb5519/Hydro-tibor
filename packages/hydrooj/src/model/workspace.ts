@@ -4,7 +4,7 @@ import type {
     DomainDoc, WorkspaceDoc, WorkspaceMemberDoc, WorkspaceRole, WorkspaceStatus,
 } from '../interface';
 import db from '../service/db';
-import { PRIV } from './builtin';
+import { BUILTIN_ROLES, PERM, PRIV } from './builtin';
 import domain from './domain';
 import system from './system';
 
@@ -266,6 +266,50 @@ class WorkspaceModel {
 
     static async isAssignedToOtherWorkspace(uid: number, workspaceId: string) {
         return (await WorkspaceModel.getAssignedWorkspaceIds(uid)).some((item) => item !== workspaceId);
+    }
+
+    /** Switching changes the whole account, including permissions in its other classrooms. */
+    static async getStudentSwitchDomain(actorUid: number, uid: number, currentDomain: Pick<DomainDoc, '_id' | 'workspaceId'>) {
+        const workspaceId = WorkspaceModel.resolveDomainWorkspaceId(currentDomain);
+        if (uid <= 1 || uid === actorUid || WorkspaceModel.isPlatformAdmin(uid)) return null;
+        const [admin, target, space, actorSpaces, otherWorkspace, staff, registration, owner, memberships] = await Promise.all([
+            collUser.findOne({ _id: actorUid }, { projection: { priv: 1 } }),
+            collUser.findOne({ _id: uid }, { projection: { priv: 1 } }), WorkspaceModel.get(workspaceId),
+            WorkspaceModel.getAssignedWorkspaceIds(actorUid), WorkspaceModel.isAssignedToOtherWorkspace(uid, workspaceId),
+            collMember.findOne({ uid, status: 'active' }, { projection: { _id: 1 } }),
+            collStudent.findOne({ uid, workspaceId }, { projection: { status: 1 } }),
+            domain.coll.findOne({ owner: uid }, { projection: { _id: 1 } }),
+            domain.collUser.find({ uid, join: true }).project<{ domainId: string; role?: string; blockedByStudentManagement?: boolean }>({
+                domainId: 1, role: 1, blockedByStudentManagement: 1,
+            }).toArray(),
+        ]);
+        if (!(admin?.priv & PRIV.PRIV_EDIT_SYSTEM) || !(target?.priv & PRIV.PRIV_USER_PROFILE)
+            || (target.priv & ~PRIV.PRIV_DEFAULT) || space?.status !== 'active' || space.ownerUid === uid
+            || otherWorkspace || staff || registration?.status === 'disabled' || owner) return null;
+        if (!WorkspaceModel.isPlatformAdmin(actorUid)
+            && !(actorSpaces.length ? actorSpaces.includes(workspaceId) : workspaceId === LEGACY_WORKSPACE_ID)) return null;
+        if (workspaceId !== LEGACY_WORKSPACE_ID && !WorkspaceModel.isPlatformAdmin(actorUid)
+            && !await WorkspaceModel.getMember(workspaceId, actorUid)) return null;
+        const joined = new Map(memberships.map((item) => [item.domainId, item]));
+        const classrooms = await domain.coll.find({ _id: { $in: [...joined.keys()] } })
+            .project<Pick<DomainDoc, '_id' | 'workspaceId' | 'roles'>>({ workspaceId: 1, roles: 1 }).toArray();
+        let destination: string | null = null;
+        for (const classroom of classrooms) {
+            const membership = joined.get(classroom._id);
+            const role = membership.role || 'default';
+            const perm = BigInt(classroom.roles?.[role] ?? BUILTIN_ROLES[role] ?? 0);
+            if (perm & ~PERM.PERM_DEFAULT) return null;
+            if (membership.blockedByStudentManagement) continue;
+            if (classroom._id === 'system') {
+                if (registration?.status === 'active' && (perm & PERM.PERM_VIEW)) destination ||= 'system';
+                continue;
+            }
+            if (WorkspaceModel.resolveDomainWorkspaceId(classroom) !== workspaceId) return null;
+            if ((perm & PERM.PERM_VIEW) && (!destination || destination === 'system' || classroom._id === currentDomain._id)) {
+                destination = classroom._id;
+            }
+        }
+        return destination;
     }
 
     static async getExcludedLegacyUids() {

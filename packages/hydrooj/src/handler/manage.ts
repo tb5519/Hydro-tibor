@@ -2,12 +2,12 @@ import { exec } from 'child_process';
 import path from 'path';
 import { inspect } from 'util';
 import * as yaml from 'js-yaml';
-import { omit } from 'lodash';
+import { omit, pick } from 'lodash';
 import { lookup } from 'mime-types';
 import moment from 'moment-timezone';
 import { ObjectId } from 'mongodb';
 import Schema from 'schemastery';
-import { randomstring } from '@hydrooj/utils';
+import { randomstring, Time } from '@hydrooj/utils';
 import {
     CannotEditSuperAdminError, CsrfTokenError, NotLaunchedByPM2Error, PermissionError, UserAlreadyExistError, UserNotFoundError, ValidationError,
     VerifyPasswordError,
@@ -929,6 +929,10 @@ class SystemUserManagementHandler extends SystemHandler {
     }
 
     @requireSudo
+    private verifiedStudentDetails() {
+        return true;
+    }
+
     @param('uid', Types.Int, true)
     @param('saved', Types.Int, true)
     @param('sort', Types.Range(MANAGED_STUDENT_SORTS), true)
@@ -938,6 +942,19 @@ class SystemUserManagementHandler extends SystemHandler {
         domainId: string, uid = 0, saved = 0, sort: ManagedStudentSort = 'submit',
         order: ManagedStudentSortDirection = 'desc', quizDay = '',
     ) {
+        // This roster contains the legacy workspace. Opening an individual learner's
+        // private report still uses the same verification as the editing operations.
+        const rosterAccess = !uid && this.session._id && this.session.uid === this.user._id && !this.session.sudoUid
+            && this.session.scope === PERM.PERM_ALL.toString()
+            && (workspace.isPlatformAdmin(this.user._id) || (workspace.resolveDomainWorkspaceId(this.domain) === workspace.LEGACY_WORKSPACE_ID
+                && !await workspace.isAssignedToOtherWorkspace(this.user._id, workspace.LEGACY_WORKSPACE_ID)));
+        if (!rosterAccess && this.verifiedStudentDetails() !== true) {
+            if (uid) this.session.sudoArgs.redirect = this.url('manage_user_management', {
+                query: { uid, sort, order, ...(quizDay ? { quizDay } : {}), ...pick(this.request.query, ['tab', 'quizView']) },
+            });
+            return;
+        }
+        const verifyBeforeDetails = !this.session.sudo || Date.now() - this.session.sudo >= Time.hour;
         if (quizDay && (!/^\d{4}-\d{2}-\d{2}$/.test(quizDay) || !moment(quizDay, 'YYYY-MM-DD', true).isValid())) {
             throw new ValidationError('quizDay', null, '请选择有效的答题日期');
         }
@@ -969,7 +986,13 @@ class SystemUserManagementHandler extends SystemHandler {
             ? await user.coll.findOne({ _id: uid }, { projection: { submissionLanguagePolicy: 1 } }) : null;
         this.response.template = 'manage_user_management.html';
         this.response.body = {
-            students: roster,
+            verifyBeforeDetails,
+            students: verifyBeforeDetails ? roster.map((student) => ({
+                ...pick(student, ['uid', 'displayName', 'uname', 'studentLevel', 'domainIds', 'domainNames',
+                    'submitCount', 'acceptedCount', 'dailyQuizEnabled']),
+                avatarUrl: avatar(student.avatar),
+                searchText: [student.uid, student.displayName, student.uname, ...student.domainNames].join(' ').toLocaleLowerCase(),
+            })) : roster,
             studentLevels: STUDENT_LEVELS,
             selectedStudent,
             selectedStudentDomains: selectedStudentDomainState.domains,

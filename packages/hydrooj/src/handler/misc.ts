@@ -3,19 +3,20 @@ import { pick } from 'lodash';
 import { lookup } from 'mime-types';
 import { Context } from '../context';
 import {
-    AccessDeniedError, FileExistsError, FileLimitExceededError, FileUploadError, NotFoundError,
+    AccessDeniedError, CsrfTokenError, FileExistsError, FileLimitExceededError, FileUploadError, NotFoundError,
     ValidationError,
 } from '../error';
 import { tryRedirectAsset } from '../lib/asset_delivery';
 import { isInlineRasterImage, serveSharedRaster } from '../lib/inline_image';
 import { isMediaCacheRequest, setMediaCacheHeaders } from '../lib/media_cache';
-import { PRIV } from '../model/builtin';
+import { PERM, PRIV } from '../model/builtin';
 import * as oplog from '../model/oplog';
 import storage from '../model/storage';
 import system from '../model/system';
 import user, { User } from '../model/user';
+import workspace from '../model/workspace';
 import {
-    Handler, param, post, requireSudo, Types,
+    Handler, param, post, requireSudo, route, Types,
 } from '../service/server';
 import { encodeRFC5987ValueChars } from '../service/storage';
 import { sortFiles } from '../utils';
@@ -148,12 +149,36 @@ export class StorageHandler extends Handler {
 }
 
 export class SwitchAccountHandler extends Handler {
+    @route('uid', Types.PositiveInt)
+    async post({ }, uid: number) {
+        const { origin, 'sec-fetch-site': site } = this.request.headers;
+        const sameHost = origin === `https://${this.request.host}`
+            || (this.context.protocol === 'http' && origin === `http://${this.request.host}`);
+        if (!sameHost || (site && site !== 'same-origin')) throw new CsrfTokenError();
+        if (!this.session._id || this.session.uid !== this.user._id || this.session.sudoUid
+            || this.session.scope !== PERM.PERM_ALL.toString()) throw new AccessDeniedError();
+        const domainId = await workspace.getStudentSwitchDomain(this.user._id, uid, this.domain);
+        if (domainId) {
+            this.session.sudo = null;
+            this.session.sudoArgs = null;
+            await this.switchTo(uid);
+            this.response.redirect = this.url('user_detail', { domainId, uid });
+            return;
+        }
+        return this.get({}, uid);
+    }
+
     @requireSudo
-    @param('uid', Types.Int)
+    @route('uid', Types.Int)
     async get({ }, uid: number) {
+        await this.switchTo(uid);
+        this.back();
+    }
+
+    private async switchTo(uid: number) {
+        await oplog.log(this, 'user.switchAccount', { uid });
         this.session.sudoUid = this.user._id;
         this.session.uid = uid;
-        this.back();
     }
 }
 

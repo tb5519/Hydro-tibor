@@ -13,7 +13,7 @@
     <div class="chat-snapshot__grid">
       <section class="chat-snapshot__card">
         <div class="chat-snapshot__bar"><h2>题目</h2><span>{{ snapshot.pid }}</span></div>
-        <article class="chat-snapshot__statement typo">{{ snapshot.content|content(handler.user.viewLang or 'zh', snapshot.html)|safe }}</article>
+        <article class="chat-snapshot__statement typo richmedia">{{ snapshot.content|content(handler.user.viewLang or 'zh', snapshot.html)|safe }}</article>
       </section>
       <section class="chat-snapshot__card chat-snapshot__code-card">
         <div class="chat-snapshot__bar"><h2>当时的代码</h2><span>{{ snapshot.lang }}</span><button type="button" data-copy-chat-code>复制代码</button></div>

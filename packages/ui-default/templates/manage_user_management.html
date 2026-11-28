@@ -1,6 +1,6 @@
 {% extends "manage_base.html" %}
 {% block manage_content %}
-<div class="student-management" data-student-management>
+<div class="student-management" data-student-management{% if verifyBeforeDetails %} data-verify-student-details{% endif %}>
   <nav class="student-management__breadcrumb" aria-label="管理导航"><a href="{{ url('manage_dashboard') }}">← 控制面板</a><span>·</span><a href="{{ url('manage_training_dashboard') }}">训练看板</a></nav>
   <header class="student-management__hero">
     <div><p class="student-management__eyebrow">教学管理 · 学员</p><h1>了解每个孩子，安排下一步</h1><p>管理学员资料与学习设置，让每日问答成为刚刚好的巩固。</p></div>
@@ -26,7 +26,7 @@
         {% for student in students %}
         <div class="student-note-row" data-student-note-row>
           <a class="student-note{% if selectedStudent and selectedStudent.uid == student.uid %} is-selected{% endif %}" href="{{ url('manage_user_management', query={uid: student.uid, sort: sort, order: order}) }}" data-student-note data-student-uid="{{ student.uid }}" data-student-search-text="{{ student.searchText }}" data-student-domains="{{ student.domainIds|default([])|json }}" data-student-domain-names="{{ student.domainNames|json }}" data-student-quiz-enabled="{{ 'true' if student.dailyQuizEnabled else 'false' }}" aria-controls="student-detail-host" aria-expanded="{{ 'true' if selectedStudent and selectedStudent.uid == student.uid else 'false' }}">
-            <img data-badge-avatar-uid="{{ student.uid }}" class="student-note__avatar" loading="lazy" src="{{ avatarUrl(student.avatar|default('')) }}" alt="">
+            <img data-badge-avatar-uid="{{ student.uid }}" class="student-note__avatar" loading="lazy" src="{{ student.avatarUrl or avatarUrl(student.avatar|default('')) }}" alt="">
             <div class="student-note__identity"><strong data-student-display-name>{{ student.displayName }}</strong><span>@{{ student.uname }} · UID {{ student.uid }}</span></div>
             <span class="student-note__level{% if student.studentLevel == 9 %} student-note__level--max{% endif %}">{% if student.studentLevel == 9 %}MAX{% else %}{{ student.studentLevel }} 级{% endif %}</span>
             <div class="student-note__summary"><span>{{ student.submitCount }} 次提交 <i>·</i> AC {{ student.acceptedCount }}</span><span class="student-note__quiz{% if student.dailyQuizEnabled %} is-enabled{% endif %}" data-student-quiz-badge>{{ '每日问答已开启' if student.dailyQuizEnabled else '每日问答未开启' }}</span></div>

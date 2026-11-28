@@ -102,13 +102,26 @@ export function attachSolutionAnnotations(options: {
   function rangeFor(mark: SolutionTextMark) {
     const element = keyRoot(mark.key); if (!element) return null;
     const values = textNodes(element); const full = values.map((node) => node.data).join('');
-    if (mark.end > full.length || full.slice(mark.start, mark.end) !== mark.quote) return null;
+    let start = mark.start; let end = mark.end;
+    let firstFormula: Element | null = null;
+    if (end > full.length || full.slice(start, end) !== mark.quote) {
+      // Older explanations counted the raw TeX before client-side typesetting.
+      firstFormula = element.querySelector('.katex');
+      if (!firstFormula || !mark.quote || end - start !== mark.quote.length) return null;
+      start = full.indexOf(mark.quote);
+      if (start === -1 || full.indexOf(mark.quote, start + 1) !== -1) return null;
+      end = start + mark.quote.length;
+    }
     const range = doc.createRange(); let offset = 0; let started = false;
     for (const node of values) {
-      const end = offset + node.length;
-      if (!started && mark.start < end) { range.setStart(node, mark.start - offset); started = true; }
-      if (started && mark.end <= end) { range.setEnd(node, mark.end - offset); return range; }
-      offset = end;
+      const next = offset + node.length;
+      if (!started && start < next) {
+        if (firstFormula && (firstFormula.compareDocumentPosition(node) !== win.Node.DOCUMENT_POSITION_FOLLOWING
+          || node.parentElement?.closest('.katex'))) return null;
+        range.setStart(node, start - offset); started = true;
+      }
+      if (started && end <= next) { range.setEnd(node, end - offset); return range; }
+      offset = next;
     }
     return null;
   }

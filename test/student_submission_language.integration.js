@@ -67,7 +67,7 @@ async function run() {
         const fresh = await save(freshAdmin, globalPolicy);
         assert(fresh.status === 302 || fresh.body.url?.includes('/user/sudo'));
         assert.equal((await current()).submissionLanguagePolicy, undefined);
-        status(await admin.get('/manage/users'), 302);
+        status(await admin.get(`/manage/users?uid=${studentId}`), 302);
         status(await admin.post('/user/sudo').send({ password: 'LocalTest123!' }), 302);
     });
     await check('Management exposes unrestricted defaults and only selectable language catalog entries', async () => {

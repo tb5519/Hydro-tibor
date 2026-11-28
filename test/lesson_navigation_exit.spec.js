@@ -35,7 +35,7 @@ function fixture(t, options = {}) {
     });
     const module = { exports: {} };
     vm.runInNewContext(code, {
-        module, exports: module.exports, window, document: window.document, setInterval() {},
+        module, exports: module.exports, window, document: window.document, UiContext: { domainId: 'class-a' }, setInterval() {},
         require(name) {
             if (name === 'jquery') return $;
             if (name === 'vj/breakpoints.json') return { mobile: 600 };
@@ -64,7 +64,7 @@ function fixture(t, options = {}) {
 
 for (const action of [
     { name: 'nav_logout', reason: 'logout', method: 'post', url: '/user_logout' },
-    { name: 'nav_switch_account', reason: 'switch-account', method: 'get', url: '/account/10' },
+    { name: 'nav_switch_account', reason: 'switch-account', method: 'post', url: '/d/class-a/account/10' },
 ]) {
     it(`cancelling ${action.reason} in the classroom host leaves the session and iframe unchanged`, async (t) => {
         const f = fixture(t, { parentOrigin: 'https://onebyone.test' });

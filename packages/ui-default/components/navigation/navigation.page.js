@@ -38,7 +38,7 @@ async function handlerSwitchAccount(ev) {
   if (!target) return;
   try {
     if (!lessonExitEvent('onebyone:lesson-before-exit', 'switch-account', true)) return;
-    const res = await request.get(`/account/${target._id}`);
+    const res = await request.post(`/d/${encodeURIComponent(UiContext.domainId)}/account/${target._id}`);
     if (res.url) window.location.href = res.url;
     else window.location.reload();
   } catch (error) {

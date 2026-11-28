@@ -7,6 +7,7 @@ const path = require('node:path');
 
 const root = path.resolve(__dirname, '..');
 const fixtureMode = process.env.CLASS_CHAT_SOLUTION_FIXTURE === '1';
+const characterOrder = String.raw`\texttt{e}\lt \texttt{g}\lt \texttt{p} \lt \texttt{s}`;
 
 function startFixture() {
     const Module = require('node:module');
@@ -63,6 +64,9 @@ function startFixture() {
                 const pid = await problems.add(domainId, 'EXPLAIN1', '逐步分析加法',
                     '## 题目描述\n\n输入一个整数，输出它加一的结果。\n\n## 输入格式\n\n一个整数。\n\n## 输出格式\n\n一个整数。', teacherUid,
                     ['顺序结构'], { config: { type: 'default', langs: ['py.py3', 'cc.cc14'] } });
+                const characterOrderPid = await problems.add(domainId, 'CHARORDER', '字符排序',
+                    '来源：GESP Python 四级 2024 年 12 月编程题 2。\n\n## 题目描述\n\n'
+                    + `- 字符 $t_i$ 的大小关系与其在字母表中的顺序一致，例如 $${characterOrder}$。`, teacherUid);
                 process.on('message', async (request) => {
                     if (request?.type !== 'inspect-solution-records') return;
                     try {
@@ -81,7 +85,7 @@ function startFixture() {
                 const response = await agent.get(`/d/${domainId}/p/${pid}`);
                 assert.equal(response.status, 200, response.text.slice(0, 600));
                 clearTimeout(timeout);
-                console.log(`SOLUTION_APP_READY ${JSON.stringify({ origin, domainId, pid, teacherUid, studentUid, otherUid,
+                console.log(`SOLUTION_APP_READY ${JSON.stringify({ origin, domainId, pid, characterOrderPid, teacherUid, studentUid, otherUid,
                     teacher: 'solution_teacher', student: 'solution_student', other: 'solution_other', password, testHome })}`);
             })().catch((error) => { console.error(error.stack); process.exit(1); });
         }
@@ -262,6 +266,64 @@ else {
     }
     const problemPath = () => `/d/${fixture.domainId}/p/${fixture.pid}`;
     const chatPath = () => `/d/${fixture.domainId}/class-chat`;
+    it('opens the control panel and switches to a learner selected by exact username without another password prompt', async () => {
+        const { page, context } = await participant('teacher');
+        const sudoRequests = [];
+        page.on('request', (request) => {
+            if (new URL(request.url()).pathname.endsWith('/user/sudo')) sudoRequests.push(request.url());
+        });
+        try {
+            await page.goto(`${fixture.origin}/d/${fixture.domainId}/`, { waitUntil: 'domcontentloaded' });
+            const app = page.frameLocator('iframe[data-platform-page]');
+            await app.locator('a.nav__item[href*="/manage/training-dashboard"]').click();
+            await app.locator('[data-training-dashboard]').waitFor();
+            await app.locator('a.nav__profile-link').click();
+            await app.locator('[name="nav_switch_account"]').click();
+            await app.locator('.textbox-container input').fill(fixture.student);
+            await app.locator('.user-select__uname').filter({ hasText: fixture.student }).click();
+            const [switched] = await Promise.all([
+                page.waitForResponse((response) => response.request().method() === 'POST'
+                    && new URL(response.url()).pathname === `/d/${fixture.domainId}/account/${fixture.studentUid}`),
+                app.locator('[data-action="ok"]').click(),
+            ]);
+            assert.equal(switched.status(), 200);
+            await app.locator('a.nav__profile-link').filter({ hasText: fixture.student }).waitFor();
+            assert.deepEqual(sudoRequests, []);
+        } finally {
+            await context.close();
+        }
+    });
+    it('renders the character ordering formula in the teacher workspace, the delivered solution and the original chat snapshot', async () => {
+        const teacher = await participant('teacher'); const student = await participant('student');
+        const endpoint = `${fixture.origin}${chatPath()}`;
+        const code = 'print("$t_i$")';
+        const snapshot = await student.context.request.post(endpoint, { data: {
+            operation: 'send', clientId: 'math-snapshot', peerUid: fixture.teacherUid,
+            snapshot: { domainId: fixture.domainId, pid: fixture.characterOrderPid, code, lang: 'py.py3' },
+        } });
+        assert.equal(snapshot.status(), 200, await snapshot.text());
+        const { message: source } = await snapshot.json();
+        const solution = await teacher.context.request.post(endpoint, { data: {
+            operation: 'solutionSend', snapshotId: source.id, clientId: 'math-solution',
+            content: { code, lang: 'py.py3', annotations: { version: 1, text: [], code: [], ink: [] } },
+        } });
+        assert.equal(solution.status(), 200, await solution.text());
+        const { message: delivered } = await solution.json();
+        for (const [viewer, url, selector] of [
+            [teacher, `${endpoint}/solution/${source.id}`, '.teaching-solution__statement'],
+            [student, new URL(delivered.solution.url, fixture.origin).href, '.teaching-solution__statement'],
+            [student, `${endpoint}/snapshot/${source.id}`, '.chat-snapshot__statement'],
+        ]) {
+            await viewer.page.goto(url, { waitUntil: 'domcontentloaded' });
+            const frame = await activeFrame(viewer.page, selector);
+            const item = frame.locator(`${selector} li`);
+            await item.locator('.katex-html').nth(1).waitFor({ state: 'visible', timeout: 7000 });
+            assert.equal(await item.locator('.katex-html').count(), 2);
+            assert.equal(await item.locator('.katex-html').nth(1).textContent(), 'e<g<p<s');
+            assert.equal(await item.locator('.katex-error').count(), 0);
+            assert.equal(await frame.locator('[data-solution-code],[data-chat-snapshot-code]').textContent(), code);
+        }
+    });
     function inspectRecords() {
         const requestId = Math.random().toString(36).slice(2);
         return new Promise((resolve, reject) => {

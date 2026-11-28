@@ -1,4 +1,6 @@
 /* eslint-disable react-refresh/only-export-components */
+import type { AutoCompleteHandle } from '@hydrooj/components';
+import type { Udoc } from 'hydrooj/src/interface';
 import $ from 'jquery';
 import React from 'react';
 import ReactDOM from 'react-dom/client';
@@ -165,8 +167,7 @@ export async function prompt<T extends string, R extends Record<T, Field>>(title
 
   const Component = () => {
     const [values, setValues] = React.useState(defaultValues);
-    const [selected, setSelected] = React.useState<Partial<Result<T, R>>>({});
-    const refs = React.useRef<Partial<Record<T, React.RefObject<any>>>>({});
+    const refs = React.useRef<Record<string, AutoCompleteHandle<Udoc> | null>>({});
 
     React.useEffect(() => {
       valueCache = values;
@@ -216,17 +217,14 @@ export async function prompt<T extends string, R extends Record<T, Field>>(title
                 data-autofocus={field.autofocus}
                 multi={field.multi}
                 ref={(el) => { refs.current[name] = el; }}
-                selectedKeys={selected[name]
-                  ? (field.multi
-                    ? String(selected[name]).split(',').filter(Boolean)
-                    : [selected[name].toString()])
-                  : []}
-                onChange={(e) => {
-                  if (e === selected[name]) return;
-                  const items = refs.current[name].getSelectedItems();
+                onChange={(query) => {
+                  const picker = refs.current[name];
+                  const items = picker.getSelectedItems();
                   const extract = (v) => (field.type === 'username' ? v?.uname : field.type === 'userId' ? v?._id : v);
-                  setValues({ ...values, [name]: field.multi ? items.map(extract) : extract(items[0]) });
-                  setSelected({ ...selected, [name]: e });
+                  // Typing also fires onChange. Only accept an item that still matches the input.
+                  const value = field.multi ? items.map(extract)
+                    : query === picker.getSelectedItemKeys()[0] ? extract(items[0]) : undefined;
+                  setValues((current) => ({ ...current, [name]: value }));
                 }}
               />}
               {field.type === 'domain' && <DomainSelectAutoComplete

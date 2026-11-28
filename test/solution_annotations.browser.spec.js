@@ -414,6 +414,37 @@ it('restoring legacy drafts drops bare arrows but retains explicitly opened and 
     }
 });
 
+it('reattaches a legacy note after typesetting without guessing between repeated quotes', async (t) => {
+    const { page, errors } = await pageFixture(t, false);
+    const tex = String.raw`\texttt{e}\lt \texttt{g}\lt \texttt{p} \lt \texttt{s}`;
+    const rendered = require('katex').renderToString(tex);
+    const result = await page.evaluate(({ tex, rendered }) => {
+        annotations.dispose();
+        const statement = document.querySelector('#statement');
+        statement.innerHTML = '<p>读题</p><p id="math"></p><p><strong>排序后拼接</strong></p><p>输入</p><p>输入</p>';
+        const math = statement.querySelector('#math');
+        math.textContent = `$${tex}$`;
+        const old = statement.textContent;
+        const mark = (id, quote, start) => ({ id, key: 'statement', quote, start, end: start + quote.length,
+            noteOpen: true, text: '老师批注', offsetX: 0, offsetY: 32 });
+        const initial = { version: 1, code: [], ink: [], text: [
+            mark('after_math', '排序后拼接', old.indexOf('排序后拼接')),
+            mark('ambiguous', '输入', old.lastIndexOf('输入')),
+            mark('unrelated', '读题', 1),
+        ] };
+        math.innerHTML = rendered;
+        window.annotations = SolutionAnnotations.attachSolutionAnnotations({ root: document.querySelector('#workspace'), editable: false, initial });
+        const note = (id) => document.querySelector(`[data-share-annotation-id="${id}"]`);
+        const selection = note('after_math').querySelector('[data-share-annotation-selection]').getBoundingClientRect();
+        const target = statement.querySelector('strong').getBoundingClientRect();
+        return { visible: !note('after_math').hidden, aligned: Math.abs(selection.top - target.top) < 2 && Math.abs(selection.left - target.left) < 2,
+            ambiguousHidden: note('ambiguous').hidden, unrelatedHidden: note('unrelated').hidden,
+            preserved: JSON.stringify(annotations.serialize().text) === JSON.stringify(initial.text) };
+    }, { tex, rendered });
+    assert.deepEqual(result, { visible: true, aligned: true, ambiguousHidden: true, unrelatedHidden: true, preserved: true });
+    assert.deepEqual(errors, []);
+});
+
 it('private workspaces can annotate statement text, keep multiple notes, and replay on a differently wrapped read-only page', async (t) => {
     const { page, errors } = await pageFixture(t);
     await selectText(page, '#paragraph strong');

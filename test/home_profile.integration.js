@@ -61,6 +61,101 @@ async function run() {
     const save = (body) => student.post(url).set('Accept', 'application/json').send(body);
     const account = () => users.getById(domainId, studentId);
 
+    await check('A signed-in administrator can open the control panel and student list without elevating the session', async () => {
+        const prefix = `/d/${domainId}/manage`;
+        for (const path of [prefix, `${prefix}/dashboard`]) {
+            const entry = await admin.get(path);
+            status(entry, 302);
+            assert.equal(entry.headers.location, `${prefix}/training-dashboard`);
+        }
+        for (const view of ['training-dashboard', 'users']) {
+            const page = await admin.get(`${prefix}/${view}`).set('Accept', 'text/html');
+            status(page, 200);
+            assert(page.text.includes('profile_student'));
+            denied(await student.get(`${prefix}/${view}`));
+            if (view === 'users') {
+                assert(page.text.includes('data-verify-student-details'));
+                assert(!page.text.includes('profile-student@example.test'), 'Private fields must also stay out of roster HTML and search attributes');
+            }
+        }
+        const roster = (await admin.get(`${prefix}/users`).set('Accept', 'application/json')).body;
+        const learner = roster.students.find((item) => item.uid === studentId);
+        assert.deepEqual(Object.keys(learner).sort(), ['acceptedCount', 'avatarUrl', 'dailyQuizEnabled', 'displayName',
+            'domainIds', 'domainNames', 'searchText', 'studentLevel', 'submitCount', 'uid', 'uname']);
+        assert(!JSON.stringify(roster).includes('profile-student@example.test'));
+        assert.match((await admin.get(`${prefix}/config`)).headers.location, /\/user\/sudo$/);
+        const inspector = supertest.agent(httpServer);
+        status(await inspector.post('/login').send({ uname: 'profile_teacher', password: 'LocalTest123!' }), 302);
+        const detail = await inspector.get(`${prefix}/users?uid=${studentId}&tab=profile`);
+        assert.match(detail.headers.location, /\/user\/sudo$/);
+        const verified = await inspector.post(detail.headers.location).send({ password: 'LocalTest123!' });
+        status(verified, 302);
+        const destination = new URL(verified.headers.location, 'http://localhost');
+        assert.equal(destination.pathname, `${prefix}/users`);
+        assert.equal(destination.searchParams.get('uid'), String(studentId));
+        assert.equal(destination.searchParams.get('tab'), 'profile');
+        const privateProfile = await inspector.get(verified.headers.location).set('Accept', 'application/json');
+        status(privateProfile, 200);
+        assert.equal(privateProfile.body.selectedStudent.mail, 'profile-student@example.test');
+    });
+    await check('A same-origin account switch accepts a managed learner, records the actor and preserves step-up for other targets', async () => {
+        const preview = supertest.agent(httpServer);
+        status(await preview.post('/login').send({ uname: 'profile_teacher', password: 'LocalTest123!' }), 302);
+        const origin = `http://127.0.0.1:${httpServer.address().port}`;
+        const switchPath = (uid) => `/d/${domainId}/account/${uid}`;
+        const switchStudent = (agent, uid) => agent.post(switchPath(uid)).set('Origin', origin).set('Accept', 'application/json');
+        denied(await switchStudent(student, otherId));
+        denied(await preview.post(switchPath(studentId)).set('Origin', 'https://other.example.test'));
+        denied(await preview.post(switchPath(studentId)));
+        const expired = supertest.agent(httpServer);
+        const login = await expired.post('/login').send({ uname: 'profile_teacher', password: 'LocalTest123!' });
+        const sid = login.headers['set-cookie'].map((value) => /^sid=([^;]+)/.exec(value)?.[1]).find(Boolean);
+        assert(sid);
+        await tokens.coll.updateOne({ _id: sid }, { $set: { expireAt: new Date(Date.now() - 1) } });
+        assert(await tokens.get(sid, tokens.TYPE_SESSION), 'session document exists before TTL cleanup');
+        const expiredSwitch = await switchStudent(expired, studentId);
+        assert.match(expiredSwitch.body.url, /\/login\?redirect=/);
+        assert(!(await tokens.getSessionListByUid(studentId)).some((item) => item.sudoUid === adminId));
+        assert.match((await preview.get(switchPath(studentId))).headers.location, /\/user\/sudo$/);
+        assert.match((await switchStudent(preview, adminId)).body.url, /\/user\/sudo$/);
+        const workspace = require('../packages/hydrooj/src/model/workspace').default;
+        const foreign = await workspace.create('other-profile-class', 'Other classroom', otherId);
+        await domains.add('other-profile-domain', otherId, 'Other domain', '', foreign._id);
+        const foreignUid = await users.createInDomain('other-profile-domain', 'other-space@example.test', 'other_space', 'LocalTest123!');
+        assert.match((await switchStudent(preview, foreignUid)).body.url, /\/user\/sudo$/);
+        const guarded = supertest.agent(httpServer);
+        status(await guarded.post('/login').send({ uname: 'profile_teacher', password: 'LocalTest123!' }), 302);
+        const challenge = await switchStudent(guarded, otherId);
+        assert.match(challenge.body.url, /\/user\/sudo$/);
+        status(await guarded.get(challenge.body.url), 200);
+        const confirmation = await guarded.post(challenge.body.url).send({ password: 'LocalTest123!' });
+        status(confirmation, 200);
+        const form = new JSDOM(confirmation.text).window.document.querySelector('form');
+        assert.equal(form.method, 'post');
+        assert.equal(form.getAttribute('action'), switchPath(otherId));
+        const resumed = await guarded.post(form.getAttribute('action')).set('Origin', origin)
+            .send(Object.fromEntries([...form.querySelectorAll('[name]')].map((input) => [input.name, input.value])));
+        status(resumed, 302);
+        assert((await tokens.getSessionListByUid(otherId)).some((item) => item.sudoUid === adminId));
+        await domains.setUserInDomain(scratchId, studentId, { join: true, role: 'root', blockedByStudentManagement: true });
+        assert.match((await switchStudent(preview, studentId)).body.url, /\/user\/sudo$/);
+        await domains.setUserInDomain(scratchId, studentId, { join: true, role: 'default', blockedByStudentManagement: false });
+        const result = await switchStudent(preview, studentId).set('Referer', `${origin}/d/${domainId}/manage/users`);
+        status(result, 200);
+        assert.equal(result.body.url, `/d/${domainId}/user/${studentId}`);
+        const landing = await preview.get(result.body.url);
+        status(landing, 200);
+        const page = new JSDOM(landing.text);
+        assert.equal(page.window.document.querySelector('.nav__profile-link').getAttribute('href'), result.body.url);
+        assert(page.window.document.querySelector('.profile-header__contact-bar a[href$="/home/profile"]'));
+        page.window.close();
+        const session = (await tokens.getSessionListByUid(studentId)).find((item) => item.sudoUid === adminId);
+        assert(session && !session.sudo && !session.sudoArgs);
+        const log = require('../packages/hydrooj/src/model/oplog');
+        assert(await log.coll.findOne({ operator: adminId, type: 'user.switchAccount', uid: studentId }));
+        assert.match((await preview.get(`/d/${domainId}/home/security`)).headers.location, /\/user\/sudo$/);
+    });
+
     await check('The dedicated profile form works in both OJ and Scratch classrooms', async () => {
         for (const id of [domainId, scratchId]) {
             const response = await student.get(`/d/${id}/home/profile`).set('Accept', 'text/html');

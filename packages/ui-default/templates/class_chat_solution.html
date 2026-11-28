@@ -16,7 +16,7 @@
     <div class="teaching-solution__grid">
       <section class="teaching-solution__card teaching-solution__problem">
         <div class="teaching-solution__bar"><h2>题目</h2><span>#{{ snapshot.pid }}</span></div>
-        <article class="teaching-solution__statement typo" data-solution-annotation-text="statement">{{ snapshot.content|content(handler.user.viewLang or 'zh', snapshot.html)|safe }}</article>
+        <article class="teaching-solution__statement typo richmedia" data-solution-annotation-text="statement">{{ snapshot.content|content(handler.user.viewLang or 'zh', snapshot.html)|safe }}</article>
       </section>
       <section class="teaching-solution__card teaching-solution__code-card">
         <div class="teaching-solution__bar"><h2>{% if canEdit %}讲解代码{% else %}老师的代码{% endif %}</h2><span data-solution-language>{{ snapshot.lang }}</span><span class="teaching-solution__status" data-solution-status role="status" aria-live="polite">正在准备编辑器…</span></div>

@@ -164,6 +164,10 @@ export function bindStudentManagement(doc: Document) {
   }
   async function switchStudent(url: URL, push = true, alreadyConfirmed = false) {
     if (!alreadyConfirmed && !guard()) return false;
+    if (root.hasAttribute('data-verify-student-details') && url.searchParams.has('uid')) {
+      navigateConfirmed(url);
+      return true;
+    }
     const previous = currentUrl;
     switching = true;
     host.setAttribute('aria-busy', 'true');

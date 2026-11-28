@@ -141,17 +141,13 @@ it('renders only for teachers and administrators and stays outside the transform
     assert(layout.indexOf('partials/teacher_assistant.html') > layout.indexOf('{% block body %}'));
 });
 
-it('offers a separate read-only learner view only to teachers with classroom sharing permission', () => {
-    const permitted = { enabled: true, canTeach: true };
-    const html = render({ liveShare: permitted });
-    assert.match(html, /data-live-observe-open/);
-    assert.match(html, /学员画面/);
-    assert.match(html, /只看页面，不打断操作/);
-    assert.match(html, /data-live-share-open/);
-    assert.match(html, /data-teacher-broadcast-open/);
-    assert(!render({ liveShare: { enabled: true, canTeach: false } }).includes('data-live-observe-open'));
-    for (const role of ['student', 'guest', 'workspace-assistant']) {
-        assert(!render({ role, liveShare: permitted }).includes('data-live-observe-open'));
+it('shows teaching and demonstration controls without a separate learner observation entry', () => {
+    const liveShare = { enabled: true, canTeach: true };
+    for (const role of ['teacher', 'admin', 'workspace-teacher']) {
+        const html = render({ role, liveShare });
+        assert.doesNotMatch(html, /data-live-observe-open|只看页面，不打断操作/);
+        assert.match(html, /data-live-share-open/);
+        assert.match(html, /data-teacher-broadcast-open/);
     }
 });
 

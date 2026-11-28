@@ -98,7 +98,7 @@ async function run() {
         assert.equal((await daily.getPolicy(studentId)).enabled, false);
     });
     // Exercise the ordinary sudo flow rather than changing session state directly.
-    status(await admin.get('/manage/users'), 302);
+    status(await admin.get(url), 302);
     status(await admin.post('/user/sudo').send({ password: 'LocalTest123!' }), 302);
 
     await check('Management defaults off and includes joined-domain catalog without private answers', async () => {
