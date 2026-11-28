@@ -7,12 +7,41 @@ import {
     createLoginCode, getClassFlowTeacher, redeemLoginCode, requireClassFlowConfig, verifyServiceClient,
 } from '../model/classflow';
 import { classFlowCreatedAccount, classFlowStudentTarget, createClassFlowStudent, TargetChanged } from '../model/classflow_student_creation';
+import domain from '../model/domain';
 import user from '../model/user';
+import workspace from '../model/workspace';
 import { Handler, requireSudo, Types } from '../service/server';
 
-function isClassFlowSession(h: Handler) {
-    return h.session._id && h.session.uid === h.user._id && !h.session.sudoUid && h.session.scope === PERM.PERM_ALL.toString()
+function isClassFlowBrowserSession(h: Handler) {
+    return h.session._id && h.session.uid === h.user._id && h.session.scope === PERM.PERM_ALL.toString()
         && !h.request.headers.authorization && h.request.query.sid === undefined;
+}
+
+function isClassFlowSession(h: Handler) {
+    return isClassFlowBrowserSession(h) && !h.session.sudoUid;
+}
+
+async function canReadCalendar(h: Handler) {
+    if (!isClassFlowBrowserSession(h) || !h.user.hasPriv(PRIV.PRIV_USER_PROFILE)) return false;
+    if (!h.session.sudoUid) return true;
+    if (!classFlowConfig()) return false;
+    // An authorized teacher may preview the student's own read-only calendar.
+    // Recheck the original teacher's roster and actual classroom membership,
+    // since the browser can navigate to a different classroom after switching.
+    const teacher = await getClassFlowTeacher(h.session.sudoUid).catch((error) => {
+        if (error instanceof AccessDeniedError) return null;
+        throw error;
+    });
+    const learner = teacher?.students.find((student) => student.uid === h.user._id);
+    if (!learner) return false;
+    const classroom = await domain.get(learner.domainId);
+    if (!classroom) return false;
+    // Legacy accounts may be registered directly in the system (Python) domain.
+    // Its account-management scope includes these learners, as the native
+    // administrator roster does. Ordinary classrooms use the switch scope.
+    return classroom._id === 'system'
+        ? workspace.canManageLegacyStudentAccount(h.session.sudoUid, h.user._id)
+        : !!await workspace.getStudentSwitchDomain(h.session.sudoUid, h.user._id, classroom);
 }
 
 class ClassFlowBrowserHandler extends Handler {
@@ -72,7 +101,7 @@ class Authorize extends ClassFlowBrowserHandler {
 class MySchedule extends ClassFlowBrowserHandler {
     async get() {
         this.response.type = 'application/json';
-        if (!isClassFlowSession(this) || !this.user.hasPriv(PRIV.PRIV_USER_PROFILE)) throw new AccessDeniedError();
+        if (!await canReadCalendar(this)) throw new AccessDeniedError();
         const { month } = this.request.query;
         if (Object.keys(this.request.query).some((key) => key !== 'month')
             || (month !== undefined && (typeof month !== 'string' || !/^20\d{2}-(?:0[1-9]|1[0-2])$/.test(month)))) {

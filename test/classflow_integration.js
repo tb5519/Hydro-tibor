@@ -42,6 +42,13 @@ async function run() {
     const otherPupil = await users.createInDomain('class-c', 'otherpupil@test.invalid', 'other_pupil', password);
     if (serve) {
         await users.setById(teacher, { regat: new Date(0) });
+        const previewAdmin = await account('schedule_preview_admin');
+        await users.setSuperAdmin(previewAdmin);
+        await workspaces.addMember(workspace._id, previewAdmin, 'admin');
+        const contests = require('../packages/hydrooj/src/model/contest');
+        const now = Date.now();
+        await contests.add('class-a', '学员练习周赛', '', teacher, 'oi',
+            new Date(now - 3600000), new Date(now + 24 * 3600000), [], false, { pinned: true });
         const newTeacher = await account('new_schedule_teacher');
         await workspaces.create('new-schedule', '新老师课表', newTeacher);
         await domains.add('classnew', newTeacher, '新老师课堂', '', 'new-schedule');
@@ -50,7 +57,8 @@ async function run() {
         const mongo = require('../packages/hydrooj/src/service/db').default;
         const mongoUri = 'mongodb://' + mongo.client.options.hosts[0].toString() + '/' + mongo.db.databaseName;
         console.log('CLASSFLOW_FIXTURE_READY ' + JSON.stringify({ origin: issuer, mongoUri, oldTeacher: { uid: teacher, uname: 'schedule_owner', workspace: 'schedule',
-            domain: 'class-a', pupils: [pupil, second] }, newTeacher: { uid: newTeacher, uname: 'new_schedule_teacher', workspace: 'new-schedule',
+            domain: 'class-a', pupils: [pupil, second] }, previewAdmin: { uid: previewAdmin, uname: 'schedule_preview_admin' },
+            newTeacher: { uid: newTeacher, uname: 'new_schedule_teacher', workspace: 'new-schedule',
             domain: 'classnew' }, password }));
         return;
     }
@@ -150,6 +158,13 @@ async function run() {
     await domains.setUserRole('classic', legacyTeacher, 'root', true);
     await users.setById(legacyTeacher, { regat: new Date(0) });
     const legacyPupil = await users.createInDomain('classic', 'legacy@test.invalid', 'legacy_pupil', password);
+    await domains.add('legacy-alt', legacyOwner, '另一课堂', '');
+    await domains.setUserInDomain('legacy-alt', legacyPupil, { join: true, role: 'default' });
+    const systemPupil = await account('system_calendar_pupil');
+    await workspaces.addMember('tang', legacyOwner, 'teacher');
+    await require('./helpers/classflow_student_calendar').checkPreview({ request, httpServer, users, teacherUid: legacyOwner,
+        pupilUid: legacyPupil, systemPupilUid: systemPupil, password, secret, params });
+    await workspaces.collMember.deleteOne({ workspaceId: 'tang', uid: legacyOwner });
     assert.deepEqual(status(await roster(legacyTeacher), 200).body.students.map((s) => s.uid), [legacyPupil]);
     const localTeacher = request.agent(httpServer);
     await localTeacher.post('/login').send({ uname: 'legacy_classroom_teacher', password });

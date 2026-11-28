@@ -23,7 +23,7 @@ const schedule = (month, lessons = []) => ({ available: true, month, nextLesson:
 
 function fixture(t) {
     const dom = new JSDOM('<div data-course-strip><a href="/contest">进入比赛</a>' + template + '</div>',
-        { runScripts: 'outside-only', url: 'https://school.test/' });
+        { runScripts: 'outside-only', pretendToBeVisual: true, url: 'https://school.test/' });
     t.after(() => dom.window.close());
     const { window } = dom;
     const doc = window.document;
@@ -34,6 +34,7 @@ function fixture(t) {
         assert.equal(options.credentials, 'same-origin');
         assert.equal(new URL(url).pathname, '/d/class-a/classflow/my-schedule');
         pending.push({ month: new URL(url, window.location.href).searchParams.get('month'), fail: reject,
+            denied() { resolve({ ok: false, status: 403 }); },
             ok(data) { resolve({ ok: true, headers: new Map([['Content-Type', 'application/json']]), json: async () => data }); } });
     });
     const dialog = get('dialog');
@@ -103,10 +104,74 @@ test('groups overnight lessons by Beijing day and drops private results on brows
     assert.equal(f.open.hidden, true);
     assert.equal(f.dialog.open, false);
     assert.equal(f.get('[data-course-lessons]').children.length, 0);
+    assert.equal(f.get('[data-course-time]').textContent, '');
+    const requestCount = f.pending.length;
+    f.window.dispatchEvent(new f.window.Event('online'));
+    assert.equal(f.pending.length, requestCount);
     const event = new f.window.Event('pageshow');
     Object.defineProperty(event, 'persisted', { value: true });
     f.window.dispatchEvent(event);
     f.pending.at(-1).ok({ available: false });
     await task();
     assert.equal(f.open.hidden, true);
+});
+
+test('recovers from the first home request failure without a browser reload', async (t) => {
+    const f = fixture(t);
+    f.pending[0].fail(new Error('offline'));
+    await task();
+    assert.equal(f.open.hidden, true);
+    // A failed initial request has no visible button yet. Retry once on its
+    // own, and retry immediately when browser connectivity returns.
+    const until = Date.now() + 2500;
+    while (f.pending.length < 2 && Date.now() < until) {
+        await new Promise((resolve) => setTimeout(resolve, 30));
+    }
+    assert.equal(f.pending.length, 2);
+    f.pending[1].fail(new Error('still offline'));
+    await task();
+    f.window.dispatchEvent(new f.window.Event('online'));
+    assert.equal(f.pending.length, 3);
+    const request = f.pending[2];
+    request.ok({ ...schedule(request.month), nextLesson: {
+        startAt: request.month + '-05T07:30:00Z', endAt: request.month + '-05T08:00:00Z', title: '一对一课程',
+    } });
+    await task();
+    assert.equal(f.open.hidden, false);
+    assert.equal(f.get('[data-course-time]').textContent, '15:30');
+    f.open.click();
+    f.pending.at(-1).ok(schedule(request.month));
+    await task();
+    f.get('[data-month-next]').click();
+    const next = f.pending.at(-1);
+    next.fail(new Error('offline again'));
+    await task();
+    f.window.dispatchEvent(new f.window.Event('online'));
+    assert.equal(f.pending.at(-1).month, next.month);
+    f.pending.at(-1).ok(schedule(next.month));
+    await task();
+    const chosenDate = next.month + '-10';
+    f.get('[data-date="' + chosenDate + '"]').click();
+    const count = f.pending.length;
+    f.window.dispatchEvent(new f.window.Event('online'));
+    assert.equal(f.pending.length, count);
+    assert.equal(f.get('[data-date="' + chosenDate + '"]').getAttribute('aria-pressed'), 'true');
+});
+
+test('permission revoked clears both the homepage and an open calendar', async (t) => {
+    const f = fixture(t);
+    const month = f.pending[0].month;
+    const lesson = { startAt: month + '-10T02:00:00Z', endAt: month + '-10T03:00:00Z', title: '一对一课程' };
+    f.pending[0].ok({ ...schedule(month, [lesson]), nextLesson: lesson });
+    await task();
+    assert.equal(f.open.hidden, false);
+    f.open.click();
+    assert.equal(f.dialog.open, true);
+    f.pending.at(-1).denied();
+    await task();
+    assert.equal(f.open.hidden, true);
+    assert.equal(f.dialog.open, false);
+    assert.equal(f.get('[data-course-time]').textContent, '');
+    assert.equal(f.get('[data-course-lessons]').children.length, 0);
+    assert.equal(f.open.hasAttribute('aria-label'), false);
 });

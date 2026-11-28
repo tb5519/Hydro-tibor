@@ -5,6 +5,7 @@ const { execFileSync, spawn } = require('node:child_process');
 const fs = require('node:fs');
 const http = require('node:http');
 const https = require('node:https');
+const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const { MongoClient } = require('mongodb');
@@ -12,7 +13,7 @@ const { MongoClient } = require('mongodb');
 const root = path.resolve(__dirname, '..');
 const cf = process.env.CLASSFLOW_CHECKOUT || path.join(root, '../teacher-scheduler-saas');
 const python = process.env.CLASSFLOW_TEST_PYTHON || 'python3';
-const hydroPort = 19401, cfPort = 19402, tlsPort = 19403;
+const hydroPort = +(process.env.CLASSFLOW_PAIR_PORT || 19401), cfPort = hydroPort + 1, tlsPort = hydroPort + 2;
 const hydro = 'https://onebyone.test:' + tlsPort, embed = 'https://schedule.onebyone.test:' + tlsPort;
 const standalone = 'https://classflow.test:' + tlsPort;
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'paired-schedule-'));
@@ -29,7 +30,7 @@ const conf = { ...process.env, CI: 'true', CLASSFLOW_TEST_SERVE: '1', CLASSFLOW_
     CLASSFLOW_SHARED_SECRET: secret, SECRET_KEY: randomBytes(32).toString('hex'), FLASK_ENV: 'development',
     DATABASE_URL: 'sqlite:///' + sqlFile, PYTHONPATH: [cf, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter) };
 const children = [], seen = [];
-let proxy, browser, mongo, lastPage;
+let proxy, testProxy, browser, mongo, lastPage;
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function until(test, label, ms = 45000) {
@@ -62,11 +63,28 @@ async function start() {
     const key = path.join(dir, 'key.pem'), cert = path.join(dir, 'cert.pem');
     execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
         '-subj', '/CN=onebyone.test', '-keyout', key, '-out', cert], { stdio: 'ignore' });
+    const publicRoot = path.join(root, 'packages/ui-default/public');
+    const manifest = JSON.parse(fs.readFileSync(path.join(publicRoot, 'manifest.json'), 'utf8'));
+    const assetTypes = { '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2',
+        '.woff': 'font/woff', '.ttf': 'font/ttf', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg' };
     proxy = https.createServer({ key: fs.readFileSync(key), cert: fs.readFileSync(cert) }, (req, res) => {
         const host = req.headers.host?.split(':')[0];
         const port = host === 'onebyone.test' ? hydroPort : ['schedule.onebyone.test', 'classflow.test'].includes(host) ? cfPort : null;
         if (!port) return res.writeHead(404).end();
         seen.push({ hostname: host, path: req.url.split('?')[0], method: req.method, referer: req.headers.referer });
+        // The production reverse proxy serves prepared static assets directly.
+        // Reproduce that path without injecting or calling UI modules from the test.
+        if (host === 'onebyone.test' && req.method === 'GET') {
+            const requestPath = new URL(req.url, hydro).pathname;
+            const assetPath = (manifest[requestPath.slice(1)] || requestPath).split('?')[0];
+            const file = path.resolve(publicRoot, '.' + assetPath);
+            const type = assetTypes[path.extname(file)];
+            if (type && file.startsWith(publicRoot + path.sep) && fs.existsSync(file) && fs.statSync(file).isFile()) {
+                res.writeHead(200, { 'Content-Type': type });
+                fs.createReadStream(file).pipe(res);
+                return;
+            }
+        }
         const upstream = http.request({ hostname: '127.0.0.1', port, path: req.url, method: req.method,
             headers: { ...req.headers, 'x-forwarded-proto': 'https' } }, (response) => {
             res.writeHead(response.statusCode, response.headers);
@@ -85,8 +103,27 @@ async function start() {
     await until(() => ready(local, /Running on http:\/\/127\.0\.0\.1/), 'ClassFlow startup');
     const result = await until(() => ready(hydroServer, /CLASSFLOW_FIXTURE_READY (\{[^\n]+\})/), 'Hydro fixture startup', 120000);
     const state = JSON.parse(result[1]);
-    browser = await pw.chromium.launch({ headless: true, executablePath, args: ['--no-proxy-server',
+    if (process.env.CLASSFLOW_BROWSER === 'webkit') {
+        // WebKit lacks Chromium's host-resolver-rules. Keep the same three
+        // origins with a local CONNECT relay limited strictly to this fixture.
+        testProxy = http.createServer((req, res) => res.writeHead(404).end());
+        testProxy.on('connect', (req, socket, head) => {
+            const address = new URL('https://' + req.url);
+            if (!['onebyone.test', 'schedule.onebyone.test', 'classflow.test'].includes(address.hostname)
+                || +address.port !== tlsPort) return socket.destroy();
+            const upstream = net.connect(tlsPort, '127.0.0.1', () => {
+                socket.write('HTTP/1.1 200 Connection established\r\n\r\n');
+                if (head.length) upstream.write(head);
+                socket.pipe(upstream).pipe(socket);
+            });
+            upstream.on('error', () => socket.destroy());
+            socket.on('error', () => upstream.destroy());
+        });
+        await new Promise((resolve) => testProxy.listen(0, '127.0.0.1', resolve));
+        browser = await pw.webkit.launch({ headless: true, proxy: { server: 'http://127.0.0.1:' + testProxy.address().port } });
+    } else browser = await pw.chromium.launch({ headless: true, executablePath, args: ['--no-proxy-server',
         '--host-resolver-rules=MAP onebyone.test 127.0.0.1, MAP schedule.onebyone.test 127.0.0.1, MAP classflow.test 127.0.0.1'] });
+    console.log('Browser', process.env.CLASSFLOW_BROWSER || 'chromium', browser.version());
     mongo = new MongoClient(state.mongoUri);
     await mongo.connect();
     return state;
@@ -124,6 +161,105 @@ async function signIn(page, user, password) {
     await form.locator('button[type=submit]').click();
     await until(async () => (await page.context().cookies(hydro)).some((c) => c.name === 'sid')
         && !page.frames().some((f) => f.url().split('?')[0].endsWith('/login')), 'OneByOne session');
+}
+
+async function checkCalendarHome(state, nativeId) {
+    const lessonStart = JSON.parse(execFileSync(python, ['-c', `
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+import json, sys
+from run import app
+from app.extensions import db
+from app.models.lesson import Lesson
+from app.models.student import Student
+from app.models.enums import LessonStatus
+with app.app_context():
+    local = ZoneInfo('Asia/Shanghai')
+    starts = (datetime.now(local) + timedelta(days=1)).replace(hour=17, minute=30, second=0, microsecond=0, tzinfo=None)
+    st = db.session.get(Student, int(sys.argv[1]))
+    db.session.add(Lesson(teacher_id=st.teacher_id, student_id=st.id, student_name=st.display_name,
+        start_time=starts, end_time=starts+timedelta(hours=1), status=LessonStatus.SCHEDULED, notes='PRIVATE_FIXTURE'))
+    db.session.commit()
+    print(json.dumps(starts.replace(tzinfo=local).timestamp()))
+`, String(nativeId)], { cwd: cf, env: conf, encoding: 'utf8' }));
+    const date = new Date(lessonStart * 1000 + 8 * 3600000).toISOString().slice(0, 10);
+    const domainHome = hydro + '/d/class-a/';
+    const screenshotDir = process.env.CLASSFLOW_HOME_SCREENSHOT_DIR;
+    async function visibleHome(page) {
+        await page.goto(domainHome, { waitUntil: 'domcontentloaded' });
+        return activeFrame(page, async (f) => {
+            if (f.name() !== 'onebyone-platform-page' || !f.url().startsWith(domainHome)) return false;
+            return await f.locator('[data-course-strip][data-course-bound]').count() > 0
+                && await (await f.frameElement()).isVisible();
+        }, 'calendar initialized in the visible platform iframe');
+    }
+    async function hasCard(frame, screenshots = false) {
+        const card = frame.locator('[data-course-open]');
+        await card.waitFor({ state: 'visible', timeout: 12000 });
+        assert.equal(await card.locator('[data-course-time]').innerText(), '17:30');
+        assert.match(await card.innerText(), /下次上课/);
+        const contest = frame.locator('.ui-pinned-contest');
+        await contest.waitFor({ state: 'visible' });
+        const [left, right] = await Promise.all([contest.boundingBox(), card.boundingBox()]);
+        assert(right.x >= left.x + left.width && Math.abs(left.y - right.y) < 2, 'competition and next lesson should share a row');
+        if (screenshots && screenshotDir) await frame.locator('[data-course-strip]').screenshot({ path: path.join(screenshotDir, '课表-回归首页.png') });
+        await card.click();
+        const dialog = frame.locator('[data-course-dialog]');
+        await dialog.waitFor({ state: 'visible' });
+        if (date.slice(0, 7) !== new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 7)) await dialog.locator('[data-month-next]').click();
+        const day = dialog.locator('[data-date="' + date + '"]');
+        await day.waitFor({ state: 'visible' });
+        await day.click();
+        assert.match(await dialog.locator('[data-course-lessons]').innerText(), /17:30.*18:30/);
+        assert(!JSON.stringify(await dialog.locator('[data-course-lessons]').allTextContents()).includes('PRIVATE_FIXTURE'));
+        assert.equal(await dialog.locator('input,textarea,select,[contenteditable],form').count(), 0);
+        if (screenshots && screenshotDir) await dialog.screenshot({ path: path.join(screenshotDir, '课表-回归月历.png') });
+        await dialog.locator('[data-course-close]').click();
+        await dialog.waitFor({ state: 'hidden' });
+    }
+    const pupil = await newPage();
+    await signIn(pupil, 'schedule_pupil', state.password);
+    let failed = 0;
+    const fault = async (route) => {
+        if (!failed++) await route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"temporary"}' });
+        else await route.continue();
+    };
+    // Scope the first failure to the child's real homepage, after the outer
+    // platform's transient preview, so the visible iframe itself must recover.
+    await pupil.route('**/classflow/my-schedule?*', async (route) => {
+        if (route.request().frame().name() === 'onebyone-platform-page') return fault(route);
+        await route.continue();
+    });
+    let frame = await visibleHome(pupil);
+    assert.equal(new URL(await frame.locator('[data-course-open]').getAttribute('data-course-url'), frame.url()).pathname,
+        '/d/class-a/classflow/my-schedule');
+    await hasCard(frame, true);
+    assert(failed > 1, 'visible homepage retried after its first request failed');
+    const ignored = await newPage();
+    await signIn(ignored, 'second_pupil', state.password);
+    const ignoredResponse = ignored.waitForResponse((r) => r.url().includes('/classflow/my-schedule?')
+        && r.frame().name() === 'onebyone-platform-page');
+    frame = await visibleHome(ignored);
+    assert.equal((await ignoredResponse).status(), 200);
+    assert.equal(await frame.locator('[data-course-open]').isVisible(), false);
+    await ignored.context().close();
+    const preview = await newPage();
+    await signIn(preview, state.previewAdmin.uname, state.password);
+    const teacherResponse = preview.waitForResponse((r) => r.url().includes('/classflow/my-schedule?')
+        && r.frame().name() === 'onebyone-platform-page');
+    frame = await visibleHome(preview);
+    assert.equal((await teacherResponse).status(), 200);
+    assert.equal(await frame.locator('[data-course-open]').isVisible(), false);
+    const switched = await frame.evaluate(async (uid) => {
+        const response = await fetch('/d/class-a/account/' + uid, { method: 'POST', headers: { Accept: 'application/json' } });
+        return response.status;
+    }, state.oldTeacher.pupils[0]);
+    assert.equal(switched, 200);
+    frame = await visibleHome(preview);
+    await hasCard(frame);
+    await preview.context().close();
+    await pupil.context().close();
+    console.log('PASS real platform iframe: pinned contest beside personal next lesson, read-only calendar, initial network failure recovery, ignored and teacher own home hidden, authorized student account switch');
 }
 
 async function createFromUnmatchedStudent(ownerPage, otherTeacherPage, mapping, state, nativeId) {
@@ -307,6 +443,7 @@ async function check() {
     assert.equal(delivered.length, 1);
     assert.equal(delivered[0].durationSeconds, 3600);
     assert.equal(delivered[0].domainId, 'class-b');
+    await checkCalendarHome(state, original[0][0]);
     await existing.goto(hydro + '/d/' + state.oldTeacher.domain + '/manage/training-dashboard?student=' + state.oldTeacher.pupils[0], {waitUntil:'domcontentloaded'});
     const dashboard = await formFrame(existing, '[data-study-period=recent] [data-time=class]');
     assert.equal((await dashboard.locator('[data-study-period=recent] [data-time=class]').innerText()).trim(), '1 小时');
@@ -331,6 +468,7 @@ check().catch(async (e) => {
 }).finally(async () => {
     await browser?.close();
     await mongo?.close();
+    testProxy?.close();
     proxy?.closeAllConnections();
     proxy?.close();
     for (const s of children) { if (!s.proc.pid) continue; try { process.kill(-s.proc.pid, 'SIGTERM'); } catch { /* already stopped */ } }

@@ -16,6 +16,7 @@ const timeFormat = new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit',
 const weekFormat = new Intl.DateTimeFormat('zh-CN', { timeZone, weekday: 'short' });
 const firstMonth = '2000-01';
 const lastMonth = '2099-12';
+const retryDelays = [750, 2500, 8000];
 
 function dayKey(date: Date) {
   const parts = dayFormat.formatToParts(date);
@@ -51,6 +52,11 @@ function initializeSchedule(doc: Document, strip: HTMLElement, card: HTMLButtonE
   let month = today().slice(0, 7);
   let selectedDay = '';
   let currentRequest: AbortController | undefined;
+  let retryTimer: number | undefined;
+  let retryAttempts = 0;
+  let failed = false;
+  let active = true;
+  let lastSuccessAt = 0;
   let version = 0;
   let data: Schedule | null = null;
   let lessonsByDay = new Map<string, Lesson[]>();
@@ -155,7 +161,36 @@ function initializeSchedule(doc: Document, strip: HTMLElement, card: HTMLButtonE
     get<HTMLButtonElement>('month-prev').disabled = month <= firstMonth;
     get<HTMLButtonElement>('month-next').disabled = month >= lastMonth;
   }
-  async function load(target: string, keepVisible = false) {
+  function clearSchedule() {
+    data = null;
+    selectedDay = '';
+    lessonsByDay.clear();
+    card.hidden = true;
+    strip.classList.remove('has-schedule');
+    grid.replaceChildren();
+    agenda.replaceChildren();
+    for (const key of ['course-month', 'course-day', 'course-time', 'course-date']) get(key).textContent = '';
+    get('course-label').textContent = '我的课表';
+    card.removeAttribute('aria-label');
+    if (dialog.open) dialog.close();
+  }
+  function cancelRetry() {
+    win.clearTimeout(retryTimer);
+    retryTimer = undefined;
+  }
+  function retryHome() {
+    if (!active || dialog.open || doc.visibilityState === 'hidden' || retryAttempts >= retryDelays.length) return;
+    retryTimer = win.setTimeout(() => {
+      retryTimer = undefined;
+      if (active && card.isConnected && !dialog.open && doc.visibilityState !== 'hidden') {
+        retryAttempts++;
+        void load(today().slice(0, 7), false, true);
+      }
+    }, retryDelays[retryAttempts]);
+  }
+  async function load(target: string, keepVisible = false, automatic = false) {
+    cancelRetry();
+    if (!automatic) retryAttempts = 0;
     currentRequest?.abort();
     const request = new AbortController();
     const id = ++version;
@@ -176,29 +211,50 @@ function initializeSchedule(doc: Document, strip: HTMLElement, card: HTMLButtonE
       const response = await win.fetch(endpoint.href, {
         credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' }, signal: request.signal,
       });
+      if (id !== version || !active || !card.isConnected) return;
+      if (response.status === 401 || response.status === 403 || response.redirected) {
+        failed = false;
+        lastSuccessAt = Date.now();
+        clearSchedule();
+        return;
+      }
       if (!response.ok || !/^application\/json/i.test(response.headers.get('Content-Type') || '')) throw new Error();
       const result: Schedule = await response.json();
       if (id !== version || !card.isConnected) return;
+      if (typeof result.available !== 'boolean'
+        || (result.available && (result.month !== target || !Array.isArray(result.lessons)))) throw new Error();
+      failed = false;
+      retryAttempts = 0;
+      lastSuccessAt = Date.now();
       if (!result.available) {
-        data = null;
-        card.hidden = true;
-        strip.classList.remove('has-schedule');
-        if (dialog.open) dialog.close();
+        clearSchedule();
         return;
       }
-      if (result.month !== target || !Array.isArray(result.lessons)) throw new Error();
       data = result;
       drawCard(data.nextLesson);
       if (dialog.open) drawMonth(data);
     } catch {
-      if (id === version && dialog.open) {
-        status.textContent = '课表暂时无法加载';
-        status.hidden = false;
-        retry.hidden = false;
+      if (id === version && active && card.isConnected) {
+        failed = true;
+        if (dialog.open) {
+          status.textContent = '课表暂时无法加载';
+          status.hidden = false;
+          retry.hidden = false;
+        } else retryHome();
       }
     } finally {
       win.clearTimeout(timeout);
+      if (currentRequest === request) currentRequest = undefined;
     }
+  }
+
+  function refreshOnResume(online = false) {
+    if (!active || !card.isConnected || currentRequest || doc.visibilityState === 'hidden') return;
+    if (dialog.open && !failed) return;
+    if (!failed && Date.now() - lastSuccessAt < 60000) return;
+    if (retryTimer !== undefined && !online) return;
+    const target = dialog.open ? month : today().slice(0, 7);
+    void load(target, dialog.open && data?.month === target);
   }
 
   card.addEventListener('click', () => {
@@ -211,7 +267,10 @@ function initializeSchedule(doc: Document, strip: HTMLElement, card: HTMLButtonE
     void load(now, cached);
   });
   get('course-close').addEventListener('click', () => dialog.close());
-  dialog.addEventListener('close', () => { if (!card.hidden) card.focus(); });
+  dialog.addEventListener('close', () => {
+    if (!card.hidden) card.focus();
+    if (failed && retryTimer === undefined && !currentRequest) retryHome();
+  });
   dialog.addEventListener('click', event => {
     if (event.target === dialog) {
       const box = dialog.getBoundingClientRect();
@@ -235,17 +294,24 @@ function initializeSchedule(doc: Document, strip: HTMLElement, card: HTMLButtonE
   get('month-next').addEventListener('click', () => { void load(shiftMonth(month, 1)); });
   get('month-today').addEventListener('click', () => { selectedDay = today(); void load(today().slice(0, 7)); });
   retry.addEventListener('click', () => { void load(month); });
+  win.addEventListener('online', () => refreshOnResume(true));
+  doc.addEventListener('visibilitychange', () => refreshOnResume());
+  win.addEventListener('focus', () => refreshOnResume());
   win.addEventListener('pagehide', () => {
+    active = false;
     version++;
+    cancelRetry();
     currentRequest?.abort();
-    data = null;
-    selectedDay = '';
-    card.hidden = true;
-    strip.classList.remove('has-schedule');
-    grid.replaceChildren();
-    agenda.replaceChildren();
-    if (dialog.open) dialog.close();
+    currentRequest = undefined;
+    failed = false;
+    lastSuccessAt = 0;
+    clearSchedule();
   });
-  win.addEventListener('pageshow', event => { if (event.persisted) void load(today().slice(0, 7)); });
+  win.addEventListener('pageshow', event => {
+    if (event.persisted) {
+      active = true;
+      void load(today().slice(0, 7));
+    }
+  });
   void load(month);
 }
