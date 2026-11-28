@@ -78,6 +78,31 @@ it('a real teacher refresh preserves unacknowledged code in user-scoped session 
     assert.deepEqual(errors, []);
 });
 
+it('recovers a copied window identity once while retaining the same identity across network reconnections', async (t) => {
+    const { page } = await fixture(t);
+    const before = await page.evaluate(() => sockets[0].sent.find((m) => m.type === 'hello'));
+    await page.evaluate(() => {
+        const socket = sockets.at(-1); socket.readyState = 3;
+        Object.defineProperty(document, 'hasFocus', { value: () => false });
+        socket.dispatchEvent(new CloseEvent('close', { code: 4002 }));
+    });
+    await page.clock.runFor(801);
+    const split = await page.evaluate(() => {
+        const socket = sockets.at(-1); socket.open(); receive({ type: 'ready' });
+        return socket.sent.find((m) => m.type === 'hello');
+    });
+    assert.notEqual(split.tabId, before.tabId, 'a displaced window must never reclaim the occupied id');
+    assert.equal(split.deviceId, before.deviceId);
+    assert.equal(split.activate, false, 'recovering a background window must not move the lesson');
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('onebyone.live-share.tab:2')), split.tabId);
+    await page.evaluate(() => sockets.at(-1).close());
+    await page.clock.runFor(801);
+    const after = await page.evaluate(() => {
+        const socket = sockets.at(-1); socket.open(); return socket.sent.find((m) => m.type === 'hello');
+    });
+    assert.equal(after.tabId, split.tabId);
+});
+
 it('an old ending timeout cannot stop a newly selected learner after the old room ends', async (t) => {
     const { page, start } = await fixture(t);
     await start();

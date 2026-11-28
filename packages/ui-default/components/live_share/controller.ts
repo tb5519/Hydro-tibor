@@ -53,6 +53,10 @@ export function installLiveShare(config: LiveShareConfig, options: {
   try { sessionStorage = window.sessionStorage; localStorage = window.localStorage; } catch { /* Private browser. */ }
   const tabKey = `onebyone.live-share.tab:${uid}`;
   let tabId = identity(sessionStorage, tabKey);
+  function renewTabIdentity() {
+    tabId = randomId();
+    try { sessionStorage?.setItem(tabKey, tabId); } catch { /* Retain the new identity in memory. */ }
+  }
   const deviceKey = `onebyone.live-share.device:${uid}`;
   let deviceId = identity(localStorage, deviceKey);
   let pageId = randomId();
@@ -82,6 +86,7 @@ export function installLiveShare(config: LiveShareConfig, options: {
   } catch { /* Bad saved state is ignored. */ }
   let socket: WebSocket | null = null;
   let ready = false;
+  let activationPending = false;
   let assistActive = false;
   let disposed = false;
   let suspended = false;
@@ -259,7 +264,7 @@ export function installLiveShare(config: LiveShareConfig, options: {
       document.body.style.overflow = saved.overflow;
       for (const [node, inert] of saved.inert) if (node.isConnected) node.inert = inert;
       window.scrollTo(saved.x, saved.y);
-      if (saved.focus?.isConnected) saved.focus.focus({ preventScroll: true });
+      if (saved.focus?.isConnected && windowHasFocus()) saved.focus.focus({ preventScroll: true });
     }
     updateControls();
     window.dispatchEvent(new Event('resize'));
@@ -772,6 +777,7 @@ export function installLiveShare(config: LiveShareConfig, options: {
         if (pendingPageUpdate) transmitCurrentPage();
         else if (announcedPageId !== pageId) sendCurrentPage();
       }
+      if (activationPending) publishWindowState();
       for (const sessionId of closedSessions) send({ type: 'stop', sessionId });
       if (roster) send({ type: 'list' });
       if (config.canTeach && deferredStart) {
@@ -853,11 +859,12 @@ export function installLiveShare(config: LiveShareConfig, options: {
       announcedPageId = pageId;
       helloPageUpdate = pendingPageUpdate;
       send({ type: 'hello', tabId, pageId, pageGrant: config.pageGrant, deviceId,
-        url: contentReady ? currentPageUrl : '', title: currentPageTitle, visible: !document.hidden });
+        url: contentReady ? currentPageUrl : '', title: currentPageTitle, visible: !document.hidden, activate: windowHasFocus() });
+      activationPending = false;
       clearInterval(pulseTimer);
       pulseTimer = window.setInterval(() => {
         if (Date.now() - lastPong > 65000) { ws.close(); return; }
-        if (ws.readyState === WebSocket.OPEN) { ws.send('ping'); send({ type: 'pulse', visible: !document.hidden }); }
+        if (ws.readyState === WebSocket.OPEN) { ws.send('ping'); send({ type: 'pulse', visible: !document.hidden, activate: false }); }
       }, 20000);
     });
     ws.addEventListener('message', (event) => {
@@ -870,6 +877,9 @@ export function installLiveShare(config: LiveShareConfig, options: {
     ws.addEventListener('close', (event: CloseEvent) => {
       if (socket !== ws || disposed) return;
       ready = false; socket = null; pendingStart = 0; clearInterval(pulseTimer); clearTimeout(pageRetryTimer); connected(false);
+      // A copied or restored window can miss the initial BroadcastChannel claim.
+      // Only a confirmed identity collision changes this live document's tab id.
+      if (event.code === 4002 && !suspended) renewTabIdentity();
       if (event.code === 4003) {
         authenticationRevoked = true; clearTimeout(reconnectTimer); saveResume(null); deferredStart = null;
         const connectionId = viewing?.connectionId || viewing?.sessionId;
@@ -1023,9 +1033,16 @@ export function installLiveShare(config: LiveShareConfig, options: {
   }
   on(window, 'offline', () => { ready = false; connected(false); socket?.close(); });
   on(window, 'online', resumeSocket);
+  function windowHasFocus() { return !document.hidden && document.hasFocus(); }
+  function publishWindowState() {
+    const activate = windowHasFocus();
+    if (ready) send({ type: 'pulse', visible: !document.hidden, activate });
+    activationPending = !ready && activate;
+  }
+  on(window, 'focus', publishWindowState);
   on(document, 'visibilitychange', () => {
     if (!document.hidden) resumeSocket();
-    if (ready) send({ type: 'pulse', visible: !document.hidden });
+    publishWindowState();
   });
   function schedulePageRetry() {
     clearTimeout(pageRetryTimer);
@@ -1088,6 +1105,7 @@ export function installLiveShare(config: LiveShareConfig, options: {
     contentReady = nextReady;
     if (!sameDocument || wasReady !== contentReady || previousGrant !== config.pageGrant) {
       sendCurrentPage(); installLocalDrawing();
+      if (contentReady && windowHasFocus()) publishWindowState();
       broadcast?.pageReady();
       updateControls();
     }
@@ -1124,8 +1142,7 @@ export function installLiveShare(config: LiveShareConfig, options: {
       if (data.type === 'claim' && (identityReady || pageId < data.pageId)) {
         tabChannel?.postMessage({ type: 'occupied', tabId, pageId, target: data.pageId });
       } else if (data.type === 'occupied' && data.target === pageId && !identityReady) {
-        tabId = randomId();
-        try { sessionStorage?.setItem(tabKey, tabId); } catch { /* Keep the identity in memory. */ }
+        renewTabIdentity();
       }
     };
     tabChannel.postMessage({ type: 'claim', tabId, pageId });

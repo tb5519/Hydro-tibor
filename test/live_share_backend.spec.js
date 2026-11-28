@@ -425,10 +425,39 @@ describe('teacher broadcast protocol and multi-learner isolation', () => {
         const unrelated = await peer(10, { tabId: 'other-device-tab', deviceId: 'other-device-id' });
         assert.equal(await broadcasts.follow(unrelated, () => {}), null);
         const newTab = await peer(10, { tabId: 'selected-browser-new-tab', serverId: refreshedTeacher.instance.peer.serverId });
-        await broadcasts.follow(newTab, () => {});
+        await broadcasts.follow(newTab, () => {}, undefined, true);
         const moved = await broadcasts.rooms.findOne({ _id: started.sessionId });
         assert.equal(moved.viewers.find((v) => v.uid === 10).tabId, newTab.tabId);
         assert.equal(broadcasts.role(moved, first.instance.peer), null);
+    });
+    it('keeps the teacher view in the focused learner window across visible heartbeats and background reconnections', async () => {
+        const teacher = connection(2); const learner = connection(10); const background = connection(10);
+        const otherTab = 'second-learner-window'; const currentTab = 'tab-10-testing';
+        await hello(teacher, 2, { activate: true }); await hello(learner, 10, { activate: true });
+        await hello(background, 10, { tabId: otherTab, activate: false });
+        await teacher.instance.message({ type: 'broadcast:start', studentUids: [10] }); await settle();
+        const room = await broadcasts.rooms.findOne({ teacherUid: 2, active: true });
+        const owner = async () => (await broadcasts.rooms.findOne({ _id: room._id })).viewers[0].tabId;
+        assert.equal(await owner(), currentTab, 'select the focused learner even when another visible window checked in later');
+
+        await background.instance.cleanup();
+        const replacement = connection(10);
+        await hello(replacement, 10, { tabId: otherTab, activate: false }); await settle();
+        for (const pulse of [ { activate: false }, {} ]) {
+            await replacement.instance.message({ type: 'pulse', visible: true, ...pulse }); await settle();
+            assert.equal(await owner(), currentTab, 'a background or legacy heartbeat cannot take over a visible owner');
+        }
+        assert.equal(learner.sent.some((m) => m.type === 'broadcast:ended'), false);
+        await replacement.instance.message({ type: 'pulse', visible: true, activate: true }); await settle();
+        assert.equal(await owner(), otherTab);
+        assert.equal(learner.sent.filter((m) => m.type === 'broadcast:ended' && m.followed).length, 1);
+        await learner.instance.message({ type: 'pulse', visible: true, activate: false }); await settle();
+        assert.equal(await owner(), otherTab);
+        await learner.instance.message({ type: 'pulse', visible: true, activate: true }); await settle();
+        assert.equal(await owner(), currentTab);
+        const followed = learner.sent.find((m) => m.type === 'broadcast:ended' && m.followed);
+        await learner.instance.onShareEvent({ uid: 10, tabId: currentTab, message: followed });
+        assert.equal(learner.sent.filter((m) => m.type === 'broadcast:ended').length, 1, 'a late handoff cannot tear down the resumed window');
     });
     it('keeps one broadcast while the teacher opens a new tab and returns, without following private pages or another device', async () => {
         const teacher = await peer(2);
@@ -494,7 +523,7 @@ describe('teacher broadcast protocol and multi-learner isolation', () => {
         const teacher = await peer(2); await peer(10);
         const old = await broadcasts.start(teacher, [10], () => {});
         const moved = await peer(10, { tabId: 'learner-new-tab-testing' });
-        await broadcasts.follow(moved, () => {});
+        await broadcasts.follow(moved, () => {}, undefined, true);
         const refreshed = await broadcasts.refresh(old, () => {});
         assert.equal(refreshed.viewers[0].tabId, moved.tabId);
         assert.equal((await broadcasts.rooms.findOne({ _id: old._id })).viewers[0].tabId, moved.tabId);
@@ -1176,7 +1205,7 @@ describe('live share durable session broker', () => {
         const session = await model.startSession(teacher, 10, undefined, () => {});
         const events = []; const emit = (event) => events.push(event);
         const second = await peer(10, { tabId: 'second-tab-testing', pageId: 'second-page-testing', domainId: 'class-b' });
-        const followed = await model.followStudentTab(second, emit);
+        const followed = await model.followStudentTab(second, emit, undefined, true);
         assert.equal(followed._id, session._id); assert.equal(followed.studentTabId, second.tabId);
         assert.equal(followed.pageId, second.pageId); assert.equal(followed.domainId, 'class-b');
         assert.equal(events.find((event) => event.message.type === 'ended').tabId, student.tabId);
@@ -1189,7 +1218,7 @@ describe('live share durable session broker', () => {
         assert.equal(await model.followStudentTab(otherStudent, emit), null);
         await memberships.updateOne({ uid: 10, domainId: 'class-a' }, { $set: { join: false } });
         const removedTab = await peer(10, { tabId: 'removed-domain-tab' });
-        await assert.rejects(model.followStudentTab(removedTab, emit), errorCode('FORBIDDEN'));
+        await assert.rejects(model.followStudentTab(removedTab, emit, undefined, true), errorCode('FORBIDDEN'));
         assert.equal((await model.sessions.findOne({ _id: session._id })).studentTabId, second.tabId);
     });
     it('lists and follows authorized Scratch and personal pages without leaving the selected workspace or device', async () => {
@@ -1202,14 +1231,14 @@ describe('live share durable session broker', () => {
         assert.equal(session.domainId, 'scratch');
         const personal = await peer(10, { tabId: 'personal-tab-testing', pageId: 'personal-page-testing',
             domainId: 'class-b', url: '/d/class-b/home/profile', title: '个人中心' });
-        const followed = await model.followStudentTab(personal, () => {});
+        const followed = await model.followStudentTab(personal, () => {}, undefined, true);
         assert.equal(followed._id, session._id);
         assert.equal(followed.studentTabId, personal.tabId);
         assert.equal(followed.domainId, 'class-b');
         const otherDevice = await peer(10, { tabId: 'device-two-testing', deviceId: 'other-device-testing', url: '/user/10' });
         assert.equal(await model.followStudentTab(otherDevice, () => {}), null);
         const foreign = await peer(10, { tabId: 'foreign-tab-testing', domainId: 'other', workspaceId: 'b', url: '/d/other/home' });
-        await assert.rejects(model.followStudentTab(foreign, () => {}), errorCode('FORBIDDEN'));
+        await assert.rejects(model.followStudentTab(foreign, () => {}, undefined, true), errorCode('FORBIDDEN'));
         assert.equal((await model.sessions.findOne({ _id: session._id })).studentTabId, personal.tabId);
         assert.equal(student.deviceId, personal.deviceId);
     });
@@ -1655,6 +1684,26 @@ describe('live share websocket integration', () => {
         assert.equal(teacher.sent.filter((message) => message.type === 'started').at(-1).pageId, 'recovered-page-1003');
     });
 
+    it('protects the active window against copied tab identities and delayed connection notifications', async () => {
+        const { instance, closed } = connection(10);
+        await hello({ instance }, 10, { activate: true });
+        const duplicate = connection(10);
+        await hello(duplicate, 10, { activate: false, pageId: 'different-copied-page' }); await settle();
+        assert.equal(duplicate.closed.at(-1)?.code, 4002);
+        assert.equal(duplicate.sent.some((m) => m.type === 'ready'), false);
+        assert.equal((await model.livePresence(10, instance.peer.tabId)).connectionId, instance.connectionId);
+        await instance.onShareEvent({ uid: 10, tabId: instance.peer.tabId,
+            message: { type: 'peer-connected', connectionId: 'out-of-date-connection' } });
+        assert.equal(closed.length, 0);
+        const retry = connection(10);
+        await hello(retry, 10, { activate: false, pageId: 'different-copied-page', tabId: 'new-duplicated-tab' }); await settle();
+        assert.ok(retry.sent.some((m) => m.type === 'ready'));
+        assert.equal(closed.length, 0);
+        const reconnect = connection(10);
+        await hello(reconnect, 10, { activate: false }); await settle();
+        assert.ok(reconnect.sent.some((m) => m.type === 'ready'), 'a passive reconnection of the same document keeps its id');
+        assert.equal(closed.at(-1)?.code, 4002);
+    });
     it('an old socket cleanup cannot pause its replacement page', async () => {
         const teacher = connection(2); const oldStudent = connection(10);
         await hello(teacher, 2); await hello(oldStudent, 10);
@@ -1682,3 +1731,9 @@ describe('live share websocket integration', () => {
         assert.equal(student.sent.at(-1).type, 'ended');
     });
 });
+
+if (process.env.LIVE_BROADCAST_WEBKIT === '1') {
+    it('keeps a WebKit learner on the selected share across competing visible-window heartbeats', async (t) => {
+        await require('./helpers/live_broadcast_webkit_tabs')(t, { model, connection, hello, settle });
+    });
+}

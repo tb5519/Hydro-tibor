@@ -12,7 +12,7 @@ import workspace from './workspace';
 export interface SharePresence {
     _id: string; uid: number; tabId: string; pageId: string; connectionId: string; deviceId: string;
     domainId: string; workspaceId: string; url: string; title: string;
-    visible: boolean; canTeach: boolean; connected: boolean; expiresAt: Date; serverId: string;
+    visible: boolean; lastActivatedAt?: Date; canTeach: boolean; connected: boolean; expiresAt: Date; serverId: string;
 }
 interface ShareGrant { _id: string; uid: number; domainId: string; url: string; expiresAt: Date }
 export interface ShareEvent {
@@ -45,6 +45,7 @@ export const grants = db.collection('live.share.grant');
 export const occupancy = db.collection('live.share.occupancy');
 export const opaqueShareId = () => randomBytes(24).toString('hex');
 export const presenceKey = (uid: number, tabId: string) => `${uid}:${tabId}`;
+export const preferredTabOrder = { visible: -1, lastActivatedAt: -1, expiresAt: -1 } as const;
 const profile = (account: any) => account?._id > 1 && (account.priv & PRIV.PRIV_USER_PROFILE) === PRIV.PRIV_USER_PROFILE;
 const systemAdmin = (account: any) => (account.priv & PRIV.PRIV_EDIT_SYSTEM) === PRIV.PRIV_EDIT_SYSTEM;
 const nameOf = (account: any) => String(account.displayName || account.uname || account._id).slice(0, 80);
@@ -210,20 +211,28 @@ export async function renewPageGrant(item: SharePresence, token: string, now = D
     return !!result.matchedCount;
 }
 
-export async function connectPresence(value: Omit<SharePresence, '_id' | 'expiresAt' | 'connected'>, now = Date.now()) {
+export async function connectPresence(value: Omit<SharePresence, '_id' | 'expiresAt' | 'connected'>, now = Date.now(), passive = false) {
     if (await presence.countDocuments({ uid: value.uid, tabId: { $ne: value.tabId }, connected: true,
         expiresAt: { $gt: new Date(now) } }) >= 8) throw new LiveShareError('TOO_MANY_TABS', '打开的学习页面较多，请关闭部分标签页后重试。');
     const item: SharePresence = { ...value, _id: presenceKey(value.uid, value.tabId), connected: true, expiresAt: new Date(now + LIVE_SHARE_LEASE_MS) };
-    await presence.replaceOne({ _id: item._id }, item, { upsert: true });
+    // A background duplicate must split its identity before it can displace the live document.
+    try {
+        await presence.replaceOne({ _id: item._id, ...(passive ? { $or: [
+            { pageId: item.pageId }, { connected: false }, { expiresAt: { $lte: new Date(now) } },
+        ] } : {}) }, item, { upsert: true });
+    } catch (error) {
+        if (passive && error.code === 11000) return null;
+        throw error;
+    }
     return item;
 }
 
-export async function pulsePresence(item: SharePresence, visible: boolean, now = Date.now()) {
-    const updated = await presence.updateOne({ _id: item._id, connectionId: item.connectionId },
-        { $set: { visible, connected: true, expiresAt: new Date(now + LIVE_SHARE_LEASE_MS) } });
+export async function pulsePresence(item: SharePresence, visible: boolean, now = Date.now(), activate = false) {
+    const change = { visible, connected: true, expiresAt: new Date(now + LIVE_SHARE_LEASE_MS),
+        ...(activate && visible ? { lastActivatedAt: new Date(now) } : {}) };
+    const updated = await presence.updateOne({ _id: item._id, connectionId: item.connectionId }, { $set: change });
     if (!updated.matchedCount) throw new LiveShareError('REPLACED', '此标签页已重新连接。');
-    item.visible = visible;
-    item.expiresAt = new Date(now + LIVE_SHARE_LEASE_MS);
+    Object.assign(item, change);
 }
 
 /** A persistent browser host changes its granted page without replacing its connection. */
@@ -252,6 +261,12 @@ export async function disconnectPresence(item: SharePresence) {
 
 export async function livePresence(uid: number, tabId: string, now = Date.now()) {
     return presence.findOne({ _id: presenceKey(uid, tabId), connected: true, expiresAt: { $gt: new Date(now) } });
+}
+
+/** Legacy clients can hand off only after the previous window is gone or hidden. */
+export async function mayTakeOverTab(uid: number, previousTab: string, activate: boolean | undefined, now: number) {
+    if (activate !== undefined) return activate;
+    return !(await livePresence(uid, previousTab, now))?.visible;
 }
 
 export function notifySession(session: ShareSession, emit: Emit) {
@@ -296,7 +311,7 @@ export async function startSession(
     if (mode !== 'assist') throw new LiveShareError('INVALID_MODE', '仅支持共享协助。');
     await apply();
     const tabs = await presence.find({ uid: studentUid, canTeach: false, connected: true, workspaceId: teacher.workspaceId,
-        expiresAt: { $gt: new Date(now) }, ...(tabId ? { tabId } : {}) }).sort({ visible: -1, expiresAt: -1 }).limit(1).toArray();
+        expiresAt: { $gt: new Date(now) }, ...(tabId ? { tabId } : {}) }).sort(preferredTabOrder).limit(1).toArray();
     const student = tabs[0];
     if (!student) throw new LiveShareError('OFFLINE', '学员当前没有在线的平台页面。');
     if (student.serverId !== teacher.serverId) throw new LiveShareError('DIFFERENT_SERVER', '当前共享仅支持同一服务实例，请重新连接后再试。');
@@ -364,11 +379,12 @@ export async function refreshSession(session: ShareSession, emit: Emit, now = Da
 }
 
 /** The authenticated learner may move this room only within the originally selected browser/device. */
-export async function followStudentTab(item: SharePresence, emit: Emit, now = Date.now()) {
+export async function followStudentTab(item: SharePresence, emit: Emit, now = Date.now(), activate?: boolean) {
     if (item.canTeach || !item.visible) return null;
     const session = await sessions.findOne({ studentUid: item.uid, studentDeviceId: item.deviceId, active: true,
         expiresAt: { $gt: new Date(now) } });
     if (!session || session.studentTabId === item.tabId) return null;
+    if (!await mayTakeOverTab(item.uid, session.studentTabId, activate, now)) return null;
     if (!await currentTransport(session)) return null;
     const pair = await authorizePair(session.teacherUid, item.uid, item.domainId);
     const teacher = await livePresence(session.teacherUid, session.teacherTabId, now);
@@ -406,7 +422,7 @@ export async function listStudents(teacherUid: number, domainId: string, now = D
     }
     const candidates = [...byUid.keys()].slice(0, 1000);
     const online = await presence.find({ uid: { $in: candidates }, workspaceId: scope.workspaceId, domainId: { $in: permitted },
-        canTeach: false, connected: true, expiresAt: { $gt: new Date(now) } }).limit(3000).toArray();
+        canTeach: false, connected: true, expiresAt: { $gt: new Date(now) } }).sort(preferredTabOrder).limit(3000).toArray();
     const [studentAccounts, staff, disabled] = await Promise.all([
         users.find({ _id: { $in: candidates } }, { projection: { _id: 1, priv: 1, uname: 1, displayName: 1 } }).toArray(),
         workspace.getMembers(scope.workspaceId),

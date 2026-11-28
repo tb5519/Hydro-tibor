@@ -147,15 +147,17 @@ export class LiveShareConnectionHandler extends ConnectionHandler {
                 : await share.studentScope(this.user._id, this.domain._id);
             this.peer = await share.connectPresence({ uid: this.user._id, tabId: payload.tabId, pageId: payload.pageId,
                 connectionId: this.connectionId, deviceId: payload.deviceId, domainId: this.domain._id, workspaceId: scope.workspaceId,
-                url: pageAllowed ? payload.url : '', title: payload.title, visible: payload.visible, canTeach: this.canTeach, serverId });
+                url: pageAllowed ? payload.url : '', title: payload.title, visible: payload.visible, canTeach: this.canTeach, serverId,
+                ...(payload.activate === true ? { lastActivatedAt: new Date() } : {}) }, Date.now(), payload.activate === false);
+            if (!this.peer) { this.close(4002, 'Tab identity in use'); return; }
             this.activePageGrant = pageAllowed ? payload.pageGrant : undefined;
             this.lastGrantRenewal = Date.now();
             emitLiveShare({ uid: this.peer.uid, tabId: this.peer.tabId,
                 message: { type: 'peer-connected', connectionId: this.connectionId } });
             this.lastPeerCheck = Date.now();
             this.send({ type: 'ready', uid: this.user._id, canTeach: this.canTeach });
-            await share.followStudentTab(this.peer, emitLiveShare);
-            await broadcast.follow(this.peer, emitLiveShare);
+            await share.followStudentTab(this.peer, emitLiveShare, Date.now(), payload.activate);
+            await broadcast.follow(this.peer, emitLiveShare, Date.now(), payload.activate);
             this.currentSession = await share.sessionFor(this.peer);
             if (!this.currentSession) this.send({ type: 'assist:idle' });
             this.currentBroadcast = await broadcast.roomFor(this.peer);
@@ -166,7 +168,8 @@ export class LiveShareConnectionHandler extends ConnectionHandler {
         if (Date.now() - this.lastPeerCheck > 3000 || !['relay', 'broadcast:relay'].includes(payload.type)) {
             const connected = await share.livePresence(this.peer.uid, this.peer.tabId);
             if (!connected || connected.connectionId !== this.connectionId) {
-                this.close(1013, 'Presence expired, reconnect');
+                if (connected) this.close(4002, 'Tab identity in use');
+                else this.close(1013, 'Presence expired, reconnect');
                 throw new LiveShareError('REPLACED', '页面已重新连接，正在恢复共享。');
             }
             this.lastPeerCheck = Date.now();
@@ -182,12 +185,12 @@ export class LiveShareConnectionHandler extends ConnectionHandler {
         }
         if (payload.type === 'pulse') {
             const wasVisible = this.peer.visible;
-            await share.pulsePresence(this.peer, payload.visible && (!!this.peer.url || this.canTeach));
+            await share.pulsePresence(this.peer, payload.visible && (!!this.peer.url || this.canTeach), Date.now(), payload.activate);
             if (this.activePageGrant && Date.now() - this.lastGrantRenewal >= 60 * 60 * 1000) {
                 if (!await share.renewPageGrant(this.peer, this.activePageGrant)) this.activePageGrant = undefined;
                 this.lastGrantRenewal = Date.now();
             }
-            const followed = await broadcast.follow(this.peer, emitLiveShare);
+            const followed = await broadcast.follow(this.peer, emitLiveShare, Date.now(), payload.activate);
             if (followed) this.currentBroadcast = followed;
             if (!this.canTeach && wasVisible && !this.peer.visible && this.currentSession) {
                 for (const [uid, tabId] of [[this.currentSession.teacherUid, this.currentSession.teacherTabId],
@@ -197,7 +200,7 @@ export class LiveShareConnectionHandler extends ConnectionHandler {
                 }
             }
             if (!this.canTeach && this.currentSession?.studentTabId !== this.peer.tabId) {
-                this.currentSession = await share.followStudentTab(this.peer, emitLiveShare) || this.currentSession;
+                this.currentSession = await share.followStudentTab(this.peer, emitLiveShare, Date.now(), payload.activate) || this.currentSession;
             }
             await this.checkSession();
         } else if (payload.type === 'switch') {
@@ -323,8 +326,10 @@ export class LiveShareConnectionHandler extends ConnectionHandler {
         this.checkingBroadcast = true;
         try {
             this.lastBroadcastDiscovery = Date.now();
-            const stored = this.currentBroadcast ? await broadcast.rooms.findOne({ _id: this.currentBroadcast._id, active: true })
+            const previous = this.currentBroadcast;
+            const stored = previous ? await broadcast.rooms.findOne({ _id: previous._id, active: true })
                 : await broadcast.roomFor(this.peer);
+            if (this.disposed || previous !== this.currentBroadcast) return;
             if (!stored || !broadcast.role(stored, this.peer)) {
                 if (this.currentBroadcast) this.send({ type: 'broadcast:ended', sessionId: this.currentBroadcast._id,
                     ...await share.connectionDeparture(this.currentBroadcast), reason: '分享已结束。' });
@@ -420,7 +425,10 @@ export class LiveShareConnectionHandler extends ConnectionHandler {
     private async deliver(event: share.ShareEvent) {
         if (this.disposed) return;
         if (event.message.type === 'peer-connected') {
-            if (event.message.connectionId !== this.connectionId) this.close(4002, 'Tab reconnected');
+            if (event.message.connectionId !== this.connectionId) {
+                const current = await share.livePresence(this.peer.uid, this.peer.tabId);
+                if (current && current.connectionId !== this.connectionId) this.close(4002, 'Tab identity in use');
+            }
             return;
         }
         if (this.conn.bufferedAmount > 2 * 1024 * 1024) {
@@ -431,6 +439,10 @@ export class LiveShareConnectionHandler extends ConnectionHandler {
             const message = event.message;
             if (message.type !== 'broadcast:ended' && share.transportRetired(message.sessionId)) return;
             if (message.type === 'broadcast:ended') {
+                if (message.followed) {
+                    const current = await broadcast.rooms.findOne({ _id: message.sessionId, active: true });
+                    if (current && broadcast.role(current, this.peer)) return;
+                }
                 if (message.switched) share.retireTransport(message.sessionId);
                 if (this.currentBroadcast?._id === message.sessionId) this.currentBroadcast = null;
                 this.lastBroadcastAuthorization = 0; this.lastBroadcastDiscovery = 0;
@@ -446,6 +458,10 @@ export class LiveShareConnectionHandler extends ConnectionHandler {
             this.send(message); return;
         }
         if (['ended', 'paused'].includes(event.message.type)) {
+            if (event.message.followed) {
+                const current = await share.sessions.findOne({ _id: event.message.sessionId, active: true });
+                if (current && sessionRole(current, this.peer.uid, this.peer.tabId)) return;
+            }
             if (event.message.switched) share.retireTransport(event.message.sessionId);
             if (event.message.type === 'paused') {
                 if (this.currentSession?._id !== event.message.sessionId

@@ -70,7 +70,7 @@ export async function switchDirection(teacher: share.SharePresence, request: Swi
             // A temporarily offline original viewer may rejoin after return.
             // eslint-disable-next-line no-await-in-loop
             const peer = await share.presence.find({ uid: member.uid, deviceId: member.deviceId, connected: true,
-                workspaceId: old.workspaceId, expiresAt: { $gt: new Date(now) } }).sort({ visible: -1, expiresAt: -1 }).limit(1).next();
+                workspaceId: old.workspaceId, expiresAt: { $gt: new Date(now) } }).sort(share.preferredTabOrder).limit(1).next();
             if (peer && peer.serverId !== teacher.serverId) throw new LiveShareError('DIFFERENT_SERVER', '学员正在重新连接，请稍后切换。');
             const domainId = peer?.domainId || member.domainId;
             // eslint-disable-next-line no-await-in-loop
