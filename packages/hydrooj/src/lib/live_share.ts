@@ -355,6 +355,10 @@ export function validateShareMessage(payload: any) {
     if (Buffer.byteLength(JSON.stringify(payload), 'utf8') > LIVE_SHARE_MAX_BYTES) {
         throw new LiveShareError('MESSAGE_TOO_LARGE', '共享内容过大，请稍后重试。');
     }
+    if (['hello', 'pulse'].includes(payload.type) && payload.activate !== undefined
+        && (typeof payload.activate !== 'boolean' || (payload.activate && !payload.visible))) {
+        throw new LiveShareError('INVALID_MESSAGE', '共享窗口状态不正确。');
+    }
     if (payload.type === 'hello') {
         if (!shareId(payload.tabId) || !shareId(payload.pageId) || !shareId(payload.deviceId) || typeof payload.url !== 'string' || payload.url.length > 2048
             || typeof payload.title !== 'string' || payload.title.length > 160 || typeof payload.visible !== 'boolean') {

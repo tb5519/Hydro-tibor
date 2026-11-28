@@ -1,5 +1,4 @@
 import type { LiveShareConfig } from './controller';
-import type { BroadcastFocus } from './broadcast_focus';
 import { clearSessionAnnotations } from './annotation_cache';
 import { createBroadcastPresence } from './broadcast_presence';
 
@@ -69,10 +68,9 @@ export function installBroadcastController(config: LiveShareConfig, bridge: Broa
   let loading: HTMLElement | null = null;
   let status: HTMLElement | null = null;
   let viewToggle: HTMLButtonElement | null = null;
-  let viewMode: 'readable' | 'fit' = 'readable';
-  let focus: BroadcastFocus | null = null;
-  let viewLeft = 0; let viewTop = 0; let viewScale = 1;
-  let drawing = false; let manualUntil = 0; let followTimer = 0;
+  let originalSize = false;
+  let viewLeft = 0; let viewTop = 0;
+  let drawing = false;
   let sourceWidth = 1440; let sourceHeight = 900;
   let original: { x: number; y: number; focus: HTMLElement | null; overflow: string; inert: Map<HTMLElement, boolean> } | null = null;
   let originalObserver: MutationObserver | null = null;
@@ -180,47 +178,25 @@ export function installBroadcastController(config: LiveShareConfig, bridge: Broa
     }
     overlay?.classList.toggle('is-disconnected', !connected);
   }
-  function fit(follow = true) {
+  function fit() {
     if (!stage || !viewport) return;
     const width = viewport.clientWidth; const height = viewport.clientHeight;
     const fullScale = Math.min(width / sourceWidth, height / sourceHeight);
-    // Preserve source layout and all annotation coordinates. Large teacher displays
-    // get a readable viewing window instead of shrinking 14px code to 5px text.
-    const scale = viewMode === 'fit' ? fullScale : Math.min(1.25, Math.max(fullScale, .85));
-    if (!(scale > 0)) return;
-    const visibleWidth = width / scale; const visibleHeight = height / scale;
-    if (follow && !drawing && Date.now() >= manualUntil && focus) {
-      const adjust = (position: number, size: number, start: number, length: number) => {
-        const margin = Math.min(90, size * .12);
-        const end = start + Math.min(length, size - margin * 2);
-        if (start < position + margin) return start - margin;
-        if (end > position + size - margin) return end - size + margin;
-        return position;
-      };
-      viewLeft = adjust(viewLeft, visibleWidth, focus.x, focus.width);
-      viewTop = adjust(viewTop, visibleHeight, focus.y, focus.height);
-    }
-    viewLeft = Math.max(0, Math.min(Math.max(0, sourceWidth - visibleWidth), viewLeft));
-    viewTop = Math.max(0, Math.min(Math.max(0, sourceHeight - visibleHeight), viewTop));
-    viewScale = scale;
+    if (!(fullScale > 0)) return;
+    // The room opens on the entire teacher window. Only the learner can opt
+    // into a cropped, original-size view and choose its position.
+    const scale = originalSize ? 1 : fullScale;
+    viewLeft = Math.max(0, Math.min(sourceWidth - width / scale, viewLeft));
+    viewTop = Math.max(0, Math.min(sourceHeight - height / scale, viewTop));
     stage.style.width = `${sourceWidth}px`; stage.style.height = `${sourceHeight}px`;
     stage.style.transform = `scale(${scale})`;
     stage.style.left = `${sourceWidth * scale <= width ? (width - sourceWidth * scale) / 2 : -viewLeft * scale}px`;
     stage.style.top = `${sourceHeight * scale <= height ? (height - sourceHeight * scale) / 2 : -viewTop * scale}px`;
     if (viewToggle) {
-      viewToggle.hidden = fullScale >= .85 && viewMode === 'readable';
-      viewToggle.textContent = viewMode === 'readable' ? '完整画面' : '清晰跟随';
-      viewToggle.title = viewMode === 'readable' ? '查看老师的完整画面' : '放大并跟随老师正在讲解的位置';
-      viewToggle.setAttribute('aria-label', viewToggle.title);
+      viewToggle.hidden = fullScale >= 1 && !originalSize;
+      viewToggle.textContent = originalSize ? '完整画面' : '查看原始大小';
+      viewToggle.title = originalSize ? '查看老师的完整画面' : '按原始大小查看，可用滚轮或触控板平移';
     }
-  }
-  function followLater() {
-    clearTimeout(followTimer);
-    followTimer = window.setTimeout(() => { followTimer = 0; fit(); }, Math.max(0, manualUntil - Date.now()) + 30);
-  }
-  function endDrawing() {
-    if (!drawing) return;
-    drawing = false; manualUntil = Date.now() + 2200; followLater();
   }
   function protectOriginal() {
     if (!original) return;
@@ -232,11 +208,11 @@ export function installBroadcastController(config: LiveShareConfig, bridge: Broa
     }
   }
   function viewWheel(event: Pick<WheelEvent, 'deltaX' | 'deltaY' | 'deltaMode' | 'shiftKey'>) {
-    if (!viewport || viewMode !== 'readable' || drawing) return;
+    if (!viewport || !originalSize || drawing) return;
     const unit = event.deltaMode === 1 ? 20 : event.deltaMode === 2 ? viewport.clientHeight : 1;
-    viewLeft += (event.deltaX || (event.shiftKey ? event.deltaY : 0)) * unit / viewScale;
-    viewTop += (event.shiftKey ? 0 : event.deltaY) * unit / viewScale;
-    manualUntil = Date.now() + 6000; fit(false); followLater();
+    viewLeft += (event.deltaX || (event.shiftKey ? event.deltaY : 0)) * unit;
+    viewTop += (event.shiftKey ? 0 : event.deltaY) * unit;
+    fit();
   }
   function createView() {
     if (overlay) return;
@@ -248,8 +224,8 @@ export function installBroadcastController(config: LiveShareConfig, bridge: Broa
     viewport.append(loading); overlay.append(viewport);
     const footer = el('footer', 'teacher-broadcast-hint');
     status = el('span', 'teacher-broadcast-hint__status'); status.setAttribute('role', 'status');
-    viewToggle = button('完整画面', 'teacher-broadcast-hint__view', () => {
-      viewMode = viewMode === 'readable' ? 'fit' : 'readable'; manualUntil = 0; fit();
+    viewToggle = button('查看原始大小', 'teacher-broadcast-hint__view', () => {
+      originalSize = !originalSize; fit();
     });
     viewToggle.dataset.broadcastViewControl = '';
     footer.append(status, el('span', 'teacher-broadcast-hint__pen', '按住鼠标左键拖动，圈出你的问题'), viewToggle);
@@ -268,7 +244,7 @@ export function installBroadcastController(config: LiveShareConfig, bridge: Broa
     }, { passive: false, capture: true });
     fit();
   }
-  function clearRoom() {
+  function clearRoom(restoreFocus = true) {
     presence?.pause(); generation++; adapter?.dispose(); adapter = null; room = null;
     retainedView?.adapter.dispose(); retainedView = null; adapterLoading = false; frameReady = false;
     clearTimeout(frameTimer); frameTimer = 0; frameRetries = 0;
@@ -277,13 +253,15 @@ export function installBroadcastController(config: LiveShareConfig, bridge: Broa
     clearTimeout(snapshotTimer); snapshotTimer = 0; recovering = false;
     teacherStatus = ''; originalObserver?.disconnect(); originalObserver = null;
     overlay?.remove(); overlay = null; viewport = null; stage = null; loading = null; status = null; viewToggle = null;
-    focus = null; viewLeft = 0; viewTop = 0; viewScale = 1; drawing = false; manualUntil = 0;
-    clearTimeout(followTimer); followTimer = 0;
+    originalSize = false; viewLeft = 0; viewTop = 0; drawing = false;
     document.body.classList.remove('teacher-broadcast-viewing');
     if (original) {
       const saved = original; original = null; document.body.style.overflow = saved.overflow;
       for (const [node, inert] of saved.inert) if (node.isConnected) node.inert = inert;
-      window.scrollTo(saved.x, saved.y); if (saved.focus?.isConnected) saved.focus.focus({ preventScroll: true });
+      window.scrollTo(saved.x, saved.y);
+      if (restoreFocus && !document.hidden && document.hasFocus() && saved.focus?.isConnected) {
+        saved.focus.focus({ preventScroll: true });
+      }
     }
     bridge.onActiveChange();
   }
@@ -395,9 +373,8 @@ export function installBroadcastController(config: LiveShareConfig, bridge: Broa
         annotationScope: { sessionId: `${annotationId}:broadcast:${config.uid}`, url: location.href } })
         : adapters.attachBroadcastViewer({ pageId: next.pageId, container: stage!, sendDrawing: (packet) => {
             // The pen owns window-capture events, including nested frame gestures.
-            // Freeze from its actual lifecycle rather than an obscured DOM listener.
-            if (packet.phase === 'start') { drawing = true; clearTimeout(followTimer); }
-            else if (packet.phase === 'end') endDrawing();
+            if (packet.phase === 'start') drawing = true;
+            else if (packet.phase === 'end') drawing = false;
             send('drawing', packet);
           },
           onStatus, onReady: () => {
@@ -406,12 +383,9 @@ export function installBroadcastController(config: LiveShareConfig, bridge: Broa
             if (stage) { stage.style.visibility = ''; stage.dataset.ready = 'true'; }
             retainedView?.adapter.dispose(); retainedView?.stage.remove(); retainedView = null;
             updateState();
-          }, onViewWheel: viewWheel, onFocus: (nextFocus) => {
+          }, onViewWheel: viewWheel, onViewport: (size) => {
             if (generation !== version || room !== next) return;
-            focus = nextFocus; fit();
-          }, onViewport: (size) => {
-            if (generation !== version || room !== next) return;
-            sourceWidth = Math.max(320, Math.min(7680, size.width || 1440)); sourceHeight = Math.max(240, Math.min(4320, size.height || 900));
+            sourceWidth = size.width; sourceHeight = size.height;
             fit(); updateState();
           } });
       if (generation !== version || room !== next) { adapter.dispose(); adapter = null; return; }
@@ -600,7 +574,7 @@ export function installBroadcastController(config: LiveShareConfig, bridge: Broa
       if (!message.switched && lessonShare?.sessionId === message.sessionId) { lessonState('ended', message.reason || '课堂分享已结束'); lessonShare = null; }
       ended.delete(message.sessionId);
       if (!message.followed) presence?.end(message.sessionId);
-      if (room?.sessionId === message.sessionId) { saveResume(false); clearRoom(); if (message.reason && !message.switched) showMessage(message.reason); }
+      if (room?.sessionId === message.sessionId) { saveResume(false); clearRoom(!message.followed); if (message.reason && !message.switched) showMessage(message.reason); }
       // Adapter disposal flushes its cache; clear only after that final write.
       if (!message.followed && !message.switched) clearSessionAnnotations(message.connectionId || message.sessionId);
     }

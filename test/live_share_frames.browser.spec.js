@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
 const { before, after, it } = require('node:test');
-const { build, buildSync, transformSync } = require('esbuild');
+const { build, transformSync } = require('esbuild');
 const stylus = require('stylus');
 
 const root = path.resolve(__dirname, '..');
@@ -28,12 +28,17 @@ before(async () => {
     assert(executablePath, 'Chromium is required for opaque iframe integration tests');
     const options = { absWorkingDir: root, bundle: true, write: false, format: 'iife', platform: 'browser',
         loader: { '.css': 'empty', '.ttf': 'dataurl' }, define: { 'process.env.NODE_ENV': '"production"' } };
-    const parentBundle = buildSync({ ...options, globalName: 'FrameAdapters', stdin: { resolveDir: root, contents: `
+    const parentBundle = (await build({ ...options, globalName: 'FrameAdapters', stdin: { resolveDir: root, contents: `
         export * from './packages/ui-default/components/live_share/frames';
         export * from './packages/ui-default/components/live_share/mirror';
         export * from './packages/ui-default/components/live_share/drawing';
-        export * from './packages/ui-default/components/live_share/broadcast_focus';
-    ` } }).outputFiles[0].text;
+        export { attachBroadcastSource } from './packages/ui-default/components/live_share/broadcast_adapters';
+    ` }, plugins: [{ name: 'unused-editor-services', setup(builder) {
+        builder.onResolve({ filter: /^vj\/(utils|components\/monaco\/loader)$/ }, ({ path }) => ({ path, namespace: 'fixture' }));
+        builder.onLoad({ filter: /.*/, namespace: 'fixture' }, ({ path }) => ({
+            contents: path === 'vj/utils' ? 'export const request = {};' : 'export const load = async () => ({});',
+        }));
+    } }] })).outputFiles[0].text;
     const childBundle = (await build({ ...options, entryPoints: ['packages/ui-default/components/live_share/frame_capture.ts'],
         plugins: [{ name: 'capture-only', setup(build) {
             build.onResolve({ filter: /^\.\/vendor$/ }, (args) => args.importer.endsWith('/mirror.ts')
@@ -376,43 +381,54 @@ it('assisting teacher restores Scratch ink using the new frame and inner node id
 });
 
 
-it('broadcast focus follows trusted opaque Scratch pointer coordinates across frame scale and rejects unbound frames', { timeout: 20000 }, async (t) => {
-    const context = await browser.newContext({ viewport: { width: 3840, height: 2160 } }); t.after(() => context.close());
-    const page = await context.newPage(); page.setDefaultTimeout(5000); await page.goto(`${origin}/source`);
+it('keeps Scratch pointer highlights in the broadcast without steering the viewer window', { timeout: 20000 }, async (t) => {
+    const context = await browser.newContext({ viewport: { width: 3840, height: 2160 } });
+    t.after(() => context.close());
+    const page = await context.newPage();
+    page.setDefaultTimeout(6000);
+    await page.goto(`${origin}/source`);
     await page.waitForFunction(() => ready);
     await page.evaluate(() => {
-        const frame = document.querySelector('#source');
-        frame.style.cssText = 'position:absolute;left:2400px;top:500px;width:1000px;height:600px;border:6px solid gray;transform:scale(.8);transform-origin:top left';
-        window.focusHints=[];
-        window.broadcastFocus = FrameAdapters.attachBroadcastFocus(point => focusHints.push(point));
-        window.broadcastFrames = FrameAdapters.attachSourceFrames({ pageId:'broadcast-scratch-page', send:data => {
-            broadcastFocus.captureFrame(data, (id,x,y) => broadcastFrames.getPointerPosition(id,x,y));
-        }});
+        document.querySelector('#source').style.cssText = 'position:absolute;left:2400px;top:500px;width:1000px;height:600px;transform:scale(.8);transform-origin:top left';
+        window.focusHints = [];
+        window.scratchPoints = [];
+        window.frameSnapshot = false;
+        window.broadcast = FrameAdapters.attachBroadcastSource({
+            pageId: 'broadcast-scratch-page',
+            send(kind, data) {
+                if (kind !== 'mirror') return;
+                if (data.type === 'broadcast-focus') focusHints.push(data);
+                if (data.type !== 'frame') return;
+                const p = data.packet;
+                const events = p.type === 'rrweb' ? [p.event] : p.type === 'rrweb-batch' ? p.events : [];
+                for (const event of events) {
+                    if (event.type === 2) window.frameSnapshot = true;
+                    if (event.type === 3 && event.data.source === 1) scratchPoints.push(...event.data.positions);
+                }
+            },
+        });
     });
-    const child = page.frameLocator('#source'); await child.locator('#block').waitFor();
-    await page.waitForFunction(() => document.querySelector('#source').hasAttribute('data-live-share-frame'));
-    await page.waitForTimeout(500);
+    const child = page.frameLocator('#source');
+    await page.waitForFunction(() => frameSnapshot);
     const block = await child.locator('#block').boundingBox();
-    await child.locator('#block').hover();
-    await page.waitForFunction(() => focusHints.some(p=>p.x>2400));
-    const point = await page.evaluate(() => focusHints.at(-1));
-    assert(Math.abs(point.x+35-(block.x+block.width/2))<2,'Scratch pointer x uses the scaled frame border offset');
-    assert(Math.abs(point.y+25-(block.y+block.height/2))<2,'Scratch pointer y uses the scaled frame border offset');
-    const before = await page.evaluate(() => focusHints.length);
-    await page.evaluate(() => {
-        document.body.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,clientX:30,clientY:30}));
-        broadcastFocus.captureFrame({type:'frame',id:'invented-frame-123',packet:{type:'rrweb',event:{type:3,data:{source:1,positions:[{x:10,y:10}]}}}},
-            (id,x,y)=>broadcastFrames.getPointerPosition(id,x,y));
+    await page.mouse.move(block.x + block.width / 2, block.y + block.height / 2);
+    await page.waitForFunction(() => scratchPoints.some(({ x, y }) => x >= 0 && y >= 0));
+    const field = await child.locator('#secret-password').evaluate((node) => {
+        node.style.cssText = 'position:absolute;left:200px;top:400px;width:180px;height:30px';
+        document.addEventListener('pointermove', event => { window.lastTarget = event.target.id; }, true);
+        const rect = node.getBoundingClientRect();
+        return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
     });
-    await page.waitForTimeout(450); assert.equal(await page.evaluate(() => focusHints.length), before,'synthetic gestures and unbound frames cannot direct the viewing window');
-    const secret = await child.locator('#secret-password').evaluate(node => {
-        node.style.cssText='position:absolute;left:200px;top:400px;width:180px;height:30px';
-        document.addEventListener('pointermove', event => window.lastPointerId=event.target.id, true);
-        const rect=node.getBoundingClientRect(); return {x:rect.x+rect.width/2,y:rect.y+rect.height/2};
-    });
-    const secretPoint = await page.evaluate(({x,y})=>broadcastFrames.getPointerPosition(document.querySelector('#source').getAttribute('data-live-share-frame'),x,y),secret);
-    await page.mouse.move(secretPoint.x,secretPoint.y); await page.waitForTimeout(450);
-    assert.equal(await child.locator('body').evaluate(()=>window.lastPointerId),'secret-password');
-    assert.equal(await page.evaluate(() => focusHints.length), before,'private child controls cannot become a focus hint');
-    await page.evaluate(() => { broadcastFocus.dispose(); broadcastFrames.dispose(); });
+    await page.evaluate(() => { scratchPoints.length = 0; });
+    const point = await page.locator('#source').evaluate((frame, inner) => {
+        const rect = frame.getBoundingClientRect();
+        return { x: rect.x + (frame.clientLeft + inner.x) * rect.width / frame.offsetWidth,
+            y: rect.y + (frame.clientTop + inner.y) * rect.height / frame.offsetHeight };
+    }, field);
+    await page.mouse.move(point.x, point.y);
+    assert.equal(await child.locator('#secret-password').evaluate(() => window.lastTarget), 'secret-password');
+    await page.waitForFunction(() => scratchPoints.some(({ x, y }) => x < 0 && y < 0));
+    await page.evaluate(() => broadcast.snapshot());
+    assert.deepEqual(await page.evaluate(() => focusHints), []);
+    await page.evaluate(() => broadcast.dispose());
 });

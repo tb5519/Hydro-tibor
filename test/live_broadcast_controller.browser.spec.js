@@ -23,7 +23,7 @@ vm.runInNewContext(buildSync({ absWorkingDir: root, entryPoints: ['packages/hydr
     bundle: true, write: false, platform: 'node', format: 'cjs' }).outputFiles[0].text,
 { module: protocolModule, exports: protocolModule.exports, require, URL, Buffer });
 
-test('one teacher broadcasts to two selected learners, with read-only pen questions, navigation recovery and untouched learner drafts', { timeout: 120000 }, async () => {
+test('Chromium and WebKit learners keep the teacher’s complete window, annotations and original drafts through handoff', { timeout: 120000 }, async () => {
     assert(executablePath, 'Chromium is required for real multi-viewer sharing integration');
     const controller = (await build({ absWorkingDir: root, bundle: true, write: false, minify: true,
         format: 'iife', platform: 'browser', globalName: 'LiveShare', entryPoints: ['packages/ui-default/components/live_share/controller.ts'],
@@ -119,9 +119,11 @@ test('one teacher broadcasts to two selected learners, with read-only pen questi
         ws.on('close', () => { if (peers.get(uid)?.ws === ws) { peers.delete(uid); if (uid === 2 && room) room.studentUids.forEach((id) => send(id, { type: 'broadcast:paused', sessionId: room.id })); } });
     });
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve)); origin = `http://127.0.0.1:${server.address().port}`;
-    const browser = await playwright.chromium.launch({ executablePath, headless: true }); const contexts = []; const pages = [];
+    const browser = await playwright.chromium.launch({ executablePath, headless: true });
+    const webkit = await playwright.webkit.launch();
+    const contexts = []; const pages = [];
     for (const [uid, width, height, dpr] of [[2, 3840, 2160, 1], [5, 1180, 760, 2], [6, 900, 700, 1], [7, 1280, 800, 1]]) {
-        const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: dpr }); contexts.push(context);
+        const context = await (uid === 6 ? webkit : browser).newContext({ viewport: { width, height }, deviceScaleFactor: dpr }); contexts.push(context);
         const page = await context.newPage(); page.uid = uid; pages.push(page); page.setDefaultTimeout(15000); page.on('pageerror', (error) => errors.push(`${uid}: ${error.message}`));
     }
     const [teacher, first, second, unselected] = pages; const viewers = [first, second];
@@ -148,66 +150,55 @@ test('one teacher broadcasts to two selected learners, with read-only pen questi
             await page.locator('#private-chat-draft').fill('PRIVATE-LEARNER-QUESTION');
             assert.equal(await page.locator('#private-chat-draft').inputValue(), 'PRIVATE-LEARNER-QUESTION');
             assert.match(await page.locator('.teacher-broadcast-hint').textContent(), /左键.*圈出/);
-            const stage = await page.locator('.teacher-broadcast-stage').boundingBox(); const viewport = await page.locator('.teacher-broadcast-viewport').boundingBox();
-            assert(stage.width >= 3840 * .85 - 1, 'large teacher viewport never shrinks code below the readable scale');
-            if (await page.locator('.teacher-broadcast-hint__view').isVisible()) {
-                await page.getByRole('button', { name: '查看老师的完整画面' }).click();
-                const full = await page.locator('.teacher-broadcast-stage').boundingBox();
-                assert(full.width <= viewport.width + 1 && full.height <= viewport.height + 1, 'whole source remains one click away');
-                await page.getByRole('button', { name: '放大并跟随老师正在讲解的位置' }).click();
-            }
+            const stage = await page.locator('.teacher-broadcast-stage').boundingBox();
+            const viewport = await page.locator('.teacher-broadcast-viewport').boundingBox();
+            assert(stage.x >= viewport.x - 1 && stage.y >= viewport.y - 1);
+            assert(stage.x + stage.width <= viewport.x + viewport.width + 1 && stage.y + stage.height <= viewport.y + viewport.height + 1,
+                'all four corners of the teacher’s screen remain visible by default');
         }
         assert.equal(await unselected.locator('.teacher-broadcast-overlay').count(), 0);
-        const position = (page) => page.locator('.teacher-broadcast-stage').evaluate(node => ({left:node.style.left,top:node.style.top}));
-        const firstViewport = await first.locator('.teacher-broadcast-viewport').boundingBox();
-        await first.mouse.move(firstViewport.x + 180, firstViewport.y + 160); await first.mouse.down();
-        const frozen = await position(first);
-        // Separate physical computers do not blur the learner while the teacher
-        // clicks; dispatch the source pointer without changing the test browser's active tab.
-        const farBox = await teacher.locator('#far-focus').boundingBox();
-        const teacherInput = await teacher.context().newCDPSession(teacher);
-        await teacherInput.send('Input.dispatchMouseEvent', {type:'mousePressed',x:farBox.x+30,y:farBox.y+10,button:'left',clickCount:1});
-        await teacherInput.send('Input.dispatchMouseEvent', {type:'mouseReleased',x:farBox.x+30,y:farBox.y+10,button:'left',clickCount:1});
-        await teacherInput.detach();
-        await second.waitForFunction(() => parseFloat(document.querySelector('.teacher-broadcast-stage').style.left) < -1000);
-        assert.deepEqual(await position(first), frozen, 'teacher focus cannot move the canvas while a learner is drawing');
-        await first.mouse.up();
-        await first.waitForFunction(() => parseFloat(document.querySelector('.teacher-broadcast-stage').style.left) < -1000);
-        const beforeWheel = await position(first);
-        await first.mouse.wheel(-400, -200);
-        await first.waitForFunction(left => parseFloat(document.querySelector('.teacher-broadcast-stage').style.left) > left + 50, parseFloat(beforeWheel.left));
-        const panned = await position(first);
-        await teacher.locator('#run').click();
-        await second.waitForFunction(() => parseFloat(document.querySelector('.teacher-broadcast-stage').style.left) > -100);
-        await first.waitForTimeout(400);
-        assert.deepEqual(await position(first), panned, 'manual inspection has a short follow lock and never controls the source');
-        await first.getByRole('button', {name:'查看老师的完整画面'}).click();
-        await first.getByRole('button', {name:'放大并跟随老师正在讲解的位置'}).click();
-        await first.setViewportSize({width:1500,height:1000});
-        assert((await first.locator('.teacher-broadcast-stage').boundingBox()).width >= 3840*.85-1, 'resizing the learner window keeps text readable');
-        await first.setViewportSize({width:1180,height:760});
-        await teacher.waitForFunction(() => !document.querySelector('[data-share-drawing-stroke]'), null, {timeout:10000});
+        const bounds = (page) => page.locator('.teacher-broadcast-stage[data-ready="true"]').boundingBox();
+        const frames = await Promise.all(viewers.map(bounds));
+        await teacher.locator('#far-focus').click();
         await teacher.evaluate(() => { editor.setValue(' '.repeat(240) + 'print("远处代码")'); editor.setPosition({lineNumber:1,column:241}); editor.focus(); });
         await teacher.keyboard.press('ArrowRight');
-        await second.waitForFunction(() => parseFloat(document.querySelector('.teacher-broadcast-stage').style.left) < -500);
+        await second.waitForFunction(() => sharedEditor()?.getValue().includes('远处代码'));
+        assert.deepEqual(await Promise.all(viewers.map(bounds)), frames, 'far-away clicks and code edits leave framing unchanged');
+        await first.getByRole('button', { name: '查看原始大小' }).click();
+        assert.equal(Math.round((await bounds(first)).width), 3840);
+        await first.locator('.teacher-broadcast-viewport').hover();
+        await first.mouse.wheel(450, 200);
+        await first.waitForFunction(() => parseFloat(document.querySelector('.teacher-broadcast-stage').style.left) < -100);
+        const panned = await bounds(first);
         await teacher.evaluate(() => { editor.setValue('# teacher demonstration\nprint("hello")'); editor.setPosition({lineNumber:1,column:1}); editor.focus(); });
         await teacher.keyboard.press('ArrowRight');
-        await second.waitForFunction(() => parseFloat(document.querySelector('.teacher-broadcast-stage').style.left) > -100);
-
+        await second.waitForFunction(() => sharedEditor()?.getValue().includes('hello'));
+        await teacher.locator('#run').click();
+        await first.getByRole('button', { name: /完整画面/ }).waitFor();
+        assert.deepEqual(await bounds(first), panned, 'only the learner controls zoom and pan');
+        await first.getByRole('button', { name: /完整画面/ }).click();
+        assert.deepEqual(await bounds(first), frames[0]);
+        await first.setViewportSize({width:1500,height:1000});
+        await first.waitForFunction(() => document.querySelector('.teacher-broadcast-stage').getBoundingClientRect().width > 1450);
+        await first.setViewportSize({width:1180,height:760});
+        await first.waitForFunction(() => document.querySelector('.teacher-broadcast-stage').getBoundingClientRect().width < 1200);
         await teacher.evaluate(() => {
             const root = document.createElement('div'); root.id = 'test-runtime'; root.dataset.ideRuntime = 'true'; root.dataset.liveSharePrivate = '';
             root.innerHTML = '<section class="ide-window is-front" style="position:fixed;right:30px;top:150px;width:600px;height:400px">运行终端</section>';
             document.body.append(root);
         });
-        await second.waitForFunction(() => parseFloat(document.querySelector('.teacher-broadcast-stage').style.left) < -1000);
         await teacher.evaluate(() => document.querySelector('#test-runtime').remove());
         await teacher.locator('#run').click();
         for (const page of viewers) await page.frameLocator('.teacher-broadcast-stage[data-ready="true"] .live-share-mirror iframe:visible').locator('#result').filter({ hasText: '已运行 2' }).waitFor();
+        assert.deepEqual(await Promise.all(viewers.map(bounds)), frames, 'opening a terminal does not reframe a demonstration');
         await teacher.evaluate(() => editor.executeEdits('demonstration', [{ range: new monaco.Range(1, 1, 1, 1), text: '# live teacher edit\n' }]));
         await Promise.all(viewers.map((page) => page.waitForFunction(() => sharedEditor()?.getValue().includes('# live teacher edit'))));
         const editorValue = await teacher.evaluate(() => editor.getValue());
         for (const page of viewers) assert.equal(await page.evaluate(() => sharedEditor().getValue()), editorValue);
-        if (process.env.LIVE_BROADCAST_SCREENSHOTS === '1') await first.screenshot({ path: '/tmp/onebyone-broadcast-student.png' });
+        if (process.env.LIVE_BROADCAST_SCREENSHOTS === '1') {
+            await first.screenshot({ path: '/tmp/onebyone-broadcast-student.png' });
+            await second.screenshot({ path: '/tmp/onebyone-broadcast-webkit-learner.png' });
+        }
         const mirrorButton = await first.frameLocator('.teacher-broadcast-stage[data-ready="true"] .live-share-mirror iframe:visible').locator('#run').boundingBox();
         await first.mouse.click(mirrorButton.x + mirrorButton.width / 2, mirrorButton.y + mirrorButton.height / 2);
         await first.keyboard.type('learner must not type'); await first.mouse.wheel(0, 400);
@@ -225,15 +216,24 @@ test('one teacher broadcasts to two selected learners, with read-only pen questi
         await teacher.locator('[data-share-drawing-stroke]').last().waitFor(); await second.locator('[data-share-drawing-stroke]').last().waitFor();
         const inkInSourceCoordinates = (page) => page.evaluate(() => {
             const path = [...document.querySelectorAll('[data-share-drawing-stroke] path:last-child')].at(-1);
-            const rect = path.getBoundingClientRect(); const stage = document.querySelector('.teacher-broadcast-stage');
+            // Compare the stroke against editor content. WebKit and Chromium give
+            // native controls different heights, so the editor can start on a
+            // different row of the page even when the ink follows it precisely.
+            const stage = document.querySelector('.teacher-broadcast-stage');
             const box = stage?.getBoundingClientRect(); const scale = box ? box.width / stage.clientWidth : 1;
-            return {x:(rect.x-(box?.x||0))/scale,y:(rect.y-(box?.y||0))/scale,width:rect.width/scale,height:rect.height/scale};
+            const editedPage = stage?.querySelector('.live-share-mirror iframe').contentDocument || document;
+            const editorBox = editedPage.querySelector('#original').getBoundingClientRect();
+            const endpoints = [0, path.getTotalLength()].map(length => {
+                const point = path.getPointAtLength(length).matrixTransform(path.getScreenCTM());
+                return { x: (point.x - (box?.x || 0)) / scale - editorBox.x, y: (point.y - (box?.y || 0)) / scale - editorBox.y };
+            });
+            return { x: endpoints[0].x, y: endpoints[0].y, lastX: endpoints[1].x, lastY: endpoints[1].y };
         });
         const teacherInk = await inkInSourceCoordinates(teacher);
         for (const page of viewers) {
             const learnerInk = await inkInSourceCoordinates(page);
-            for (const key of ['x','y','width','height']) assert(Math.abs(learnerInk[key]-teacherInk[key]) < 2,
-                `question ink stays on the same source content after independent pan/scale (${key})`);
+            for (const key of ['x','y','lastX','lastY']) assert(Math.abs(learnerInk[key] - teacherInk[key]) < 2,
+                `question ink stays on the same source content after independent pan/scale (uid ${page.uid} ${key}: ${learnerInk[key]} vs ${teacherInk[key]})`);
         }
         await first.keyboard.press('Shift+Enter');
         assert.equal(await first.locator('[data-share-drawing-note]').count(), 0);
@@ -263,7 +263,7 @@ test('one teacher broadcasts to two selected learners, with read-only pen questi
         error.message += `\nBrowser: ${JSON.stringify(errors)}\nTransport: ${JSON.stringify(transportErrors)}\nTypes: ${JSON.stringify(events.map(({ uid, type, kind }) => [uid, type, kind]).slice(-30))}`;
         throw error;
     } finally {
-        clearTimeout(snapshotTimer); await Promise.all(contexts.map((context) => context.close())); await browser.close();
+        clearTimeout(snapshotTimer); await Promise.all(contexts.map((context) => context.close())); await Promise.all([browser.close(), webkit.close()]);
         wss.clients.forEach((ws) => ws.terminate()); await new Promise((resolve) => server.close(resolve));
     }
 });

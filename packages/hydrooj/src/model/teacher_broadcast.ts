@@ -86,7 +86,7 @@ export async function start(teacher: share.SharePresence, uids: number[], emit: 
     for (const uid of uids) {
         // eslint-disable-next-line no-await-in-loop
         const student = await share.presence.find({ uid, canTeach: false, connected: true, workspaceId: teacher.workspaceId,
-            expiresAt: { $gt: new Date(now) } }).sort({ visible: -1, expiresAt: -1 }).limit(1).next();
+            expiresAt: { $gt: new Date(now) } }).sort(share.preferredTabOrder).limit(1).next();
         if (!student) throw new LiveShareError('OFFLINE', '所选学员有暂时离线的，请刷新列表后重试。');
         if (student.serverId !== teacher.serverId) throw new LiveShareError('DIFFERENT_SERVER', '当前分享仅支持同一服务实例。');
         // eslint-disable-next-line no-await-in-loop
@@ -153,7 +153,7 @@ export async function refresh(room: BroadcastRoom, emit: Emit, now = Date.now())
 }
 
 /** Follow navigation only on the browser/device explicitly selected at start. */
-export async function follow(peer: share.SharePresence, emit: Emit, now = Date.now()) {
+export async function follow(peer: share.SharePresence, emit: Emit, now = Date.now(), activate?: boolean) {
     if (!peer.visible) return null;
     const room = await rooms.findOne({ active: true, expiresAt: { $gt: new Date(now) }, ...(peer.canTeach
         ? { teacherUid: peer.uid, teacherDeviceId: peer.deviceId }
@@ -161,6 +161,7 @@ export async function follow(peer: share.SharePresence, emit: Emit, now = Date.n
     if (!room) return null;
     if (!await share.currentTransport(room)) return null;
     const oldTab = peer.canTeach ? room.teacherTabId : room.viewers.find((v) => v.uid === peer.uid)?.tabId;
+    if (oldTab !== peer.tabId && !await share.mayTakeOverTab(peer.uid, oldTab, activate, now)) return null;
     if (peer.workspaceId !== room.workspaceId) throw new LiveShareError('FORBIDDEN', '不能跟随到其他工作区。');
     if (peer.canTeach) {
         await share.teacherScope(peer.uid, peer.domainId);
@@ -169,10 +170,13 @@ export async function follow(peer: share.SharePresence, emit: Emit, now = Date.n
     const teacher = peer.canTeach ? peer : await share.livePresence(room.teacherUid, room.teacherTabId, now);
     if (!teacher || teacher.serverId !== peer.serverId) return null;
     if (oldTab === peer.tabId && (!peer.canTeach || room.pageId === peer.pageId)) return room;
-    const viewers = room.viewers.map((v) => v.uid === peer.uid && !peer.canTeach ? { ...v, tabId: peer.tabId, domainId: peer.domainId } : v);
-    const updated = await rooms.findOneAndUpdate({ _id: room._id, active: true, revision: room.revision },
-        { $set: peer.canTeach ? { teacherTabId: peer.tabId, pageId: peer.pageId, domainId: peer.domainId } : { viewers },
-            $inc: { revision: 1 } }, { returnDocument: 'after' });
+    // Other participants' focus and the teacher's lease refresh must not discard this activation.
+    const updated = await rooms.findOneAndUpdate({ _id: room._id, active: true, expiresAt: { $gt: new Date(now) },
+        ...(peer.canTeach ? { teacherTabId: oldTab, pageId: room.pageId }
+            : { viewers: { $elemMatch: { uid: peer.uid, deviceId: peer.deviceId, tabId: oldTab } } }) }, {
+        $set: peer.canTeach ? { teacherTabId: peer.tabId, pageId: peer.pageId, domainId: peer.domainId }
+            : { 'viewers.$.tabId': peer.tabId, 'viewers.$.domainId': peer.domainId }, $inc: { revision: 1 },
+    }, { returnDocument: 'after' });
     if (!updated) return null;
     if (oldTab !== peer.tabId) emit({ uid: peer.uid, tabId: oldTab, message: {
         type: 'broadcast:ended', sessionId: room._id, reason: '分享已跟随到当前页面。', followed: true,

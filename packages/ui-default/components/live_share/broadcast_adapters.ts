@@ -3,7 +3,6 @@ import { attachSourceEditors, attachViewerEditors } from './editor';
 import { attachSourceFrames, attachViewerFrames } from './frames';
 import { attachSourceIde, attachViewerIde } from './ide';
 import { attachTemporaryDrawing, DrawingPacket, DrawingRole } from './drawing';
-import { attachBroadcastFocus, BroadcastFocus } from './broadcast_focus';
 
 export type BroadcastKind = 'mirror' | 'editor' | 'drawing' | 'annotation';
 interface CommonOptions { pageId: string; onStatus?: (message: string) => void; annotationScope?: { sessionId: string; url: string } }
@@ -12,13 +11,9 @@ interface CommonOptions { pageId: string; onStatus?: (message: string) => void; 
 export function attachBroadcastSource(options: CommonOptions & {
   send: (kind: BroadcastKind, data: any) => boolean | void;
 }) {
-  const focus = attachBroadcastFocus((rect) => options.send('mirror', { type: 'broadcast-focus', ...rect }));
   const editors = attachSourceEditors({ pageId: options.pageId, teacherSource: true, annotationScope: options.annotationScope,
     send: (data) => options.send('editor', data), onStatus: (status) => { if (status.error) options.onStatus?.(status.error); } });
-  const frames = attachSourceFrames({ pageId: options.pageId, send: (data) => {
-    focus.captureFrame(data, (id, x, y) => frames.getPointerPosition(id, x, y));
-    return options.send('mirror', data);
-  },
+  const frames = attachSourceFrames({ pageId: options.pageId, send: (data) => options.send('mirror', data),
     sendDrawing: (data) => options.send('drawing', data), onStatus: options.onStatus });
   const mirror = attachSourceMirror({ pageId: options.pageId, teacherAnnotations: true, annotationScope: options.annotationScope,
     send: (data) => options.send('mirror', data), sendAck: () => {},
@@ -40,14 +35,14 @@ export function attachBroadcastSource(options: CommonOptions & {
       // Student ink is already fanned out by the server: render it, never relay it again.
       if (!disposed && kind === 'drawing') drawing.receive(data, 'student');
     },
-    snapshot() { if (!disposed) { mirror.snapshot(); editors.snapshot?.(); frames.snapshot(); ide.snapshot(); drawing.snapshot(); focus.snapshot(); } },
+    snapshot() { if (!disposed) { mirror.snapshot(); editors.snapshot?.(); frames.snapshot(); ide.snapshot(); drawing.snapshot(); } },
     setConnected(value: boolean) {
       if (disposed) return;
-      mirror.setConnected(value); editors.setConnected(value); frames.setConnected(value); drawing.setConnected(value); ide.setConnected(value); focus.setConnected(value);
+      mirror.setConnected(value); editors.setConnected(value); frames.setConnected(value); drawing.setConnected(value); ide.setConnected(value);
     },
     dispose() {
       if (disposed) return; disposed = true;
-      mirror.dispose(); editors.dispose(); frames.dispose(); drawing.dispose(); ide.dispose(); focus.dispose(); drawingRoot.remove();
+      mirror.dispose(); editors.dispose(); frames.dispose(); drawing.dispose(); ide.dispose(); drawingRoot.remove();
     },
   };
 }
@@ -57,7 +52,6 @@ export function attachBroadcastViewer(options: CommonOptions & {
   container: HTMLElement; sendDrawing: (packet: DrawingPacket) => void;
   onReady?: () => void;
   onViewport?: (size: { width: number; height: number }) => void;
-  onFocus?: (focus: BroadcastFocus) => void;
   onViewWheel?: (event: Pick<WheelEvent, 'deltaX' | 'deltaY' | 'deltaMode' | 'shiftKey'>) => void;
 }) {
   const root = document.createElement('div');
@@ -106,10 +100,9 @@ export function attachBroadcastViewer(options: CommonOptions & {
       else if (kind === 'drawing') drawing.receive(data, role);
       else if (kind === 'annotation') mirror.receiveAnnotation(data);
       else if (kind === 'mirror') {
-        if (data?.type === 'broadcast-focus') {
-          if (['x', 'y', 'width', 'height'].every((key) => Number.isFinite(data[key]) && data[key] >= 0 && data[key] <= 16384)
-            && data.width > 0 && data.height > 0) options.onFocus?.(data);
-        } else if (data?.type === 'ide') ide.receive(data);
+        // Older teacher tabs can still send reading-position hints.
+        if (data?.type === 'broadcast-focus') return;
+        if (data?.type === 'ide') ide.receive(data);
         else if (data?.type === 'frame' || data?.type === 'frame-remove') {
           if (data.type === 'frame-remove') frameRects.delete(data.id);
           frames.receive(data);
