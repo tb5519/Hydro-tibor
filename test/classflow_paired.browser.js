@@ -184,7 +184,7 @@ async function check() {
     const lessonId = sql('SELECT id FROM lessons WHERE student_id=' + original[0][0])[0][0];
 
     const direct = await existing.context().newPage();
-    await direct.goto(standalone + '/auth/login');
+    await direct.goto(standalone + '/auth/login?onebyone=1');
     await direct.locator('a[href="/onebyone/start"]').click();
     await direct.waitForURL(standalone + '/teacher/dashboard');
     await direct.goto(standalone + lessonPath);
@@ -192,6 +192,7 @@ async function check() {
 
     const native = await newPage();
     await native.goto(standalone + '/auth/login');
+    assert.equal(await native.locator('a[href="/onebyone/start"]').count(), 0);
     const pwForm = native.locator('form:has(input[name=account])');
     await pwForm.locator('[name=account]').fill('classflow-original');
     await pwForm.locator('[name=password]').fill('OriginalPass123!');
