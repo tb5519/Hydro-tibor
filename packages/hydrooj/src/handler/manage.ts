@@ -33,6 +33,7 @@ import {
 } from '../lib/student_submission_language';
 import { Logger } from '../logger';
 import { BUILTIN_ROLES, PERM, PRIV, STATUS } from '../model/builtin';
+import { classFlowDeliveryFields } from '../model/classflow_delivery';
 import * as classTime from '../model/class_time';
 import * as dailyQuiz from '../model/daily_quiz';
 import * as document from '../model/document';
@@ -1095,20 +1096,13 @@ class SystemUserManagementHandler extends SystemHandler {
         if (!joinTarget) throw new ValidationError('joinDomain');
         const accountMail = mail?.trim() || `${randomstring(12)}@invalid.local`;
         const uid = await user.createInDomain(joinTarget._id, accountMail, uname, password);
-        await Promise.all([
-            domain.setUserInDomain(joinTarget._id, uid, {
-                join: true,
-                role: 'default',
-                displayName: normalizedDisplayName,
-            }),
-            user.setById(uid, {
-                school: normalizedSchool,
-                studentId: normalizedStudentId,
-                defaultDomain: joinTarget._id,
-                cppEditorMode: 'proficient',
-                studentLevel,
-            }),
-        ]);
+        await domain.setUserInDomain(joinTarget._id, uid, {
+            join: true, role: 'default', displayName: normalizedDisplayName,
+        });
+        await user.setById(uid, {
+            school: normalizedSchool, studentId: normalizedStudentId, defaultDomain: joinTarget._id,
+            cppEditorMode: 'proficient', studentLevel, ...classFlowDeliveryFields(this),
+        });
         this.response.body = { saved: true, uid };
         this.response.redirect = this.url('manage_user_management', { query: { uid, saved: 1, sort, order } });
     }

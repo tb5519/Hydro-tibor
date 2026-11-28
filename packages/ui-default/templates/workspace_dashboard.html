@@ -141,11 +141,14 @@
         <p class="teacher-workspace__eyebrow">TEACHER WORKSPACE · {{ workspace.code|upper }}</p>
         <h1>{{ workspace.name }}</h1>
         <p>{{ _('Manage the domains and teaching resources that belong only to this workspace.') }}</p>
-        {% if showWorkspaceTools %}
+        {% if showWorkspaceTools or showClassFlow %}
           <nav class="teacher-workspace__tools" aria-label="{{ _('Workspace tools') }}">
             {% if canReturnPlatform %}<a class="teacher-workspace__tool" href="{{ url('platform_workspace') }}">← {{ _('Back to platform') }}</a>{% endif %}
+            {% if showWorkspaceTools %}
             <a class="teacher-workspace__tool" href="{{ url('workspace_students', { workspaceCode: workspace.code }) }}"><span class="icon icon-user"></span>{{ _('Student Management') }}</a>
             {% if canManageMembers %}<a class="teacher-workspace__tool" href="{{ url('workspace_members', { workspaceCode: workspace.code }) }}"><span class="icon icon-user"></span>{{ _('Teacher and Role Management') }}</a>{% endif %}
+            {% endif %}
+            {% if showClassFlow %}<a class="teacher-workspace__tool" href="{{ url('manage_classflow') }}">{{ _('manage_classflow') }}</a>{% endif %}
           </nav>
         {% endif %}
       </div>
@@ -155,6 +158,7 @@
         <div class="teacher-workspace__stat"><strong>{{ stats.teacherCount }}</strong><span>{{ _('teachers') }}</span></div>
       </div>
     </section>
+    {% include "partials/classflow_onboarding.html" %}
 
     {% if createdDomain %}
       <div class="teacher-workspace__notice"><span class="icon icon-check"></span>{{ _('Domain created successfully') }}：{{ createdDomain }}</div>

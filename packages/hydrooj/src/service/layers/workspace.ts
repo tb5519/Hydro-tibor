@@ -6,6 +6,8 @@ import workspace from '../../model/workspace';
 
 const WORKSPACE_NEUTRAL_PATHS = [
     /^\/login$/,
+    /^\/classflow\/(?:authorize|roster|token|classes|student-management)$/,
+    /^\/manage\/classflow$/,
     /^\/logout$/,
     /^\/register(?:\/[^/]+)?$/,
     /^\/lostpass(?:\/[^/]+)?$/,

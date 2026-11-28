@@ -7,6 +7,8 @@ import { withDomainMembershipRemoval } from '../lib/domain_membership';
 import { DOMAIN_TYPES, DomainType } from '../lib/domain_type';
 import { normalizeStudentLevel, STUDENT_LEVELS } from '../lib/student_level';
 import { PERM, PRIV } from '../model/builtin';
+import { classFlowConfig } from '../model/classflow';
+import { classFlowDeliveryFields } from '../model/classflow_delivery';
 import domain from '../model/domain';
 import * as oplog from '../model/oplog';
 import user from '../model/user';
@@ -347,6 +349,8 @@ class WorkspaceDashboardHandler extends WorkspaceScopedHandler {
             stats,
             canCreateDomain,
             showWorkspaceTools: !this.workspaceDoc.legacy,
+            showClassFlow: !!classFlowConfig() && !this.session.sudoUid
+                && ['owner', 'admin', 'teacher'].includes(this.workspaceMember?.role),
             canManageMembers: this.canManageMembers(),
             canReturnPlatform: workspace.isPlatformAdmin(this.user._id),
             platformAdminMode: workspace.isPlatformAdmin(this.user._id),
@@ -654,9 +658,11 @@ class WorkspaceStudentsHandler extends WorkspaceScopedHandler {
                 role: 'default',
                 displayName: normalizedDisplayName,
             }),
-            user.setById(uid, { defaultDomain: targetDomain._id, cppEditorMode: 'proficient', studentLevel }),
             workspace.addStudent(this.workspaceDoc._id, uid, this.user._id),
         ]);
+        await user.setById(uid, {
+            defaultDomain: targetDomain._id, cppEditorMode: 'proficient', studentLevel, ...classFlowDeliveryFields(this),
+        });
         await oplog.log(this, 'workspace.createStudent', {
             workspaceId: this.workspaceDoc._id,
             domainId: targetDomain._id,

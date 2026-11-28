@@ -1,0 +1,8 @@
+{% if UiContext.classFlowNeedsOnboarding %}
+<aside class="section" data-classflow-onboarding aria-label="{{ _('manage_classflow') }}">
+  <div class="section__body typo">
+    <p>{{ _('Sign in with your existing ClassFlow account, then match your students to open your class schedule.') }}</p>
+    <a class="button primary rounded" href="{{ url('manage_classflow') }}">{{ _('Connect my ClassFlow account') }}</a>
+  </div>
+</aside>
+{% endif %}

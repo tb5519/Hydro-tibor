@@ -14,10 +14,13 @@ import {
 } from '../error';
 import { TokenDoc, Udoc, User } from '../interface';
 import avatar from '../lib/avatar';
+import { getBadgeIconUrl } from '../lib/badge_image';
+import { normalizeBadgeSoundVolume } from '../lib/badge_sound_volume';
+import { takeClassFlowLoginReturn } from '../lib/classflow_login';
 import { contestLevelQuery } from '../lib/contest_access';
 import { sendMail } from '../lib/mail';
-import { getProfileStatistics } from '../lib/profile_statistics';
 import { selectProfileBadgeSound } from '../lib/profile_badge_sound';
+import { getProfileStatistics } from '../lib/profile_statistics';
 import { getUserAvatarEffects, parseAvatarEffectUids } from '../lib/user_avatar_effects';
 import { getUserBadgeGallery } from '../lib/user_badge_gallery';
 import { verifyTFA } from '../lib/verifyTFA';
@@ -33,8 +36,6 @@ import system from '../model/system';
 import token from '../model/token';
 import user, { deleteUserCache } from '../model/user';
 import workspace from '../model/workspace';
-import { getBadgeIconUrl } from '../lib/badge_image';
-import { normalizeBadgeSoundVolume } from '../lib/badge_sound_volume';
 import {
     Handler, param, post, Query, Types,
 } from '../service/server';
@@ -240,7 +241,7 @@ class UserLoginHandler extends Handler {
         // redirect. Otherwise a student who logs in from /d/system/login is
         // always sent back to system instead of their selected default domain.
         const defaultRedirect = await getDefaultDomainLoginRedirect(this, udoc);
-        this.response.redirect = defaultRedirect || redirect || this.url('homepage');
+        this.response.redirect = takeClassFlowLoginReturn(this.session) || defaultRedirect || redirect || this.url('homepage');
     }
 }
 
@@ -357,7 +358,7 @@ class UserWebauthnHandler extends Handler {
             await successfulAuth.call(this, authenticatedUser);
             await token.del(challenge, token.TYPE_WEBAUTHN);
             const defaultRedirect = await getDefaultDomainLoginRedirect(this, authenticatedUser);
-            this.response.redirect = defaultRedirect || redirect || this.url('homepage');
+            this.response.redirect = takeClassFlowLoginReturn(this.session) || defaultRedirect || redirect || this.url('homepage');
         } else {
             await token.update(challenge, token.TYPE_WEBAUTHN, 60, { verified: true });
             this.back();
@@ -474,7 +475,8 @@ class UserRegisterWithCodeHandler extends Handler {
         if (Object.keys(this.tdoc.setInDomain || {}).length) await domain.setUserInDomain(domainId, uid, this.tdoc.setInDomain);
         await this.ctx.oauth.set(this.tdoc.identity.platform, this.tdoc.identity.id, uid);
         await successfulAuth.call(this, await user.getById(domainId, uid));
-        this.response.redirect = this.tdoc.redirect || this.url('home_settings', { category: 'preference' });
+        this.response.redirect = takeClassFlowLoginReturn(this.session) || this.tdoc.redirect
+            || this.url('home_settings', { category: 'preference' });
     }
 }
 
@@ -693,14 +695,14 @@ class OauthCallbackHandler extends Handler {
 
         if (effective) {
             await successfulAuth.call(this, await user.getById('system', effective));
-            this.response.redirect = '/';
+            this.response.redirect = takeClassFlowLoginReturn(this.session) || '/';
             return;
         }
         const udoc = await user.getByEmail('system', r.email);
         if (udoc) {
             await Promise.all(ids.map((i) => this.ctx.oauth.set(args.type, i, udoc._id)));
             await successfulAuth.call(this, udoc);
-            this.response.redirect = '/';
+            this.response.redirect = takeClassFlowLoginReturn(this.session) || '/';
             return;
         }
         if (!provider.canRegister) throw new ForbiddenError('No binded account found');

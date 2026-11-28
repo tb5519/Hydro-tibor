@@ -104,7 +104,7 @@ export async function revokeToken(teacherUid: number, workspaceId: string, now =
     return tokenStatus(teacherUid, workspaceId, now);
 }
 
-function normalizedPayload(payload: unknown, now: Date) {
+export function normalizedPayload(payload: unknown, now: Date) {
     const keys = ['externalId', 'domainId', 'uid', 'startAt', 'durationHours', 'title'];
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)
         || Object.keys(payload).some((key) => !keys.includes(key))) throw new ValidationError('classTime');
@@ -160,9 +160,15 @@ export async function ingest(secret: unknown, payload: unknown, requestDomain?: 
     const scope = await currentScope(token.teacherUid, token.workspaceId, targetDomain);
     if (!scope.domains.some((item) => item.id === normalized.domainId)) throw new ClassTimeScopeError();
     await ensureStudent(scope, normalized.domainId, normalized.uid);
+    return recordAuthorizedClass(scope.workspaceId, token.teacherUid, normalized, now);
+}
+
+export async function recordAuthorizedClass(
+    workspaceId: string, teacherUid: number, normalized: ReturnType<typeof normalizedPayload>, now: Date,
+) {
     const row: ClassTime = {
-        _id: hash(JSON.stringify([token.workspaceId, normalized.externalId])),
-        workspaceId: token.workspaceId, teacherUid: token.teacherUid, ...normalized, createdAt: now,
+        _id: hash(JSON.stringify([workspaceId, normalized.externalId])),
+        workspaceId, teacherUid, ...normalized, createdAt: now,
     };
     let duplicate = false;
     try { await classes.insertOne(row); } catch (error) {

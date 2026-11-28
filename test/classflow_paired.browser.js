@@ -1,0 +1,251 @@
+// Run against disposable databases on loopback. Both applications serve their actual templates and HTTP routes.
+const assert = require('node:assert/strict');
+const { randomBytes } = require('node:crypto');
+const { execFileSync, spawn } = require('node:child_process');
+const fs = require('node:fs');
+const http = require('node:http');
+const https = require('node:https');
+const os = require('node:os');
+const path = require('node:path');
+const { MongoClient } = require('mongodb');
+
+const root = path.resolve(__dirname, '..');
+const cf = process.env.CLASSFLOW_CHECKOUT || path.join(root, '../teacher-scheduler-saas');
+const python = process.env.CLASSFLOW_TEST_PYTHON || 'python3';
+const hydroPort = 19401, cfPort = 19402, tlsPort = 19403;
+const hydro = 'https://onebyone.test:' + tlsPort, embed = 'https://schedule.onebyone.test:' + tlsPort;
+const standalone = 'https://classflow.test:' + tlsPort;
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'paired-schedule-'));
+const sqlFile = path.join(dir, 'court.sqlite');
+const browsers = ['playwright', path.join(os.homedir(), '.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright')];
+const pw = browsers.map((name) => { try { return require(name); } catch { return null; } }).find(Boolean);
+const executablePath = [process.env.HERO_CHROMIUM_PATH, pw?.chromium.executablePath(),
+    path.join(os.homedir(), 'Library/Caches/ms-playwright/chromium-1140/chrome-mac/Chromium.app/Contents/MacOS/Chromium')].find((p) => p && fs.existsSync(p));
+const secret = randomBytes(48).toString('hex');
+const conf = { ...process.env, CI: 'true', CLASSFLOW_TEST_SERVE: '1', CLASSFLOW_ISSUER: hydro, ONEBYONE_ISSUER: hydro,
+    CLASSFLOW_INTERNAL_ORIGIN: 'http://127.0.0.1:' + cfPort, ONEBYONE_BACKCHANNEL_URL: 'http://127.0.0.1:' + hydroPort,
+    CLASSFLOW_PUBLIC_URL: standalone, CLASSFLOW_EMBED_URL: embed, CLASSFLOW_EMBED_ORIGIN: embed,
+    CLASSFLOW_CALLBACK_URLS: standalone + '/onebyone/callback,' + embed + '/onebyone/callback',
+    CLASSFLOW_SHARED_SECRET: secret, SECRET_KEY: randomBytes(32).toString('hex'), FLASK_ENV: 'development',
+    DATABASE_URL: 'sqlite:///' + sqlFile, PYTHONPATH: [cf, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter) };
+const children = [], seen = [];
+let proxy, browser, mongo, lastPage;
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function until(test, label, ms = 45000) {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+        const value = await test();
+        if (value) return value;
+        await delay(150);
+    }
+    throw Error('Timed out waiting for ' + label);
+}
+
+function child(name, file, args, cwd, env) {
+    const proc = spawn(file, args, { cwd, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const out = { name, proc, log: '' };
+    const record = (part) => { out.log = (out.log + part.toString()).slice(-180000); };
+    proc.stdout.on('data', record);
+    proc.stderr.on('data', record);
+    proc.on('error', (e) => record(e.stack));
+    children.push(out);
+    return out;
+}
+
+function sql(query) {
+    return JSON.parse(execFileSync(python, ['-c', 'import sys, sqlite3, json; print(json.dumps(sqlite3.connect(sys.argv[1]).execute(sys.argv[2]).fetchall()))', sqlFile, query], { encoding: 'utf8' }));
+}
+
+async function start() {
+    assert(pw && executablePath, 'Playwright and Chromium required');
+    const key = path.join(dir, 'key.pem'), cert = path.join(dir, 'cert.pem');
+    execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+        '-subj', '/CN=onebyone.test', '-keyout', key, '-out', cert], { stdio: 'ignore' });
+    proxy = https.createServer({ key: fs.readFileSync(key), cert: fs.readFileSync(cert) }, (req, res) => {
+        const host = req.headers.host?.split(':')[0];
+        const port = host === 'onebyone.test' ? hydroPort : ['schedule.onebyone.test', 'classflow.test'].includes(host) ? cfPort : null;
+        if (!port) return res.writeHead(404).end();
+        seen.push({ hostname: host, path: req.url.split('?')[0], method: req.method, referer: req.headers.referer });
+        const upstream = http.request({ hostname: '127.0.0.1', port, path: req.url, method: req.method,
+            headers: { ...req.headers, 'x-forwarded-proto': 'https' } }, (response) => {
+            res.writeHead(response.statusCode, response.headers);
+            response.pipe(res);
+        });
+        upstream.on('error', () => res.writeHead(502).end());
+        req.pipe(upstream);
+    });
+    await new Promise((resolve, reject) => proxy.once('error', reject).listen(tlsPort, '127.0.0.1', resolve));
+    const local = child('classflow', python, ['tests/fixtures/onebyone_paired.py'], cf, { ...conf, CLASSFLOW_TEST_PORT: String(cfPort) });
+    const hydroServer = child('hydro', process.execPath, ['-r', '@hydrooj/register', 'test/classflow_integration.js'], root, { ...conf, CLASSFLOW_TEST_PORT: String(hydroPort) });
+    function ready(proc, regex) {
+        if (proc.proc.exitCode !== null) throw Error(proc.name + ' exited: ' + proc.log.slice(-1600));
+        return proc.log.match(regex);
+    }
+    await until(() => ready(local, /Running on http:\/\/127\.0\.0\.1/), 'ClassFlow startup');
+    const result = await until(() => ready(hydroServer, /CLASSFLOW_FIXTURE_READY (\{[^\n]+\})/), 'Hydro fixture startup', 120000);
+    const state = JSON.parse(result[1]);
+    browser = await pw.chromium.launch({ headless: true, executablePath, args: ['--no-proxy-server',
+        '--host-resolver-rules=MAP onebyone.test 127.0.0.1, MAP schedule.onebyone.test 127.0.0.1, MAP classflow.test 127.0.0.1'] });
+    mongo = new MongoClient(state.mongoUri);
+    await mongo.connect();
+    return state;
+}
+
+async function newPage() {
+    const context = await browser.newContext({ ignoreHTTPSErrors: true, serviceWorkers: 'block' });
+    // Keep the disposable test offline when a template offers a third-party CDN.
+    await context.route(/^https?:\/\//, (r) => ['onebyone.test', 'classflow.test', 'schedule.onebyone.test'].includes(new URL(r.request().url()).hostname) ? r.continue() : r.abort());
+    const page = await context.newPage();
+    page.setDefaultTimeout(12000);
+    lastPage = page;
+    return page;
+}
+
+async function activeFrame(page, test, label) {
+    return until(async () => {
+        for (const f of page.frames()) {
+            try { if (await test(f)) return f; } catch { /* A navigation replaced this frame. */ }
+        }
+        return null;
+    }, label);
+}
+
+async function formFrame(page, selector) {
+    return activeFrame(page, async (f) => (await f.locator(selector).first().isVisible()), selector);
+}
+
+async function signIn(page, user, password) {
+    await page.goto(hydro + '/login', { waitUntil: 'domcontentloaded' });
+    const frame = await formFrame(page, 'form.one-login__form input[name=uname]');
+    const form = frame.locator('form.one-login__form');
+    await form.locator('[name=uname]').fill(user);
+    await form.locator('[name=password]').fill(password);
+    await form.locator('button[type=submit]').click();
+    await until(async () => (await page.context().cookies(hydro)).some((c) => c.name === 'sid')
+        && !page.frames().some((f) => f.url().split('?')[0].endsWith('/login')), 'OneByOne session');
+}
+
+async function check() {
+    const state = await start();
+    const fresh = await newPage();
+    await signIn(fresh, state.newTeacher.uname, state.password);
+    await fresh.goto(hydro + '/workspace/' + state.newTeacher.workspace + '/students', { waitUntil: 'domcontentloaded' });
+    const createSelector = 'form:has(input[name=operation][value=create_student])';
+    const form = (await formFrame(fresh, createSelector)).locator(createSelector);
+    await form.locator('[name=uname]').fill('paired_new_student');
+    await form.locator('[name=displayName]').fill('双系统新学员');
+    await form.locator('[name=password]').fill('NewLearner123!');
+    await form.locator('[name=verifyPassword]').fill('NewLearner123!');
+    await form.locator('button[type=submit]').click();
+    const newStudent = await until(() => sql("SELECT s.id, s.login_username, s.teacher_id FROM students s JOIN onebyone_students m ON m.student_id=s.id JOIN onebyone_teachers t ON m.identity_id=t.id WHERE t.subject='" + state.newTeacher.uid + "' AND s.login_username='paired_new_student'")[0], 'background creation before first SSO');
+    assert(newStudent[0] > 0);
+    assert.equal(seen.filter((v) => v.path === '/onebyone/start').length, 0);
+    await fresh.goto(hydro + '/manage/classflow', { waitUntil: 'domcontentloaded' });
+    const newSchedule = await activeFrame(fresh, (f) => f.url().startsWith(embed + '/teacher/dashboard'), 'new teacher embedded schedule');
+    await newSchedule.goto(embed + '/teacher/students');
+    const addStudent = newSchedule.getByRole('link', { name: '在 OneByOne 新增学员' }).first();
+    assert.equal(await addStudent.getAttribute('href'), hydro + '/classflow/student-management');
+    const [workspacePage] = await Promise.all([fresh.context().waitForEvent('page'), addStudent.click()]);
+    const workspaceForm = await formFrame(workspacePage, createSelector);
+    assert.equal(new URL(workspaceForm.url()).pathname, '/workspace/' + state.newTeacher.workspace + '/students');
+    await workspacePage.close();
+    const portalUrl = await newSchedule.locator('#copyStudentPortalUrl').getAttribute('data-url');
+    assert.equal(portalUrl, standalone + '/' + newStudent[2] + '/student');
+    await newSchedule.goto(embed + '/teacher/students/' + newStudent[0] + '/edit');
+    await newSchedule.locator('#studentMainForm [name=password]').fill('LocalPortal123!');
+    await newSchedule.locator('#studentMainForm [type=submit]').click();
+    await newSchedule.waitForURL(/\/teacher\/students(?:\?|$)/);
+    const pupil = await newPage();
+    await pupil.goto(portalUrl);
+    await pupil.locator('#portalLoginUsername').fill('paired_new_student');
+    await pupil.locator('#portalLoginPassword').fill('LocalPortal123!');
+    await pupil.locator('form [type=submit]').click();
+    await pupil.waitForURL(portalUrl + '/home');
+    console.log('PASS OneByOne learner creation before first SSO, embedded add button opens the right workspace, student signs into original portal');
+
+    const existing = await newPage();
+    await signIn(existing, state.oldTeacher.uname, state.password);
+    await existing.goto(hydro + '/manage/classflow', { waitUntil: 'domcontentloaded' });
+    const binding = await formFrame(existing, '#cf-account');
+    await binding.locator('#cf-account').fill('classflow-original');
+    await binding.locator('#cf-password').fill('OriginalPass123!');
+    await binding.locator('form:has(#cf-account) button').click();
+    const mapping = await formFrame(existing, '[data-student-mappings] select');
+    const original = sql("SELECT id,login_username FROM students WHERE login_username IN ('first-original','second-original') ORDER BY login_username");
+    assert.equal(original.length, 2);
+    for (let i = 0; i < original.length; i++) await mapping.locator('[name=student_' + state.oldTeacher.pupils[i] + ']').selectOption(String(original[i][0]));
+    await mapping.locator('[data-student-mappings] button[type=submit]').click();
+    const schedule = await activeFrame(existing, (f) => f.url().startsWith(embed + '/teacher/dashboard'), 'ready old-teacher schedule');
+    assert.equal(sql("SELECT COUNT(*) FROM onebyone_students m JOIN onebyone_teachers t ON m.identity_id=t.id WHERE t.subject='" + state.oldTeacher.uid + "' AND m.student_id IS NOT NULL")[0][0], 2);
+    const lessonPath = '/teacher/students/' + original[0][0] + '/lessons';
+    await schedule.goto(embed + lessonPath, { waitUntil: 'domcontentloaded' });
+    assert.match(await schedule.locator('body').innerText(), /原有的第一位学员/);
+    const lessonId = sql('SELECT id FROM lessons WHERE student_id=' + original[0][0])[0][0];
+
+    const direct = await existing.context().newPage();
+    await direct.goto(standalone + '/auth/login');
+    await direct.locator('a[href="/onebyone/start"]').click();
+    await direct.waitForURL(standalone + '/teacher/dashboard');
+    await direct.goto(standalone + lessonPath);
+    assert.match(await direct.locator('body').innerText(), /原有的第一位学员/);
+
+    const native = await newPage();
+    await native.goto(standalone + '/auth/login');
+    const pwForm = native.locator('form:has(input[name=account])');
+    await pwForm.locator('[name=account]').fill('classflow-original');
+    await pwForm.locator('[name=password]').fill('OriginalPass123!');
+    await pwForm.locator('[type=submit]').click();
+    await native.waitForURL(standalone + '/teacher/dashboard');
+    await native.goto(standalone + '/teacher/students');
+    assert.equal(await native.getByRole('link', {name:'在 OneByOne 新增学员'}).count(), 0);
+    const nativeAdd = await native.getByRole('link', {name:'新增学员',exact:true}).first().getAttribute('href');
+    assert.equal(new URL(nativeAdd, standalone).pathname, '/teacher/students/new');
+    await native.goto(standalone + lessonPath);
+    assert.match(await native.locator('body').innerText(), /原有的第一位学员/);
+    console.log('PASS original ClassFlow credentials and both SSO entry points open the existing teacher and student lesson data');
+
+    const postResult = await schedule.evaluate(async (id) => {
+        const token = document.querySelector('meta[name="csrf-token"]')?.content || document.querySelector('input[name=csrf_token]')?.value;
+        if (!token) throw Error('rendered schedule missing CSRF token');
+        const response = await fetch('/teacher/lessons/' + id + '/complete', {method: 'POST', body: new URLSearchParams({csrf_token:token,completed_units:'1'})});
+        return [response.status, response.url];
+    }, lessonId);
+    assert.equal(postResult[0], 200);
+    assert.equal(sql('SELECT status FROM lessons WHERE id=' + lessonId)[0][0], 'COMPLETED');
+    const worker = child('delivery worker', python, ['-m', 'flask', '--app', 'run', 'onebyone-deliver-lessons', '--once'], cf, conf);
+    await until(() => worker.proc.exitCode !== null, 'automatic course worker');
+    assert.equal(worker.proc.exitCode, 0, worker.log.slice(-3000));
+    const delivered = await mongo.db().collection('training.class').find({ workspaceId: state.oldTeacher.workspace, uid: state.oldTeacher.pupils[0] }).toArray();
+    assert.equal(delivered.length, 1);
+    assert.equal(delivered[0].durationSeconds, 3600);
+    assert.equal(delivered[0].domainId, 'class-b');
+    await existing.goto(hydro + '/d/' + state.oldTeacher.domain + '/manage/training-dashboard?student=' + state.oldTeacher.pupils[0], {waitUntil:'domcontentloaded'});
+    const dashboard = await formFrame(existing, '[data-study-period=recent] [data-time=class]');
+    assert.equal((await dashboard.locator('[data-study-period=recent] [data-time=class]').innerText()).trim(), '1 小时');
+    assert.equal((await dashboard.locator('[data-study-period=recent] [data-time=independent]').innerText()).trim(), '0 分钟');
+    assert.equal((await dashboard.locator('[data-lifetime-total]').innerText()).trim(), '1 小时');
+    for (const action of ['/onebyone/bind', '/onebyone/students', '/teacher/lessons/' + lessonId + '/complete']) {
+        assert(seen.some((r) => r.method === 'POST' && r.path === action && r.referer?.startsWith(embed + '/')), 'expected same-origin HTTPS Referer on ' + action);
+    }
+    const authorizationRequests = seen.filter((r) => r.path === '/classflow/authorize');
+    assert(authorizationRequests.length >= 3);
+    assert(authorizationRequests.every((r) => !r.referer || new URL(r.referer).origin === hydro));
+    console.log('PASS real ClassFlow lesson completion delivers one 60-minute class to the correct learner; its actual dashboard displays 1 小时 (自主训练 0 分钟); strict HTTPS form CSRF works');
+}
+
+check().catch(async (e) => {
+    console.error(e.stack);
+    if (lastPage) for (const frame of lastPage.frames()) {
+        try { console.error(new URL(frame.url()).pathname, (await frame.locator('body').innerText({timeout:1000})).slice(0,600)); } catch { /* detached */ }
+    }
+    for (const s of children) console.error(s.name, s.log.replace(/\?[^\s"]+/g,'?[...]').slice(-2000));
+    process.exitCode = 1;
+}).finally(async () => {
+    await browser?.close();
+    await mongo?.close();
+    proxy?.closeAllConnections();
+    proxy?.close();
+    for (const s of children) { if (!s.proc.pid) continue; try { process.kill(-s.proc.pid, 'SIGTERM'); } catch { /* already stopped */ } }
+    fs.rmSync(dir, { recursive: true, force: true });
+});

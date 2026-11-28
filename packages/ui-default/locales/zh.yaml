@@ -489,6 +489,10 @@ Return to teaching platform: 返回教学平台
 Independent workspace administration: 独立工作区管理
 Back to platform: 返回平台管理
 workspace_dashboard: 工作区概览
+manage_classflow: 课表管理
+Connect my ClassFlow account: 绑定我的 ClassFlow 账号
+Sign in with your existing ClassFlow account, then match your students to open your class schedule.: 登录你原来使用的 ClassFlow 账号，逐一对应学员，即可在这里使用原有课表。
+Open ClassFlow in a new tab: 在新标签页打开 ClassFlow
 workspace_members: 教师与角色管理
 workspace_students: 学员管理
 domain_workspace: 教师工作区

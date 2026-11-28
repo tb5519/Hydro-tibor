@@ -49,6 +49,7 @@ async function createApp(t, nodeEnv) {
         '../model/opcount': {},
         '../model/oplog': {},
         '../model/system': { get() {} },
+        '../model/token': {},
         './db': {},
         './layers/base': {},
         './layers/domain': {},

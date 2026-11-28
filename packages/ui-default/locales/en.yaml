@@ -28,6 +28,9 @@ assistant: Teaching assistant
 root: Domain administrator
 default: Standard member
 workspace_dashboard: Workspace Dashboard
+manage_classflow: Class schedule
+Connect my ClassFlow account: Connect my ClassFlow account
+Sign in with your existing ClassFlow account, then match your students to open your class schedule.: Sign in with your existing ClassFlow account, then match your students to open your class schedule.
 workspace_members: Teacher and Role Management
 workspace_students: Student Management
 domain_workspace: Teacher Workspace

@@ -1,0 +1,20 @@
+{% extends "layout/basic.html" %}
+{% block content %}
+<section class="classflow-schedule" aria-labelledby="classflow-schedule-title">
+  <header class="classflow-schedule__header">
+    <h1 id="classflow-schedule-title">{{ _('manage_classflow') }}</h1>
+    {% if classFlowStandaloneUrl %}
+      <a href="{{ classFlowStandaloneUrl }}" target="_blank" rel="noopener noreferrer">{{ _('Open ClassFlow in a new tab') }} <span aria-hidden="true">↗</span></a>
+    {% endif %}
+  </header>
+  <iframe title="{{ _('manage_classflow') }}" src="{{ classFlowEmbedUrl }}" referrerpolicy="no-referrer"></iframe>
+</section>
+<style>
+  .classflow-schedule { display: flex; flex-direction: column; width: min(100%, 1680px); margin: 0 auto; }
+  .classflow-schedule__header { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: .6rem; padding: 0 clamp(.75rem, 2vw, 2rem) .75rem; }
+  .classflow-schedule h1 { margin: 0; font-size: 1.4rem; }
+  .classflow-schedule__header a { color: #235799; font-size: .88rem; }
+  .classflow-schedule__header a:hover { text-decoration: underline; }
+  .classflow-schedule iframe { display: block; width: 100%; height: calc(100vh - 132px); height: calc(100dvh - 132px); min-height: 360px; border: 0; background: white; }
+</style>
+{% endblock %}

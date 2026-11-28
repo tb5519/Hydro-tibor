@@ -55,6 +55,8 @@ export function isClassTimeIngestionRequest(path: string, method: string) {
 
 function isGuestAccessiblePath(path: string, method: string) {
     return isDomainAvatarImageRequest(path, method) || isHomePosterImageRequest(path, method) || isScratchShareRequest(path, method)
+        || (path === '/classflow/authorize' && method.toUpperCase() === 'GET')
+        || (['/classflow/roster', '/classflow/token', '/classflow/classes'].includes(path) && method.toUpperCase() === 'POST')
         || isClassTimeIngestionRequest(path, method)
         || GUEST_ACCESSIBLE_PATHS.some((pattern) => pattern.test(path));
 }
@@ -135,6 +137,10 @@ export async function apply(ctx: Context) {
                 if (finish - init > 5000) {
                     // JSON credentials must never enter the persistent slow-request log.
                     if (isClassTimeIngestionRequest(c.request.path, c.request.method) && c.handler?.args) delete c.handler.args.token;
+                    if (c.request.path === '/classflow/token' && c.handler?.args) {
+                        delete c.handler.args.code;
+                        delete c.handler.args.code_verifier;
+                    }
                     const method = c.request.method;
                     const id = await OplogModel.log(c.handler, 'slow_request', { method, processtime: finish - init });
                     logger.warn(`Slow handler: ID=${id}, `, method, c.path, `${finish - init}ms`);
