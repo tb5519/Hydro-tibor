@@ -39,7 +39,7 @@ function status(res, expected) {
 function denied(res) { assert(res.status >= 400 && res.status < 500, `${res.status}: ${res.text?.slice(0, 300)}`); }
 
 async function run() {
-    const { UserModel: users, DomainModel: domains, httpServer } = require('hydrooj');
+    const { UserModel: users, DomainModel: domains, httpServer, PERM } = require('hydrooj');
     const storage = require('../packages/hydrooj/src/model/storage').default;
     const tokens = require('../packages/hydrooj/src/model/token').default;
     const { streamToBuffer } = require('@hydrooj/utils');
@@ -420,6 +420,29 @@ async function run() {
         await domains.add('status-foreign-class', adminId, '隔离课堂', '', foreign._id);
         const foreignUid = await users.createInDomain('status-foreign-class', 'status-foreign@example.test', 'status_foreign', 'LocalTest123!');
         denied(await setStatus(manager, foreignUid, 'disabled'));
+        const roleDomain = 'status-legacy-roles';
+        const legacyDefault = PERM.PERM_DEFAULT | (1n << 1000n);
+        await domains.add(roleDomain, moderatorId, '历史权限设置', '');
+        const roleUid = await users.createInDomain(roleDomain, 'legacy-login@example.test', 'legacy_login', 'LocalTest123!');
+        await domains.setUserInDomain(roleDomain, roleUid, { join: true, role: 'default' });
+        const canManageRole = async () => {
+            const response = await manager.get(managePath).query({ uid: roleUid }).set('Accept', 'application/json');
+            status(response, 200);
+            return response.body.canManageSelectedAccount;
+        };
+        await domains.setRoles(roleDomain, { default: legacyDefault, staff: PERM.PERM_ADMIN });
+        assert.equal(await canManageRole(), true);
+        status(await setStatus(manager, roleUid, 'disabled'), 200);
+        status(await setStatus(manager, roleUid, 'active'), 200);
+        for (const extra of [PERM.PERM_EDIT_DOMAIN, 1n << 1001n]) {
+            await domains.setRoles(roleDomain, { default: legacyDefault | extra });
+            assert.equal(await canManageRole(), false);
+            denied(await setStatus(manager, roleUid, 'disabled'));
+        }
+        await domains.setRoles(roleDomain, { default: legacyDefault });
+        await domains.setUserRole(roleDomain, roleUid, 'staff');
+        assert.equal(await canManageRole(), false);
+        denied(await setStatus(manager, roleUid, 'disabled'));
         const original = await users.coll.findOne({ _id: uid });
         const membership = await domains.collUser.findOne({ domainId: scratchId, uid });
         const chat = new WebSocket(`${origin.replace('http:', 'ws:')}/d/${domainId}/class-chat/conn`, {

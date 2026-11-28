@@ -75,6 +75,7 @@ describe('student management workspace', () => {
         assert.match($('[data-student-account-status]').textContent, /已停用/);
         assert.equal($('[data-student-account-badge]').hidden, false);
         assert.equal($('[data-student-account-toggle]'), null);
+        assert.match($('.student-account').textContent, /当前身份只能查看此账号的登录状态/);
     });
 
     it('renders inert account controls before the page binds', () => {

@@ -43,7 +43,7 @@ function startFixture() {
         if (message === 'ready' && !started) {
             started = true;
             void (async () => {
-                const { UserModel: users, DomainModel: domains, ProblemModel: problems, RecordModel: records, httpServer } = require('hydrooj');
+                const { UserModel: users, DomainModel: domains, ProblemModel: problems, RecordModel: records, httpServer, PERM } = require('hydrooj');
                 const { langs } = require('../packages/hydrooj/src/model/setting');
                 Object.assign(langs, {
                     'py.py3': { display: 'Python 3', monaco: 'python', highlight: 'python' },
@@ -56,6 +56,9 @@ function startFixture() {
                 await domains.add(domainId, teacherUid, '讲解实测课堂', 'Isolated browser fixture');
                 const studentUid = await users.createInDomain(domainId, 'solution-student@example.test', 'solution_student', password);
                 const otherUid = await users.createInDomain(domainId, 'solution-other@example.test', 'solution_other', password);
+                // The legacy permission form persisted its empty-selection marker as bit 1000.
+                await domains.setRoles('system', { default: PERM.PERM_DEFAULT | (1n << 1000n) });
+                const loginStudentUid = await users.create('login-student@example.test', 'login_student', password);
                 for (const uid of [studentUid, otherUid]) {
                     await domains.setUserInDomain(domainId, uid, { join: true, role: 'default' });
                     await users.setById(uid, { defaultDomain: domainId, codeLang: 'cc.cc14', cppEditorMode: 'beginner' });
@@ -85,8 +88,8 @@ function startFixture() {
                 const response = await agent.get(`/d/${domainId}/p/${pid}`);
                 assert.equal(response.status, 200, response.text.slice(0, 600));
                 clearTimeout(timeout);
-                console.log(`SOLUTION_APP_READY ${JSON.stringify({ origin, domainId, pid, characterOrderPid, teacherUid, studentUid, otherUid,
-                    teacher: 'solution_teacher', student: 'solution_student', other: 'solution_other', password, testHome })}`);
+                console.log(`SOLUTION_APP_READY ${JSON.stringify({ origin, domainId, pid, characterOrderPid, teacherUid, studentUid, loginStudentUid,
+                    loginStudent: 'login_student', teacher: 'solution_teacher', student: 'solution_student', other: 'solution_other', password, testHome })}`);
             })().catch((error) => { console.error(error.stack); process.exit(1); });
         }
         return true;
@@ -326,24 +329,29 @@ else {
     });
     it('lets the administrator cancel, disable and restore a learner from the roster while showing the persisted login status', async () => {
         const teacher = await participant('teacher');
+        const learner = await playwright.request.newContext({ baseURL: fixture.origin });
+        const signIn = () => learner.post('/login', { form: { uname: fixture.loginStudent, password: fixture.password }, maxRedirects: 0 });
         const roster = `${fixture.origin}/d/${fixture.domainId}/manage/users`;
-        const studentRow = `[data-student-note][data-student-uid="${fixture.otherUid}"]`;
+        const studentRow = `[data-student-note][data-student-uid="${fixture.loginStudentUid}"]`;
         try {
             await teacher.page.goto(roster, { waitUntil: 'domcontentloaded' });
             let frame = await activeFrame(teacher.page, studentRow);
-            await frame.locator(studentRow).click();
+            await frame.locator(`[data-student-note][data-student-uid="${fixture.studentUid}"]`).click();
             frame = await activeFrame(teacher.page, '[data-sudo="password"] [name="password"]');
             await frame.locator('[data-sudo="password"] [name="password"]').fill(fixture.password);
             await frame.locator('form:has([data-sudo]) [name="confirm"][type="submit"]').click();
-            frame = await activeFrame(teacher.page, '[data-student-account-toggle]');
+            frame = await activeFrame(teacher.page, `[data-student-editor][data-student-uid="${fixture.studentUid}"]`);
+            await frame.locator(studentRow).click();
+            await frame.locator(`[data-student-editor][data-student-uid="${fixture.loginStudentUid}"]`).waitFor();
             const button = frame.locator('[data-student-account-toggle]');
+            assert.equal(await button.isVisible(), true, 'A learner selected from the roster has a visible login control');
             assert.equal(await button.getAttribute('type'), 'button', 'An uninitialized page cannot submit an unconfirmed status change');
             const changes = [];
             teacher.page.on('request', (request) => {
                 if (request.method() === 'POST' && new URL(request.url()).pathname.endsWith('/manage/users')) changes.push(request.url());
             });
             await button.click();
-            assert.match(await frame.locator('[data-student-account-question]').textContent(), new RegExp(`UID ${fixture.otherUid}\\b`));
+            assert.match(await frame.locator('[data-student-account-question]').textContent(), new RegExp(`UID ${fixture.loginStudentUid}\\b`));
             await frame.locator('[data-student-account-cancel]').click();
             assert.equal(await button.textContent(), '停用账号');
             assert.equal(await frame.locator(`${studentRow} [data-student-account-badge]`).isHidden(), true);
@@ -353,6 +361,7 @@ else {
             await frame.locator(`${studentRow} [data-student-account-badge]`).waitFor({ state: 'visible' });
             assert.match(await frame.locator('[data-student-account-status]').textContent(), /已停用/);
             assert.equal(changes.length, 1);
+            assert.equal((await signIn()).status(), 403, 'The selected learner cannot sign in after confirming suspension');
             await teacher.page.reload({ waitUntil: 'domcontentloaded' });
             frame = await activeFrame(teacher.page, '[data-student-account-toggle]');
             assert.equal(await frame.locator('[data-student-account-toggle]').textContent(), '恢复登录');
@@ -364,7 +373,9 @@ else {
             await frame.locator(`${studentRow} [data-student-account-badge]`).waitFor({ state: 'hidden' });
             assert.match(await frame.locator('[data-student-account-status]').textContent(), /已启用/);
             assert.equal(changes.length, 2);
+            assert.equal((await signIn()).status(), 302, 'The learner can sign in with their original password after recovery');
         } finally {
+            await learner.dispose();
             await teacher.context.close();
         }
     });

@@ -25,7 +25,7 @@ import { isScratchDomain } from '../lib/domain_type';
 import { isPublicHomePosterPath } from '../lib/decorative_image_access';
 import { getHomePosterConfig } from '../lib/home_poster';
 import { getSharedRankingSnapshot, SharedRankingRow } from '../lib/shared_ranking';
-import { PERM, PERMS_BY_FAMILY, PRIV } from '../model/builtin';
+import { DOMAIN_PERMISSION_PLACEHOLDER_INDEX, PERM, PERMS_BY_FAMILY, PRIV } from '../model/builtin';
 import * as discussion from '../model/discussion';
 import domain from '../model/domain';
 import MessageModel from '../model/message';
@@ -653,7 +653,7 @@ class DomainPermissionHandler extends ManageHandler {
         const roles = await domain.getRoles(domainId);
         this.response.template = 'domain_permission.html';
         this.response.body = {
-            roles, PERMS_BY_FAMILY, domain: this.domain, log2,
+            roles, PERMS_BY_FAMILY, domain: this.domain, log2, placeholderIndex: DOMAIN_PERMISSION_PLACEHOLDER_INDEX,
         };
     }
 
@@ -666,7 +666,7 @@ class DomainPermissionHandler extends ManageHandler {
                     ? Object.values(list) : [list];
             roles[role] = 0n;
             for (const r of perms) {
-                if (+r === 1000) continue; // skip placeholder value
+                if (+r === DOMAIN_PERMISSION_PLACEHOLDER_INDEX) continue;
                 roles[role] |= 1n << BigInt(r);
             }
         }

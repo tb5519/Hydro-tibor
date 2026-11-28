@@ -234,6 +234,8 @@
                     <button class="rounded primary button" type="button" data-student-account-confirm></button>
                   </div>
                   <div class="student-editor-feedback" data-student-account-feedback role="status" hidden></div>
+                  {% else %}
+                  <p>当前身份只能查看此账号的登录状态。</p>
                   {% endif %}
                 </section>
 

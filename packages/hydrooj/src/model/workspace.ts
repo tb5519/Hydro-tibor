@@ -4,7 +4,7 @@ import type {
     DomainDoc, WorkspaceDoc, WorkspaceMemberDoc, WorkspaceRole, WorkspaceStatus,
 } from '../interface';
 import db from '../service/db';
-import { BUILTIN_ROLES, PERM, PRIV } from './builtin';
+import { BUILTIN_ROLES, DOMAIN_PERMISSION_PLACEHOLDER_INDEX, PERM, PRIV } from './builtin';
 import domain from './domain';
 import system from './system';
 
@@ -304,12 +304,14 @@ class WorkspaceModel {
         const joined = new Map(memberships.map((item) => [item.domainId, item]));
         const classrooms = await domain.coll.find({ _id: { $in: [...joined.keys()] } })
             .project<Pick<DomainDoc, '_id' | 'workspaceId' | 'roles'>>({ workspaceId: 1, roles: 1 }).toArray();
+        // Older releases persisted the empty-role form marker alongside real permissions.
+        const legacyRoleFormBit = 1n << BigInt(DOMAIN_PERMISSION_PLACEHOLDER_INDEX);
         let destination: string | null = null;
         for (const classroom of classrooms) {
             const membership = joined.get(classroom._id);
             const role = membership.role || 'default';
             const perm = BigInt(classroom.roles?.[role] ?? BUILTIN_ROLES[role] ?? 0);
-            if (perm & ~PERM.PERM_DEFAULT) return null;
+            if (perm & ~(PERM.PERM_DEFAULT | legacyRoleFormBit)) return null;
             if (membership.blockedByStudentManagement) continue;
             if (classroom._id === 'system') {
                 if ((includeSystemRoster || registration?.status === 'active') && (perm & PERM.PERM_VIEW)) destination ||= 'system';

@@ -9,6 +9,9 @@ export * from '@hydrooj/common/status';
 
 export const Permission = (family: string, key: bigint, desc: string) => ({ family, key, desc });
 
+// The permission form posts an entry even for roles with no boxes selected.
+export const DOMAIN_PERMISSION_PLACEHOLDER_INDEX = 1000;
+
 export const PERMS = [
     Permission('perm_general', PERM.PERM_VIEW, 'View this domain'),
     Permission('perm_general', PERM.PERM_VIEW_USER_PRIVATE_INFO, 'View domain user private info'),
