@@ -30,9 +30,10 @@ describe('student account domain membership handler wiring', () => {
             'async postCreateStudent(',
             'class DomainWorkspaceEntryHandler',
         );
-        assert.match(workspace, /user\.createInDomain\(targetDomain\._id, accountMail, uname, password\)/);
-        assert.match(workspace, /defaultDomain:\s*targetDomain\._id/);
-        assert.doesNotMatch(workspace, /user\.create\(/);
+        assert.match(workspace, /createClassroomStudent\(this, targetDomain/);
+        const create = read('packages/hydrooj/src/lib/classroom_student.ts');
+        assert.match(create, /user\.createInDomain\(classroom\._id,/);
+        assert.match(create, /defaultDomain:\s*classroom\._id/);
     });
 
     it('retains the existing domain-admin permission and sudo boundary around protected removal', () => {

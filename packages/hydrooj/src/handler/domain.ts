@@ -3,6 +3,7 @@ import path from 'path';
 import { load } from 'js-yaml';
 import type { Dictionary } from 'lodash';
 import Schema from 'schemastery';
+import { Time } from '@hydrooj/utils';
 import type { Context } from '../context';
 import {
     CannotDeleteSystemDomainError, CsrfTokenError, DomainJoinAlreadyMemberError, DomainJoinForbiddenError, ForbiddenError,
@@ -16,6 +17,7 @@ import avatar from '../lib/avatar';
 import {
     BACKGROUND_VIDEO_MAX_SIZE, deleteBackgroundVideo, isBackgroundVideoPath, storeBackgroundVideo,
 } from '../lib/background_video';
+import { createClassroomStudent } from '../lib/classroom_student';
 import {
     createDomainAvatarTarget, DOMAIN_AVATAR_MAX_SIZE, domainAvatarPath, isOwnedDomainAvatarPath, normalizeDomainAvatar,
 } from '../lib/domain_avatar';
@@ -37,7 +39,7 @@ import user from '../model/user';
 import workspace from '../model/workspace';
 import { getBadgeIconUrl } from '../lib/badge_image';
 import {
-    Handler, Mutation, param, Query, query, Types,
+    Handler, Mutation, param, Query, query, requireSudo, Types,
 } from '../service/server';
 import { log2 } from '../utils';
 
@@ -764,10 +766,46 @@ class DomainJoinApplicationsHandler extends ManageHandler {
 }
 
 class DomainAddStudentHandler extends ManageHandler {
+    private needsCreateVerification() {
+        return workspace.resolveDomainWorkspaceId(this.domain) === workspace.LEGACY_WORKSPACE_ID
+            && this.user.hasPriv(PRIV.PRIV_ALL) && (!this.session.sudo || Date.now() - this.session.sudo >= Time.hour);
+    }
+
+    @requireSudo
+    private verifiedCreateForm() {
+        return true;
+    }
+
     @param('added', Types.Int, true)
-    async get(domainId: string, added = 0) {
+    @param('created', Types.Int, true)
+    @param('create', Types.Boolean, true)
+    async get(domainId: string, added = 0, created = 0, create = false) {
+        const verifyBeforeCreate = this.needsCreateVerification();
+        if (create && verifyBeforeCreate && this.verifiedCreateForm() !== true) {
+            this.session.sudoArgs.redirect = this.url('domain_add_student', { query: { create: 1 } });
+            return;
+        }
         this.response.template = 'domain_add_student.html';
-        this.response.body = { domain: this.domain, added };
+        this.response.body = {
+            domain: this.domain, added, created, verifyBeforeCreate,
+            canCreateStudent: await workspace.canCreateStudentInDomain(this.user._id, this.domain),
+        };
+    }
+
+    @param('uname', Types.Username)
+    @param('mail', Types.Email, true)
+    @param('password', Types.Password)
+    @param('verifyPassword', Types.Password)
+    @param('displayName', Types.String)
+    async postCreateStudent(domainId: string, uname: string, mail: string | undefined, password: string, verifyPassword: string, displayName: string) {
+        if (!await workspace.canCreateStudentInDomain(this.user._id, this.domain)) throw new ForbiddenError();
+        if (this.needsCreateVerification()) {
+            this.response.redirect = this.url('domain_add_student', { query: { create: 1 } });
+            return;
+        }
+        const uid = await createClassroomStudent(this, this.domain, { uname, mail, password, verifyPassword, displayName });
+        await oplog.log(this, 'domain.createStudent', { uid, domainId: this.domain._id });
+        this.response.redirect = this.url('domain_add_student', { query: { created: uid } });
     }
 
     @param('uidOrName', Types.UidOrName)

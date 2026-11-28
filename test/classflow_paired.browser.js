@@ -126,6 +126,87 @@ async function signIn(page, user, password) {
         && !page.frames().some((f) => f.url().split('?')[0].endsWith('/login')), 'OneByOne session');
 }
 
+async function createFromUnmatchedStudent(ownerPage, otherTeacherPage, mapping, state, nativeId) {
+    const link = mapping.locator('[data-create-onebyone-student="' + nativeId + '"]');
+    const target = new URL(await link.getAttribute('href'));
+    assert.equal(target.origin, hydro);
+    assert.equal(target.pathname, '/classflow/student-management');
+    assert.equal(target.searchParams.get('student'), String(nativeId));
+    assert.equal(target.searchParams.get('teacher'), String(state.oldTeacher.uid));
+    const otherTab = await otherTeacherPage.context().newPage();
+    const denied = await otherTab.goto(target.href);
+    assert.equal(denied.status(), 403);
+    await otherTab.close();
+
+    const [createPage] = await Promise.all([ownerPage.context().waitForEvent('page'), link.click()]);
+    lastPage = createPage;
+    const selector = 'form:has([name=domainCode]):has([name=verifyPassword])';
+    const frame = await formFrame(createPage, selector);
+    const form = frame.locator(selector);
+    const childName = '原有的第二位学员';
+    assert.equal(await form.locator('[name=displayName]').inputValue(), childName);
+    assert.equal(await form.locator('[name=uname]').inputValue(), 'second-original');
+    assert.deepEqual(await form.locator('[name=domainCode] option').evaluateAll((opts) => opts.map((opt) => opt.value).sort()), ['class-a', 'class-b']);
+    const users = mongo.db().collection('user');
+    const duplicateNameUid = state.oldTeacher.pupils[1];
+    const classFlowBindings = () => sql('SELECT uid,student_id FROM onebyone_students WHERE student_id=' + nativeId);
+    const nativeStudentCount = () => sql('SELECT COUNT(*) FROM students')[0][0];
+    const before = nativeStudentCount();
+    const password = 'NewClassflowPupil123!';
+    async function fill(targetForm, username) {
+        await targetForm.locator('[name=domainCode]').selectOption('class-b');
+        await targetForm.locator('[name=uname]').fill(username);
+        await targetForm.locator('[name=password]').fill(password);
+        await targetForm.locator('[name=verifyPassword]').fill(password);
+    }
+    await fill(form, 'second_pupil');
+    await form.getByRole('button', { name: '创建并对应学员' }).click();
+    const errorFrame = await formFrame(createPage, '.cf-account [role=alert]');
+    assert.match(await errorFrame.locator('.cf-account [role=alert]').innerText(), /登录名已被使用/);
+    assert.deepEqual(classFlowBindings(), []);
+    assert.equal(nativeStudentCount(), before);
+
+    const secondPage = await ownerPage.context().newPage();
+    await secondPage.goto(target.href);
+    const forms = [(await formFrame(createPage, selector)).locator(selector), (await formFrame(secondPage, selector)).locator(selector)];
+    const proposed = ['quick_first_student', 'quick_retry_student'];
+    await Promise.all(forms.map((f, i) => fill(f, proposed[i])));
+    await Promise.all(forms.map((f) => f.getByRole('button', {name: '创建并对应学员'}).click()));
+    const originKey = state.oldTeacher.uid + ':' + nativeId;
+    const linked = await until(async () => {
+        const account = await users.findOne({ 'classFlowOrigin.key': originKey });
+        return account && classFlowBindings().some(([uid]) => uid === account._id) && account;
+    }, 'exact original ClassFlow learner mapped to the newly created OneByOne account');
+    assert.equal(await users.countDocuments({ uname: { $in: proposed } }), 1);
+    assert.deepEqual(classFlowBindings(), [[linked._id, nativeId]]);
+    assert.notEqual(linked._id, duplicateNameUid);
+    assert.deepEqual(sql('SELECT student_id FROM onebyone_students WHERE uid=' + duplicateNameUid), [[null]]);
+    assert.equal(nativeStudentCount(), before);
+    for (const tab of [createPage, secondPage]) {
+        await tab.goto(target.href);
+        const done = await formFrame(tab, '.cf-account [role=status]');
+        assert.match(await done.locator('.cf-account [role=status]').innerText(), /已对应原有 ClassFlow 学员档案/);
+        assert.equal(await done.locator('.cf-account__header strong').innerText(), linked.uname);
+    }
+    const completedForm = await formFrame(createPage, '.cf-account__actions a');
+    await completedForm.locator('.cf-account__actions').getByRole('link', { name: '返回课表管理' }).click();
+    const returned = await formFrame(createPage, '[data-student-mappings] select');
+    assert.equal(await returned.locator('[data-create-onebyone-student="' + nativeId + '"]').count(), 0);
+    const loginPage = await newPage();
+    await signIn(loginPage, linked.uname, password);
+    const [[month]] = sql("SELECT strftime('%Y-%m',start_time) FROM lessons WHERE student_id=" + nativeId);
+    const calendar = await loginPage.goto(hydro + '/d/class-b/classflow/my-schedule?month=' + month);
+    assert.equal(calendar.status(), 200);
+    const events = await calendar.json();
+    assert.equal(events.available, true);
+    assert.deepEqual(events.lessons.map((event) => [event.status, Date.parse(event.endAt) - Date.parse(event.startAt)]), [['completed', 1800000]]);
+    await loginPage.context().close();
+    await createPage.close();
+    await secondPage.close();
+    lastPage = ownerPage;
+    console.log('PASS unmatched learner opens a prefilled form; teacher and classrooms are scoped, duplicate login and identical display name never claim an account, concurrent submissions bind one new login to the original profile');
+}
+
 async function check() {
     const state = await start();
     const fresh = await newPage();
@@ -171,10 +252,15 @@ async function check() {
     await binding.locator('#cf-account').fill('classflow-original');
     await binding.locator('#cf-password').fill('OriginalPass123!');
     await binding.locator('form:has(#cf-account) button').click();
-    const mapping = await formFrame(existing, '[data-student-mappings] select');
+    let mapping = await formFrame(existing, '[data-student-mappings] select');
     const original = sql("SELECT id,login_username FROM students WHERE login_username IN ('first-original','second-original') ORDER BY login_username");
     assert.equal(original.length, 2);
-    for (let i = 0; i < original.length; i++) await mapping.locator('[name=student_' + state.oldTeacher.pupils[i] + ']').selectOption(String(original[i][0]));
+    await createFromUnmatchedStudent(existing, fresh, mapping, state, original[1][0]);
+    await existing.reload({waitUntil: 'domcontentloaded'});
+    mapping = await formFrame(existing, '[data-student-mappings] select');
+    assert.equal(await mapping.locator('[data-create-onebyone-student="' + original[1][0] + '"]').count(), 0);
+    await mapping.locator('[name=student_' + state.oldTeacher.pupils[0] + ']').selectOption(String(original[0][0]));
+    await mapping.locator('[name=student_' + state.oldTeacher.pupils[1] + ']').selectOption('ignore');
     await mapping.locator('[data-student-mappings] button[type=submit]').click();
     const schedule = await activeFrame(existing, (f) => f.url().startsWith(embed + '/teacher/dashboard'), 'ready old-teacher schedule');
     assert.equal(sql("SELECT COUNT(*) FROM onebyone_students m JOIN onebyone_teachers t ON m.identity_id=t.id WHERE t.subject='" + state.oldTeacher.uid + "' AND m.student_id IS NOT NULL")[0][0], 2);

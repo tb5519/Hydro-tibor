@@ -1,0 +1,54 @@
+{% extends "layout/basic.html" %}
+{% block content %}
+<main class="cf-account" aria-labelledby="cf-account-title">
+  <div class="cf-account__header">
+    <a href="{{ url('manage_classflow') }}">‹ 返回课表管理</a>
+    {% if created %}
+      <h1 id="cf-account-title">账号已创建</h1>
+      <p>{{ displayName }} 的 OneByOne 登录名为 <strong>{{ username }}</strong>。</p>
+    {% else %}
+      <h1 id="cf-account-title">创建 OneByOne 账号</h1>
+      <p>为 ClassFlow 学员 <strong>{{ originalName }}</strong> 建号，并关联到这份课表。</p>
+    {% endif %}
+  </div>
+  {% if created %}
+    <div class="cf-account__body">
+      <p role="status">{% if conflict %}这份档案的对应关系已变更。请到「管理学员对应」核对。{% elif pending %}账号已保存，正在等待 ClassFlow 确认对应。{% else %}已对应原有 ClassFlow 学员档案，学员现在可以用新账号登录。{% endif %}</p>
+      <div class="cf-account__actions">
+        <a class="button primary" href="{{ url('manage_classflow') }}">返回课表管理</a>
+        {% if pending %}<a class="button" href="{{ selfUrl }}">查看对应状态</a>{% endif %}
+      </div>
+    </div>
+  {% else %}
+    <form method="post" action="{{ selfUrl }}" class="cf-account__body">
+      {% if error %}<p class="cf-account__error" role="alert">{{ error }}</p>{% endif %}
+      <div class="cf-account__fields">
+        <label>学员姓名<input name="displayName" value="{{ displayName }}" maxlength="64" required></label>
+        <label>登录名<input name="uname" value="{{ username }}" maxlength="31" autocomplete="off" autocapitalize="none" required></label>
+        <label class="cf-account__wide">加入教室<select name="domainCode" required>{% for item in choices %}<option value="{{ item._id }}"{% if item._id == selectedDomain %} selected{% endif %}>{{ item.name or item._id }} · {{ item._id }}</option>{% endfor %}</select></label>
+        <label>初始密码<input type="password" name="password" minlength="6" maxlength="255" autocomplete="new-password" required></label>
+        <label>确认密码<input type="password" name="verifyPassword" minlength="6" maxlength="255" autocomplete="new-password" required></label>
+      </div>
+      <div class="cf-account__actions"><button class="button primary" type="submit">创建并对应学员</button></div>
+    </form>
+  {% endif %}
+</main>
+<style>
+  .cf-account { width: min(42rem, calc(100% - 2rem)); margin: clamp(1rem, 5vw, 3.5rem) auto; overflow: hidden; color: #193b3b; background: white; border: 1px solid #d4e6e1; border-radius: 18px; box-shadow: 0 12px 38px rgba(27,70,65,.08); }
+  .cf-account__header, .cf-account__body { padding: clamp(1.1rem, 4vw, 2rem); }
+  .cf-account__header { background: #f0f7f4; border-bottom: 1px solid #d4e6e1; }
+  .cf-account__header a { color: #236958; font-weight: 600; }
+  .cf-account__header h1 { font-size: 1.6rem; margin: 1rem 0 .35rem; color: #193b3b; }
+  .cf-account__header p, .cf-account__body p { margin: 0; line-height: 1.65; }
+  .cf-account__fields { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 1rem; }
+  .cf-account__wide { grid-column: 1 / -1; }
+  .cf-account__fields label { display: grid; gap: .35rem; font-weight: 600; }
+  .cf-account__fields input, .cf-account__fields select { box-sizing: border-box; width: 100%; min-height: 2.6rem; padding: .45rem .65rem; border: 1px solid #b6ccc5; background: white; color: #183b32; border-radius: 7px; font: inherit; font-weight: 400; }
+  .cf-account :focus-visible { outline: 2px solid #207864; outline-offset: 2px; }
+  .cf-account__actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: 1.4rem; }
+  .cf-account__actions .button { margin: 0; border-radius: 7px; }
+  .cf-account__actions .primary { background: #226e5e; color: #fff; }
+  .cf-account__body .cf-account__error { margin-bottom: 1rem; color: #9b302c; }
+  @media (max-width: 32rem) { .cf-account__fields { grid-template-columns: 1fr; } }
+</style>
+{% endblock %}

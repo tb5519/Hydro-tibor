@@ -46,6 +46,7 @@ async function run() {
         await workspaces.create('new-schedule', '新老师课表', newTeacher);
         await domains.add('classnew', newTeacher, '新老师课堂', '', 'new-schedule');
         const second = await users.createInDomain('class-a', 'secondpupil@test.invalid', 'second_pupil', password);
+        await domains.setUserInDomain('class-a', second, { join: true, role: 'default', displayName: '原有的第二位学员' });
         const mongo = require('../packages/hydrooj/src/service/db').default;
         const mongoUri = 'mongodb://' + mongo.client.options.hosts[0].toString() + '/' + mongo.db.databaseName;
         console.log('CLASSFLOW_FIXTURE_READY ' + JSON.stringify({ origin: issuer, mongoUri, oldTeacher: { uid: teacher, uname: 'schedule_owner', workspace: 'schedule',
@@ -167,6 +168,7 @@ async function run() {
     const legacyManagement = status(await classicAdmin.get('/classflow/student-management'), 302);
     assert.equal(legacyManagement.headers.location, '/manage/users');
     status(await classicAdmin.get(legacyManagement.headers.location), 200);
+    await require('./helpers/classflow_quickcreate')({ users, domains, classicAdmin, legacyOwner, localTeacher, legacyTeacher, password });
     await workspaces.addMember('tang', legacyTeacher, 'teacher');
     await workspaces.disableMember('tang', legacyTeacher);
     status(await roster(legacyTeacher), 403);

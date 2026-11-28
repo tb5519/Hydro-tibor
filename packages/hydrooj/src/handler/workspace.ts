@@ -1,14 +1,14 @@
 import type { Context } from '../context';
 import {
-    DomainAlreadyExistsError, ForbiddenError, NotFoundError, UserNotFoundError, ValidationError, VerifyPasswordError,
+    DomainAlreadyExistsError, ForbiddenError, NotFoundError, UserNotFoundError, ValidationError,
 } from '../error';
 import type { WorkspaceDoc, WorkspaceMemberDoc, WorkspaceRole } from '../interface';
+import { createClassroomStudent } from '../lib/classroom_student';
 import { withDomainMembershipRemoval } from '../lib/domain_membership';
 import { DOMAIN_TYPES, DomainType } from '../lib/domain_type';
 import { normalizeStudentLevel, STUDENT_LEVELS } from '../lib/student_level';
 import { PERM, PRIV } from '../model/builtin';
 import { classFlowConfig } from '../model/classflow';
-import { classFlowDeliveryFields } from '../model/classflow_delivery';
 import domain from '../model/domain';
 import * as oplog from '../model/oplog';
 import user from '../model/user';
@@ -16,7 +16,6 @@ import workspace from '../model/workspace';
 import {
     Handler, param, post, route, Types,
 } from '../service/server';
-import { randomstring } from '../utils';
 
 const WORKSPACE_MEMBER_ROLES: WorkspaceRole[] = ['admin', 'teacher', 'assistant'];
 
@@ -639,30 +638,17 @@ class WorkspaceStudentsHandler extends WorkspaceScopedHandler {
     @post('password', Types.Password)
     @post('verifyPassword', Types.Password)
     @post('displayName', Types.String)
-    @post('domainCode', Types.DomainId)
+    @post('domainCode', Types.String)
     @post('studentLevel', Types.Range(STUDENT_LEVELS.map((level) => level.value)), true)
     async postCreateStudent(
         domainId: string, uname: string, mail: string | undefined, password: string,
         verifyPassword: string, displayName: string, domainCode: string, studentLevel = 1,
     ) {
         if (!this.canManageStudents()) throw new ForbiddenError();
-        if (password !== verifyPassword) throw new VerifyPasswordError();
-        const normalizedDisplayName = displayName.trim();
-        if (!normalizedDisplayName || normalizedDisplayName.length > 64) throw new ValidationError('displayName');
         const targetDomain = await this.getWorkspaceDomain(domainCode);
-        const accountMail = mail?.trim() || `${randomstring(12)}@invalid.local`;
-        const uid = await user.createInDomain(targetDomain._id, accountMail, uname, password);
-        await Promise.all([
-            domain.setUserInDomain(targetDomain._id, uid, {
-                join: true,
-                role: 'default',
-                displayName: normalizedDisplayName,
-            }),
-            workspace.addStudent(this.workspaceDoc._id, uid, this.user._id),
-        ]);
-        await user.setById(uid, {
-            defaultDomain: targetDomain._id, cppEditorMode: 'proficient', studentLevel, ...classFlowDeliveryFields(this),
-        });
+        const uid = await createClassroomStudent(this, targetDomain, {
+            uname, mail, password, verifyPassword, displayName, studentLevel,
+        }, this.workspaceDoc._id);
         await oplog.log(this, 'workspace.createStudent', {
             workspaceId: this.workspaceDoc._id,
             domainId: targetDomain._id,

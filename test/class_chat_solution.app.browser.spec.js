@@ -59,6 +59,12 @@ function startFixture() {
                 // The legacy permission form persisted its empty-selection marker as bit 1000.
                 await domains.setRoles('system', { default: PERM.PERM_DEFAULT | (1n << 1000n) });
                 const loginStudentUid = await users.create('login-student@example.test', 'login_student', password);
+                const domainTeacherUid = await users.create('native-owner@example.test', 'native_owner', password);
+                await domains.add('native-only', domainTeacherUid, '域老师测试课堂', '');
+                await domains.setUserRole('native-only', otherUid, 'default', true);
+                await domains.setUserRole(domainId, domainTeacherUid, 'default', true);
+                const createAdminUid = await users.create('create-admin@example.test', 'create_admin', password);
+                await users.setSuperAdmin(createAdminUid);
                 for (const uid of [studentUid, otherUid]) {
                     await domains.setUserInDomain(domainId, uid, { join: true, role: 'default' });
                     await users.setById(uid, { defaultDomain: domainId, codeLang: 'cc.cc14', cppEditorMode: 'beginner' });
@@ -89,7 +95,8 @@ function startFixture() {
                 assert.equal(response.status, 200, response.text.slice(0, 600));
                 clearTimeout(timeout);
                 console.log(`SOLUTION_APP_READY ${JSON.stringify({ origin, domainId, pid, characterOrderPid, teacherUid, studentUid, loginStudentUid,
-                    loginStudent: 'login_student', teacher: 'solution_teacher', student: 'solution_student', other: 'solution_other', password, testHome })}`);
+                    loginStudent: 'login_student', domainTeacher: 'native_owner', createAdmin: 'create_admin', teacher: 'solution_teacher',
+                    student: 'solution_student', other: 'solution_other', password, testHome })}`);
             })().catch((error) => { console.error(error.stack); process.exit(1); });
         }
         return true;
@@ -326,6 +333,81 @@ else {
             assert.equal(await item.locator('.katex-error').count(), 0);
             assert.equal(await frame.locator('[data-solution-code],[data-chat-snapshot-code]').textContent(), code);
         }
+    });
+    it('creates a learner without email from the administrator roster after the password challenge', async () => {
+        const admin = await participant('createAdmin');
+        try {
+            const rosterUrl = `${fixture.origin}/d/${fixture.domainId}/manage/users`;
+            const stale = await admin.context.request.post(rosterUrl, { headers: { Accept: 'application/json' }, form: {
+                operation: 'add_student', uname: 'unverified_learner', displayName: '未验证', joinDomain: fixture.domainId,
+                password: fixture.password, verifyPassword: fixture.password,
+            } });
+            assert.deepEqual(await stale.json(), { verifyBeforeCreate: true });
+            assert.equal((await admin.context.request.get(`${fixture.origin}/d/${fixture.domainId}/user/sudo`)).status(), 403,
+                'A stale student-creation POST must not record the learner password for automatic replay');
+            const nativeCreate = fixture.origin + '/d/native-only/domain/add-student';
+            const staleDomain = await admin.context.request.post(nativeCreate, { maxRedirects: 0, form: {
+                operation: 'create_student', uname: 'unverified_domain_learner', displayName: '未验证',
+                password: fixture.password, verifyPassword: fixture.password,
+            } });
+            assert.equal(staleDomain.status(), 302);
+            const verification = new URL(staleDomain.headers().location, fixture.origin);
+            assert.equal(verification.pathname, '/d/native-only/domain/add-student');
+            assert.equal(verification.search, '?create=1');
+            assert.equal((await admin.context.request.get(fixture.origin + '/d/native-only/user/sudo')).status(), 403);
+            const challenge = await admin.context.request.get(verification.href, { maxRedirects: 0 });
+            assert.equal(challenge.status(), 302);
+            assert.match(challenge.headers().location, /\/user\/sudo$/);
+            await admin.page.goto(rosterUrl);
+            let frame = await activeFrame(admin.page, '[data-student-add-open]');
+            await frame.locator('[data-student-add-open]').click();
+            frame = await activeFrame(admin.page, '[data-sudo="password"] [name=password]');
+            await frame.locator('[data-sudo="password"] [name=password]').fill(fixture.password);
+            await frame.locator('form:has([data-sudo]) [name=confirm][type=submit]').click();
+            frame = await activeFrame(admin.page, '[data-student-add-dialog]:not([hidden])');
+            const form = frame.locator('[data-student-add-form]');
+            await form.locator('[name=uname]').fill('new_admin_learner');
+            await form.locator('[name=displayName]').fill('同名学员');
+            await form.locator('[name=joinDomain]').selectOption(fixture.domainId);
+            await form.locator('[name=password]').fill(fixture.password);
+            await form.locator('[name=verifyPassword]').fill(fixture.password);
+            await form.locator('button[type=submit]').click();
+            frame = await activeFrame(admin.page, '[data-student-profile-form] [name=uname][value=new_admin_learner]');
+            assert.equal(await frame.locator('[data-student-profile-form] [name=displayName]').inputValue(), '同名学员');
+            assert.match(await (await admin.context.request.get(nativeCreate)).text(), /name="operation" value="create_student"/);
+            const learner = await playwright.request.newContext({ baseURL: fixture.origin });
+            try {
+                const login = await learner.post('/login', { form: { uname: 'new_admin_learner', password: fixture.password }, maxRedirects: 0 });
+                assert.equal(login.status(), 302);
+                assert.equal(login.headers().location, `/d/${fixture.domainId}/`);
+            } finally { await learner.dispose(); }
+        } finally { await admin.context.close(); }
+    });
+    it('lets a domain teacher create a new learner in their own classroom while protecting students and other classrooms', async () => {
+        const teacher = await participant('domainTeacher');
+        const student = await participant('other');
+        const path = '/d/native-only/domain/add-student';
+        const account = { operation: 'create_student', uname: 'new_domain_learner', displayName: '同名学员',
+            password: fixture.password, verifyPassword: fixture.password, mail: '' };
+        try {
+            await teacher.page.goto(fixture.origin + path);
+            const selector = 'form:has([name=operation][value=create_student])';
+            const form = (await activeFrame(teacher.page, selector)).locator(selector);
+            for (const key of ['uname', 'displayName', 'password', 'verifyPassword']) await form.locator(`[name=${key}]`).fill(account[key]);
+            await form.locator('button[type=submit]').click();
+            await activeFrame(teacher.page, '.domain-add-student__feedback');
+            const submit = (context, target, data) => context.request.post(fixture.origin + target,
+                { form: data, headers: { Accept: 'application/json' }, maxRedirects: 0 });
+            const duplicate = await submit(teacher.context, path, account);
+            assert.equal(duplicate.status(), 403);
+            assert.match(await duplicate.text(), /UserAlreadyExistError/);
+            assert.equal((await submit(student.context, path, { ...account, uname: 'denied_student' })).status(), 403);
+            assert.equal((await submit(teacher.context, `/d/${fixture.domainId}/domain/add-student`, { ...account, uname: 'denied_domain' })).status(), 403);
+            const login = await student.context.request.post(fixture.origin + '/login',
+                { form: { uname: account.uname, password: account.password }, maxRedirects: 0 });
+            assert.equal(login.status(), 302);
+            assert.equal(login.headers().location, '/d/native-only/');
+        } finally { await teacher.context.close(); await student.context.close(); }
     });
     it('lets the administrator cancel, disable and restore a learner from the roster while showing the persisted login status', async () => {
         const teacher = await participant('teacher');

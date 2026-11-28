@@ -82,6 +82,16 @@ export interface Authenticator {
     authenticatorAttachment: 'platform' | 'cross-platform';
 }
 
+export interface ClassFlowStudentOrigin {
+    key: string;
+    teacherUid: number;
+    studentId: number;
+    domainId: string;
+    displayName: string;
+    ready?: boolean;
+    conflict?: boolean;
+}
+
 export interface Udoc extends Record<string, any> {
     _id: number;
     mail: string;
@@ -93,6 +103,7 @@ export interface Udoc extends Record<string, any> {
     hashType: string;
     priv: number;
     accountDisabled?: boolean;
+    classFlowOrigin?: ClassFlowStudentOrigin;
     /** Incremented on suspension so previously issued sessions cannot resume after reactivation. */
     accountSessionVersion?: number;
     regat: Date;

@@ -42,6 +42,8 @@
     background: #fff;
   }
   .domain-add-student__field { min-width: 0; }
+  .domain-add-student__create { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .domain-add-student__form h2, .domain-add-student__create button { grid-column: 1 / -1; }
   .domain-add-student__field > span {
     display: block;
     margin-bottom: .42rem;
@@ -87,19 +89,40 @@
       <span class="domain-add-student__icon"><span class="icon icon-add" aria-hidden="true"></span></span>
       <div>
         <h1>{{ _('Manually Add Student') }}</h1>
-        <p>{{ _('Add an existing student account to this domain directly. The student will receive the normal member role.') }}</p>
+        <p>选择已有账号加入本课堂{% if canCreateStudent %}，也可以为新学员创建登录账号{% endif %}。</p>
       </div>
     </div>
 
     {% if added %}
       <div class="domain-add-student__feedback"><span class="icon icon-check"></span>{{ _('Student has been added to this domain.') }}</div>
     {% endif %}
+    {% if created %}
+      <div class="domain-add-student__feedback" role="status"><span class="icon icon-check"></span>学员账号已创建并加入本课堂（UID {{ created }}）。</div>
+    {% endif %}
+
+    {% if canCreateStudent %}
+    {% if verifyBeforeCreate %}
+    <p class="domain-add-student__hint"><a class="rounded primary button" href="{{ url('domain_add_student', query={create:1}) }}">创建学员账号</a></p>
+    {% else %}
+    <form method="post" class="domain-add-student__form domain-add-student__create">
+      <h2>创建学员账号</h2>
+      <input type="hidden" name="operation" value="create_student">
+      <label class="domain-add-student__field"><span>用户名</span><input class="textbox" name="uname" autocomplete="off" required></label>
+      <label class="domain-add-student__field"><span>显示姓名</span><input class="textbox" name="displayName" maxlength="64" required></label>
+      <label class="domain-add-student__field"><span>邮箱（选填）</span><input class="textbox" type="email" name="mail"></label>
+      <label class="domain-add-student__field"><span>登录密码</span><input class="textbox" type="password" name="password" autocomplete="new-password" minlength="6" required></label>
+      <label class="domain-add-student__field"><span>确认密码</span><input class="textbox" type="password" name="verifyPassword" autocomplete="new-password" minlength="6" required></label>
+      <button class="rounded primary button" type="submit">创建并加入本课堂</button>
+    </form>
+    {% endif %}
+    {% endif %}
 
     <form method="post" class="domain-add-student__form">
+      <h2>添加已有账号</h2>
       <input type="hidden" name="operation" value="add_student">
       <label class="domain-add-student__field">
         <span>{{ _('Student UID or username') }}</span>
-        <input class="textbox" name="uidOrName" autocomplete="off" placeholder="{{ _('For example: 1024 or zhangsan') }}" required autofocus>
+        <input class="textbox" name="uidOrName" autocomplete="off" placeholder="{{ _('For example: 1024 or zhangsan') }}" required>
       </label>
       <button class="rounded primary button domain-add-student__submit" type="submit"><span class="icon icon-add"></span>{{ _('Add to this domain') }}</button>
     </form>

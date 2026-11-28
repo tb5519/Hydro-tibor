@@ -1,6 +1,6 @@
 {% extends "manage_base.html" %}
 {% block manage_content %}
-<div class="student-management" data-student-management{% if verifyBeforeDetails %} data-verify-student-details{% endif %}>
+<div class="student-management" data-student-management data-student-create-url="{{ url('manage_user_management', query={create:1, sort:sort, order:order}) }}"{% if openStudentCreate %} data-open-student-create{% endif %}{% if verifyBeforeDetails %} data-verify-student-details{% endif %}>
   <nav class="student-management__breadcrumb" aria-label="管理导航"><a href="{{ url('manage_dashboard') }}">← 控制面板</a><span>·</span><a href="{{ url('manage_training_dashboard') }}">训练看板</a></nav>
   <header class="student-management__hero">
     <div><p class="student-management__eyebrow">教学管理 · 学员</p><h1>了解每个孩子，安排下一步</h1><p>管理学员资料与学习设置，让每日问答成为刚刚好的巩固。</p></div>

@@ -3,7 +3,7 @@ import { LRUCache } from 'lru-cache';
 import { Collection, Filter, ObjectId } from 'mongodb';
 import { AccountDisabledError, LoginError, UserAlreadyExistError, UserNotFoundError } from '../error';
 import {
-    Authenticator, BaseUserDict, FileInfo, GDoc,
+    Authenticator, BaseUserDict, ClassFlowStudentOrigin, FileInfo, GDoc,
     OwnerInfo, Udict, Udoc, VUdoc,
 } from '../interface';
 import avatar from '../lib/avatar';
@@ -387,6 +387,7 @@ class UserModel {
     static async create(
         mail: string, uname: string, password: string,
         uid?: number, regip: string = '127.0.0.1', priv: number = system.get('default.priv'), initialDomainId = 'system',
+        classFlowOrigin?: ClassFlowStudentOrigin,
     ) {
         let autoAlloc = false;
         if (typeof uid !== 'number') {
@@ -415,6 +416,10 @@ class UserModel {
                     priv,
                     defaultDomain: initialDomainId,
                     avatar: `gravatar:${mail}`,
+                    ...(classFlowOrigin ? {
+                        classFlowOrigin, cppEditorMode: 'proficient' as const, studentLevel: 1,
+                        classFlowRosterDelivery: { teacherUid: classFlowOrigin.teacherUid, nextAttemptAt: new Date(), attempts: 0 },
+                    } : {}),
                 });
                 // eslint-disable-next-line no-await-in-loop
                 await domain.collUser.updateOne(
@@ -447,8 +452,9 @@ class UserModel {
     static createInDomain(
         initialDomainId: string, mail: string, uname: string, password: string,
         uid?: number, regip: string = '127.0.0.1', priv: number = system.get('default.priv'),
+        classFlowOrigin?: ClassFlowStudentOrigin,
     ) {
-        return UserModel.create(mail, uname, password, uid, regip, priv, initialDomainId);
+        return UserModel.create(mail, uname, password, uid, regip, priv, initialDomainId, classFlowOrigin);
     }
 
     @ArgMethod

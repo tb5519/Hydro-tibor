@@ -266,7 +266,7 @@ export function bindStudentManagement(doc: Document) {
     select.required = !remove;
     openModal(dialog, opener);
   }
-  async function post(body: FormData) {
+  async function post(body: FormData, verifyBeforeCreate = false) {
     const response = await win.fetch(win.location.href, {
       method: 'POST',
       body,
@@ -278,6 +278,10 @@ export function bindStudentManagement(doc: Document) {
       result = await response.json();
     } catch {
       throw new Error('身份验证可能已过期，请在另一个窗口完成验证后重试。当前修改已保留。');
+    }
+    if (verifyBeforeCreate && result.verifyBeforeCreate) {
+      navigateConfirmed(new win.URL(root.dataset.studentCreateUrl, win.location.href));
+      throw new Error('请重新验证管理员身份后填写学员资料。');
     }
     if (!response.ok || !result.saved) throw new Error(result.error?.message || result.message || '保存未完成，请重试。');
     return result;
@@ -380,7 +384,7 @@ export function bindStudentManagement(doc: Document) {
     });
     feedback(errorSelector, '');
     try {
-      const result = await post(body);
+      const result = await post(body, isAdd);
       baselines.set(form, saving);
       if (typeof savingLanguagePolicy === 'string') submissionLanguage?.markSaved(savingLanguagePolicy);
       if (isAdd) {
@@ -453,7 +457,10 @@ export function bindStudentManagement(doc: Document) {
     if (addDomain) openDomainDialog(addDomain, false);
     if (target.closest('[data-student-domain-close]')) closeModal(query<HTMLElement>('[data-student-domain-dialog]'));
     const add = target.closest<HTMLElement>('[data-student-add-open]');
-    if (add && guard()) openModal(addDialog, add);
+    if (add && guard()) {
+      if (root.hasAttribute('data-verify-student-details')) navigateConfirmed(new win.URL(root.dataset.studentCreateUrl, win.location.href));
+      else openModal(addDialog, add);
+    }
     if (target.closest('[data-student-add-close]')) closeModal(addDialog);
     const cancel = target.closest<HTMLAnchorElement>('[data-student-editor-cancel]');
     if (cancel) {
@@ -557,5 +564,11 @@ export function bindStudentManagement(doc: Document) {
   remember(addForm);
   filterRoster(true);
   initializeEditor();
+  if (root.hasAttribute('data-open-student-create')) {
+    openModal(addDialog, query<HTMLElement>('[data-student-add-open]'));
+    const url = new win.URL(win.location.href);
+    url.searchParams.delete('create');
+    setUrl(url);
+  }
   currentUrl = win.location.href;
 }

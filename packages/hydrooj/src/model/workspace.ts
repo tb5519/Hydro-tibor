@@ -268,6 +268,31 @@ class WorkspaceModel {
         return (await WorkspaceModel.getAssignedWorkspaceIds(uid)).some((item) => item !== workspaceId);
     }
 
+    static async canCreateStudentInDomain(uid: number, classroom: Pick<DomainDoc, '_id' | 'workspaceId' | 'owner' | 'roles'>) {
+        const workspaceId = WorkspaceModel.resolveDomainWorkspaceId(classroom);
+        const [space, account] = await Promise.all([
+            WorkspaceModel.get(workspaceId), collUser.findOne({ _id: uid }, { projection: { priv: 1, accountDisabled: 1 } }),
+        ]);
+        if (!space || space.status !== 'active' || !account || account.accountDisabled || !(account.priv & PRIV.PRIV_USER_PROFILE)) return false;
+        const platformAdmin = WorkspaceModel.isPlatformAdmin(uid);
+        if (workspaceId !== LEGACY_WORKSPACE_ID) {
+            if (!WorkspaceModel.isEnabled()) return false;
+            const member = await WorkspaceModel.getMember(workspaceId, uid);
+            return platformAdmin || ['owner', 'admin', 'teacher'].includes(member?.role || '');
+        }
+        if (platformAdmin) return true;
+        if (await WorkspaceModel.isAssignedToOtherWorkspace(uid, workspaceId)) return false;
+        const member = await collMember.findOne({ workspaceId, uid });
+        if (member && (member.status !== 'active' || member.role === 'assistant')) return false;
+        if (account.priv === PRIV.PRIV_ALL || (WorkspaceModel.isEnabled() && (space.ownerUid === uid || member))) return true;
+        if (classroom._id === 'system') return false;
+        if (classroom.owner === uid) return true;
+        const joined = await domain.collUser.findOne({ domainId: classroom._id, uid, join: true, blockedByStudentManagement: { $ne: true } });
+        if (!joined) return false;
+        const role = joined.role || 'default';
+        return !!(BigInt(classroom.roles?.[role] ?? BUILTIN_ROLES[role] ?? 0) & PERM.PERM_EDIT_DOMAIN);
+    }
+
     static async getStudentSwitchDomain(actorUid: number, uid: number, currentDomain: Pick<DomainDoc, '_id' | 'workspaceId'>) {
         return WorkspaceModel.getStudentAdministrationDomain(actorUid, uid, currentDomain, false);
     }

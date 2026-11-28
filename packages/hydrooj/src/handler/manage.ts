@@ -945,19 +945,21 @@ class SystemUserManagementHandler extends SystemHandler {
     @param('sort', Types.Range(MANAGED_STUDENT_SORTS), true)
     @param('order', Types.Range(MANAGED_STUDENT_SORT_DIRECTIONS), true)
     @param('quizDay', Types.String, true)
+    @param('create', Types.Boolean, true)
     async get(
         domainId: string, uid = 0, saved = 0, sort: ManagedStudentSort = 'submit',
-        order: ManagedStudentSortDirection = 'desc', quizDay = '',
+        order: ManagedStudentSortDirection = 'desc', quizDay = '', create = false,
     ) {
         // This roster contains the legacy workspace. Opening an individual learner's
         // private report still uses the same verification as the editing operations.
-        const rosterAccess = !uid && this.session._id && this.session.uid === this.user._id && !this.session.sudoUid
+        const rosterAccess = !uid && !create && this.session._id && this.session.uid === this.user._id && !this.session.sudoUid
             && this.session.scope === PERM.PERM_ALL.toString()
             && (workspace.isPlatformAdmin(this.user._id) || (workspace.resolveDomainWorkspaceId(this.domain) === workspace.LEGACY_WORKSPACE_ID
                 && !await workspace.isAssignedToOtherWorkspace(this.user._id, workspace.LEGACY_WORKSPACE_ID)));
         if (!rosterAccess && this.verifiedStudentDetails() !== true) {
-            if (uid) this.session.sudoArgs.redirect = this.url('manage_user_management', {
-                query: { uid, sort, order, ...(quizDay ? { quizDay } : {}), ...pick(this.request.query, ['tab', 'quizView']) },
+            if (uid || create) this.session.sudoArgs.redirect = this.url('manage_user_management', {
+                query: { ...(uid ? { uid } : {}), ...(create ? { create: 1 } : {}), sort, order,
+                    ...(quizDay ? { quizDay } : {}), ...pick(this.request.query, ['tab', 'quizView']) },
             });
             return;
         }
@@ -994,6 +996,7 @@ class SystemUserManagementHandler extends SystemHandler {
         this.response.template = 'manage_user_management.html';
         this.response.body = {
             verifyBeforeDetails,
+            openStudentCreate: create,
             students: verifyBeforeDetails ? roster.map((student) => ({
                 ...pick(student, ['uid', 'displayName', 'uname', 'studentLevel', 'domainIds', 'domainNames',
                     'submitCount', 'acceptedCount', 'dailyQuizEnabled', 'accountDisabled']),
@@ -1068,13 +1071,12 @@ class SystemUserManagementHandler extends SystemHandler {
         }, 'policy');
     }
 
-    @requireSudo
     @param('uname', Types.Username)
     @param('mail', Types.Email, true)
     @param('password', Types.Password)
     @param('verifyPassword', Types.Password)
     @param('displayName', Types.String)
-    @param('joinDomain', Types.DomainId)
+    @param('joinDomain', Types.String)
     @param('school', Types.String, true)
     @param('studentId', Types.String, true)
     @param('sort', Types.Range(MANAGED_STUDENT_SORTS), true)
@@ -1085,6 +1087,13 @@ class SystemUserManagementHandler extends SystemHandler {
         displayName: string, joinDomain: string, school = '', studentId = '', sort: ManagedStudentSort = 'submit',
         order: ManagedStudentSortDirection = 'desc', studentLevel = 1,
     ) {
+        const json = this.request.json || `${this.request.headers.accept || ''}`.includes('application/json');
+        // Only the GET challenge is resumable. Never store a new learner's password in sudoArgs.
+        if (!this.session.sudo || Date.now() - this.session.sudo >= Time.hour) {
+            if (json) this.response.body = { verifyBeforeCreate: true };
+            else this.response.redirect = this.url('manage_user_management', { query: { create: 1, sort, order } });
+            return;
+        }
         if (password !== verifyPassword) throw new VerifyPasswordError();
         const normalizedDisplayName = normalizeManagedStudentText(displayName, 'displayName');
         if (!normalizedDisplayName) throw new ValidationError('displayName');
@@ -1103,8 +1112,9 @@ class SystemUserManagementHandler extends SystemHandler {
             school: normalizedSchool, studentId: normalizedStudentId, defaultDomain: joinTarget._id,
             cppEditorMode: 'proficient', studentLevel, ...classFlowDeliveryFields(this),
         });
-        this.response.body = { saved: true, uid };
-        this.response.redirect = this.url('manage_user_management', { query: { uid, saved: 1, sort, order } });
+        const url = this.url('manage_user_management', { query: { uid, saved: 1, sort, order } });
+        if (json) this.response.body = { saved: true, uid, url };
+        else this.response.redirect = url;
     }
 
     @requireSudo

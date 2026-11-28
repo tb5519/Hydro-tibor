@@ -1,7 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'crypto';
 import type { Context } from '../context';
 import { AccessDeniedError, CreateError as createErrorClass, UserFacingError, ValidationError } from '../error';
-import type { DomainDoc } from '../interface';
+import type { DomainDoc, Udoc } from '../interface';
 import db from '../service/db';
 import { BUILTIN_ROLES, PERM, PRIV } from './builtin';
 import domain from './domain';
@@ -83,7 +83,7 @@ export async function createLoginCode(uid: number, version: number, callback: st
     return code;
 }
 
-type Classroom = Pick<DomainDoc, '_id' | 'owner' | 'workspaceId' | 'roles'>;
+type Classroom = Pick<DomainDoc, '_id' | 'owner' | 'workspaceId' | 'roles' | 'name'>;
 interface Membership { uid: number, domainId: string, displayName?: string, role?: string }
 function permissions(doc: Classroom, membership: Membership) {
     const role = membership.role || 'default';
@@ -116,7 +116,7 @@ async function teachingScope(uid: number) {
     if (allowLegacy) domainQueries.push(workspace.getDomainQuery(legacyId));
     if (!domainQueries.length) throw new AccessDeniedError();
     const [domains, joined, legacyMember] = await Promise.all([
-        domain.coll.find({ $or: domainQueries }).project<Classroom>({ owner: 1, workspaceId: 1, roles: 1 }).toArray(),
+        domain.coll.find({ $or: domainQueries }).project<Classroom>({ name: 1, owner: 1, workspaceId: 1, roles: 1 }).toArray(),
         domain.collUser.find({ uid, join: true, blockedByStudentManagement: { $ne: true } }).project<Membership>({ domainId: 1, role: 1 }).toArray(),
         allowLegacy ? workspace.collMember.findOne({ workspaceId: legacyId, uid }) : null,
     ]);
@@ -145,6 +145,16 @@ export async function classFlowStudentManagement(uid: number) {
     const classroom = manageable.find((d) => d === preferred) || manageable.sort((a, b) => a._id.localeCompare(b._id))[0];
     if (classroom) return { route: 'domain_add_student', args: { domainId: classroom._id } };
     return { route: 'workspace_dashboard', args: { workspaceCode: legacyId } };
+}
+
+export async function classFlowCreationScope(uid: number) {
+    const { account, classrooms } = await teachingScope(uid);
+    const allowed = await Promise.all(classrooms.map((classroom) => workspace.canCreateStudentInDomain(uid, classroom)));
+    const choices = classrooms.filter((_, i) => allowed[i]).sort((a, b) => a._id.localeCompare(b._id));
+    if (!choices.length) throw new AccessDeniedError();
+    return { choices, preferred: choices.find((item) => item._id === account.defaultDomain)?._id || choices[0]._id,
+        verifyAdmin: choices.some((item) => workspace.resolveDomainWorkspaceId(item) === legacyId)
+            && (account.priv & PRIV.PRIV_ALL) === PRIV.PRIV_ALL };
 }
 
 function teacherCohort(regat: Date | undefined, config: Config) {
@@ -187,8 +197,11 @@ export async function getClassFlowTeacher(uid: number) {
         entry.domainIds.push(row.domainId);
         roster.set(row.uid, entry);
     }
-    const students = await user.coll.find({ _id: { $in: [...roster.keys()].filter((id) => !staff.has(id)) }, accountDisabled: { $ne: true } })
-        .project<{ _id: number, uname: string, priv: number, defaultDomain?: string }>({ uname: 1, priv: 1, defaultDomain: 1 })
+    const students = await user.coll.find({ _id: { $in: [...roster.keys()].filter((id) => !staff.has(id)) }, accountDisabled: { $ne: true },
+        $or: [{ classFlowOrigin: { $exists: false } }, { 'classFlowOrigin.ready': true }] })
+        .project<Pick<Udoc, '_id' | 'uname' | 'priv' | 'defaultDomain' | 'classFlowOrigin'>>({
+            uname: 1, priv: 1, defaultDomain: 1, classFlowOrigin: 1,
+        })
         .sort({ _id: 1 }).toArray();
     return {
         iss: config.issuer, sub: String(uid), name: account.uname,
@@ -198,6 +211,7 @@ export async function getClassFlowTeacher(uid: number) {
             .map((s) => {
                 const { name, domainIds } = roster.get(s._id);
                 return { uid: s._id, username: s.uname, name: name || s.uname, domainIds,
+                    ...(s.classFlowOrigin?.teacherUid === uid ? { classflowStudentId: s.classFlowOrigin.studentId } : {}),
                     domainId: domainIds.find((id) => id.toLowerCase() === s.defaultDomain?.toLowerCase()) || domainIds[0] };
             }),
     };

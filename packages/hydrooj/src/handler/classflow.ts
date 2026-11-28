@@ -1,13 +1,14 @@
 import type { Context } from '../context';
-import { AccessDeniedError, UserFacingError, ValidationError } from '../error';
+import { AccessDeniedError, CsrfTokenError, UserAlreadyExistError, UserFacingError, ValidationError } from '../error';
 import { ingestClassFlowLesson } from '../lib/classflow_class_time';
 import { PERM, PRIV } from '../model/builtin';
 import {
-    checkAuthorization, classFlowConfig, classFlowServiceUrl, classFlowStudentManagement, classFlowTeacherStatus, createLoginCode, getClassFlowTeacher,
-    redeemLoginCode, requireClassFlowConfig, verifyServiceClient,
+    checkAuthorization, classFlowConfig, classFlowCreationScope, classFlowServiceUrl, classFlowStudentManagement, classFlowTeacherStatus,
+    createLoginCode, getClassFlowTeacher, redeemLoginCode, requireClassFlowConfig, verifyServiceClient,
 } from '../model/classflow';
+import { classFlowCreatedAccount, classFlowStudentTarget, createClassFlowStudent, TargetChanged } from '../model/classflow_student_creation';
 import user from '../model/user';
-import { Handler } from '../service/server';
+import { Handler, requireSudo, Types } from '../service/server';
 
 function isClassFlowSession(h: Handler) {
     return h.session._id && h.session.uid === h.user._id && !h.session.sudoUid && h.session.scope === PERM.PERM_ALL.toString()
@@ -110,11 +111,85 @@ class MySchedule extends ClassFlowBrowserHandler {
 }
 
 class StudentManagement extends ClassFlowBrowserHandler {
+    @requireSudo
+    private verifiedCreate() { return true; }
+
     async get() {
         requireClassFlowConfig();
         if (!isClassFlowSession(this)) throw new AccessDeniedError();
+        if (this.request.query.student !== undefined || this.request.query.teacher !== undefined) return this.createForm(false);
         const { route, args } = await classFlowStudentManagement(this.user._id);
         this.response.redirect = this.url(route, args);
+    }
+
+    async post() {
+        const config = requireClassFlowConfig();
+        if (!isClassFlowSession(this)) throw new AccessDeniedError();
+        const source = this.request.headers.origin || this.request.headers.referer;
+        try {
+            if (typeof source !== 'string' || new URL(source).origin !== config.issuer) throw new Error();
+        } catch { throw new CsrfTokenError(); }
+        return this.createForm(true);
+    }
+
+    private async createForm(submitting: boolean) {
+        const { teacher, student } = this.request.query;
+        const teacherUid = this.user._id;
+        if (typeof student !== 'string' || !/^[1-9]\d{0,9}$/.test(student) || +student > 2147483647
+            || teacher !== String(teacherUid)) throw new AccessDeniedError();
+        // A same-origin form includes its origin even inside the platform shell.
+        this.response.addHeader('Referrer-Policy', 'same-origin');
+        const studentId = Number(student);
+        const key = `${teacherUid}:${studentId}`;
+        const scope = await classFlowCreationScope(teacherUid);
+        const selfUrl = this.url('classflow_student_management', { domainId: this.domain._id, query: { teacher, student } });
+        if (scope.verifyAdmin && this.verifiedCreate() !== true) {
+            // Verify on a GET. A password entered for a new child never becomes part of a saved request.
+            this.session.sudoArgs = { method: 'get', redirect: selfUrl, args: {} };
+            return;
+        }
+        this.response.template = 'classflow_create_student.html';
+        const account = await classFlowCreatedAccount(key);
+        if (account) {
+            if (!scope.choices.some((c) => c._id === account.classFlowOrigin.domainId)) throw new AccessDeniedError();
+            this.response.body = { created: true, username: account.uname, displayName: account.classFlowOrigin.displayName,
+                pending: !!account.classFlowRosterDelivery, conflict: !!account.classFlowOrigin.conflict, selfUrl };
+            return;
+        }
+        const target = await classFlowStudentTarget(teacherUid, studentId).catch(async (error) => {
+            if (error instanceof TargetChanged && await classFlowCreatedAccount(key)) return null;
+            throw error;
+        });
+        if (!target) {
+            this.response.redirect = selfUrl;
+            return;
+        }
+        const data = this.request.body || {};
+        const displayName = submitting && typeof data.displayName === 'string' ? data.displayName.trim() : target.displayName;
+        const username = submitting && typeof data.uname === 'string' ? data.uname.trim() : target.username || target.displayName;
+        const selectedDomain = submitting ? data.domainCode : scope.preferred;
+        const form = { originalName: target.displayName, username, displayName, choices: scope.choices, selectedDomain, selfUrl };
+        this.response.body = form;
+        if (!submitting) return;
+        const domainId = scope.choices.find((choice) => choice._id === selectedDomain)?._id;
+        if (!domainId) throw new AccessDeniedError();
+        let error: string;
+        if (!displayName || displayName.length > 64) error = '请填写 1 到 64 个字的学员姓名。';
+        else if (!Types.Username[1](username)) error = '登录名需为 3 到 31 个字符，也可以是两个汉字。';
+        else if (typeof data.password !== 'string' || !Types.Password[1](data.password)) error = '初始密码需为 6 到 255 个字符。';
+        else if (data.password !== data.verifyPassword) error = '两次输入的密码不一致。';
+        else {
+            try {
+                await createClassFlowStudent({ key, studentId, teacherUid, domainId, displayName }, String(Types.Username[0](username)),
+                    data.password, this.request.ip);
+                this.response.redirect = selfUrl;
+                return;
+            } catch (e) {
+                if (!(e instanceof UserAlreadyExistError)) throw e;
+                error = '这个登录名已被使用。请换一个登录名，或返回课表手动对应已有账号。';
+            }
+        }
+        this.response.body = { ...form, error };
     }
 }
 
