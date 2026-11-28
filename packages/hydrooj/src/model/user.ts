@@ -1,7 +1,7 @@
 import { escapeRegExp, omit, pick, uniq } from 'lodash';
 import { LRUCache } from 'lru-cache';
 import { Collection, Filter, ObjectId } from 'mongodb';
-import { LoginError, UserAlreadyExistError, UserNotFoundError } from '../error';
+import { AccountDisabledError, LoginError, UserAlreadyExistError, UserNotFoundError } from '../error';
 import {
     Authenticator, BaseUserDict, FileInfo, GDoc,
     OwnerInfo, Udict, Udoc, VUdoc,
@@ -255,6 +255,40 @@ class UserModel {
 
     static _handleMailLower = handleMailLower;
     static _deleteUserCache = deleteUserCache;
+
+    static async getLoginSessionVersion(uid: number) {
+        if (!uid) return 0;
+        if (uid < -999) {
+            if (!await collV.findOne({ _id: uid }, { projection: { _id: 1 } })) throw new UserNotFoundError(uid);
+            return 0;
+        }
+        const account = await coll.findOne({ _id: uid }, { projection: { accountDisabled: 1, accountSessionVersion: 1 } });
+        if (!account) throw new UserNotFoundError(uid);
+        if (account.accountDisabled) throw new AccountDisabledError();
+        return account.accountSessionVersion || 0;
+    }
+
+    static async setAccountDisabled(uid: number, disabled: boolean) {
+        const projection = { uname: 1, mail: 1, accountDisabled: 1, accountSessionVersion: 1 };
+        const updated = await coll.findOneAndUpdate(
+            { _id: uid, accountDisabled: disabled ? { $ne: true } : true },
+            disabled ? { $set: { accountDisabled: true }, $inc: { accountSessionVersion: 1 } } : { $set: { accountDisabled: false } },
+            { returnDocument: 'after', projection },
+        );
+        const account = updated || await coll.findOne({ _id: uid }, { projection });
+        if (!account) throw new UserNotFoundError(uid);
+        deleteUserCache(account);
+        if (account.accountDisabled) {
+            // A concurrent reactivation and new login must survive delayed cleanup from this suspension.
+            const version = account.accountSessionVersion;
+            await token.coll.deleteMany({
+                uid, tokenType: token.TYPE_SESSION,
+                $or: [{ accountSessionVersion: { $exists: false } }, { accountSessionVersion: { $lt: version } }],
+            });
+            bus.broadcast('user/account-disabled', uid, version);
+        }
+        return account.accountDisabled === true;
+    }
 
     @ArgMethod
     static async getById(domainId: string, _id: number, scope: bigint | string = PERM.PERM_ALL): Promise<User> {

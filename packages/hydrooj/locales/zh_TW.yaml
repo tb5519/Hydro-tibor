@@ -428,6 +428,7 @@ Instead of copying the test data directly, the test data of the copied problems 
 Introduce must not exceed 500 characters and it will be shown in the list view.: 簡介不能超過 500 個字元，將顯示在列表頁面中。
 Introduce: 簡介
 Invalid password for user {0}.: 使用者 {0} 的密碼錯誤。
+This account has been disabled. Please contact your teacher.: 此帳號已停用，請聯絡老師。
 Invalid: 無效
 Invitation Code: 邀請碼
 IO: 輸入輸出

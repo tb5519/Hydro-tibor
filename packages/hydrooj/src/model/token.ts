@@ -1,6 +1,6 @@
 import { Filter } from 'mongodb';
 import { Context } from '../context';
-import { TokenDoc } from '../interface';
+import { TokenDoc, Udoc } from '../interface';
 import db from '../service/db';
 import { ArgMethod, randomstring } from '../utils';
 
@@ -43,7 +43,25 @@ class TokenModel {
 
     @ArgMethod
     static async get(tokenId: string, tokenType: number): Promise<TokenDoc | null> {
-        return await TokenModel.coll.findOne({ _id: tokenId, tokenType });
+        if (tokenType !== TokenModel.TYPE_SESSION) return await TokenModel.coll.findOne({ _id: tokenId, tokenType });
+        // Check both records in one round trip, including credentials created by a login already in flight at suspension.
+        const session = await TokenModel.coll.aggregate<TokenDoc & { account: Pick<Udoc, 'accountDisabled' | 'accountSessionVersion'>[] }>([
+            { $match: { _id: tokenId, tokenType } },
+            { $lookup: {
+                from: db.collection('user').collectionName, localField: 'uid', foreignField: '_id',
+                pipeline: [{ $project: { accountDisabled: 1, accountSessionVersion: 1 } }], as: 'account',
+            } },
+        ]).next();
+        if (!session) return null;
+        const { account: [account], ...doc } = session;
+        // Legacy administrator previews can target a display-only contest participant.
+        if (doc.uid < -999) {
+            return await db.collection('vuser').findOne({ _id: doc.uid }, { projection: { _id: 1 } }) ? doc : null;
+        }
+        if (doc.uid && (!account || account.accountDisabled || (account.accountSessionVersion || 0) !== (doc.accountSessionVersion || 0))) {
+            return null;
+        }
+        return doc;
     }
 
     static getMulti(tokenType: number, query: Filter<TokenDoc> = {}) {

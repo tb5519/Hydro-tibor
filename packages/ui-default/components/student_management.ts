@@ -10,7 +10,7 @@ export function bindStudentManagement(doc: Document) {
   const query = <T extends HTMLElement>(selector: string, scope: ParentNode = root) => scope.querySelector<T>(selector);
   const all = <T extends HTMLElement>(selector: string, scope: ParentNode = root) => [...scope.querySelectorAll<T>(selector)];
   const baselines = new WeakMap<HTMLFormElement, string>();
-  const pending = new Set<HTMLFormElement>();
+  const pending = new Set<HTMLElement>();
   let daily = { isDirty: () => false, isPending: () => false };
   let openingMessage: ReturnType<typeof bindStudentOpeningMessage>;
   let submissionLanguage: ReturnType<typeof bindStudentSubmissionLanguage>;
@@ -161,6 +161,8 @@ export function bindStudentManagement(doc: Document) {
     }, () => { currentUrl = win.location.href; });
     openingMessage = bindStudentOpeningMessage(editor);
     activateTab(new win.URL(win.location.href).searchParams.get('tab') || 'profile', false, false);
+    const toggle = query<HTMLButtonElement>('[data-student-account-toggle]', editor);
+    if (toggle) toggle.disabled = false;
   }
   async function switchStudent(url: URL, push = true, alreadyConfirmed = false) {
     if (!alreadyConfirmed && !guard()) return false;
@@ -280,6 +282,60 @@ export function bindStudentManagement(doc: Document) {
     if (!response.ok || !result.saved) throw new Error(result.error?.message || result.message || '保存未完成，请重试。');
     return result;
   }
+  function confirmAccountStatus(open: boolean) {
+    const button = query<HTMLButtonElement>('[data-student-account-toggle]');
+    if (!button || switching || pending.has(button)) return;
+    const confirmation = query<HTMLElement>('[data-student-account-confirmation]');
+    confirmation.hidden = !open;
+    button.setAttribute('aria-expanded', String(open));
+    if (open) {
+      const uid = query<HTMLElement>('[data-student-editor]').dataset.studentUid;
+      const name = query<HTMLElement>('.student-management__editor-heading h2').textContent;
+      const who = `${name}（UID ${uid}）`;
+      const disable = button.dataset.nextStatus === 'disabled';
+      query<HTMLElement>('[data-student-account-question]').textContent = disable
+        ? `停用 ${who} 的账号？学员将退出已登录的设备，学习记录会保留。`
+        : `恢复 ${who} 的登录？学员可以使用原账号重新登录。`;
+      query<HTMLElement>('[data-student-account-confirm]').textContent = disable ? '确认停用' : '确认恢复';
+      query<HTMLElement>('[data-student-account-cancel]').focus();
+    } else button.focus();
+  }
+  async function saveAccountStatus() {
+    const button = query<HTMLButtonElement>('[data-student-account-toggle]');
+    if (switching || !button || pending.has(button) || query<HTMLElement>('[data-student-account-confirmation]').hidden) return;
+    const uid = query<HTMLElement>('[data-student-editor]').dataset.studentUid;
+    const disable = button.dataset.nextStatus === 'disabled';
+    const body = new win.FormData();
+    body.set('operation', 'set_account_status');
+    body.set('uid', uid);
+    body.set('status', button.dataset.nextStatus);
+    confirmAccountStatus(false);
+    const feedbackSelector = '[data-student-account-feedback]';
+    pending.add(button);
+    button.disabled = true;
+    feedback(feedbackSelector, '');
+    try {
+      const result = await post(body);
+      if (String(result.uid) !== uid || result.accountDisabled !== disable) throw new Error('账号状态未确认，请刷新后重试。');
+      button.dataset.nextStatus = disable ? 'active' : 'disabled';
+      button.textContent = disable ? '恢复登录' : '停用账号';
+      query<HTMLElement>('[data-student-account-status]').textContent = disable ? '已停用，无法登录' : '已启用，可以登录';
+      const note = all<HTMLElement>('[data-student-note]').find((item) => item.dataset.studentUid === uid);
+      if (note) {
+        const badge = query<HTMLElement>('[data-student-account-badge]', note);
+        badge.textContent = disable ? '账号已停用' : '';
+        badge.hidden = !disable;
+      }
+      filterRoster(true);
+      feedback(feedbackSelector, disable ? '账号已停用。' : '已恢复登录。');
+    } catch (error) {
+      feedback(feedbackSelector, (error as Error)?.message || '账号状态更新失败，请重试。', true);
+    } finally {
+      pending.delete(button);
+      button.disabled = false;
+      button.focus();
+    }
+  }
   async function saveForm(form: HTMLFormElement) {
     if (pending.has(form)) return;
     const isDomain = form.matches('[data-student-domain-form]');
@@ -370,6 +426,10 @@ export function bindStudentManagement(doc: Document) {
   }
   root.addEventListener('click', (event) => {
     const target = event.target as HTMLElement;
+    const accountToggle = target.closest<HTMLButtonElement>('[data-student-account-toggle]');
+    if (accountToggle) confirmAccountStatus(accountToggle.getAttribute('aria-expanded') !== 'true');
+    if (target.closest('[data-student-account-cancel]')) confirmAccountStatus(false);
+    if (target.closest('[data-student-account-confirm]')) saveAccountStatus();
     const note = target.closest<HTMLAnchorElement>('[data-student-note]');
     if (note && !event.metaKey && !event.ctrlKey && !event.shiftKey && event.button === 0) {
       event.preventDefault();

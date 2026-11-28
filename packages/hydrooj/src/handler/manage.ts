@@ -9,7 +9,7 @@ import { ObjectId } from 'mongodb';
 import Schema from 'schemastery';
 import { randomstring, Time } from '@hydrooj/utils';
 import {
-    CannotEditSuperAdminError, CsrfTokenError, NotLaunchedByPM2Error, PermissionError, UserAlreadyExistError, UserNotFoundError, ValidationError,
+    AccessDeniedError, CannotEditSuperAdminError, CsrfTokenError, NotLaunchedByPM2Error, PermissionError, UserAlreadyExistError, UserNotFoundError, ValidationError,
     VerifyPasswordError,
 } from '../error';
 import type { CppEditorMode } from '../interface';
@@ -523,7 +523,7 @@ async function getManagedStudents(
         membershipsByUid.set(membership.uid, [...(membershipsByUid.get(membership.uid) || []), membership]);
     }
     const domainNameById = new Map(allDomains.map((item) => [item.id.toLowerCase(), item.name]));
-    const [udict, recentActivity, globalModeDocs] = await Promise.all([
+    const [udict, recentActivity, accounts] = await Promise.all([
         user.getListForRender('system', studentUids, true),
         record.coll.aggregate<{ _id: number, lastRecordId: ObjectId }>([
             {
@@ -539,10 +539,9 @@ async function getManagedStudents(
         // getListForRender overlays membership fields over user fields. Read
         // this account-wide preference directly so legacy membership data can
         // never shadow it in the student management editor.
-        user.getMulti({ _id: { $in: studentUids } }, ['_id', 'cppEditorMode', 'studentLevel']).toArray(),
+        user.getMulti({ _id: { $in: studentUids } }, ['_id', 'cppEditorMode', 'studentLevel', 'accountDisabled']).toArray(),
     ]);
-    const globalModeByUid = new Map(globalModeDocs.map((udoc) => [udoc._id, udoc.cppEditorMode]));
-    const globalLevelByUid = new Map(globalModeDocs.map((udoc) => [udoc._id, normalizeStudentLevel(udoc.studentLevel)]));
+    const accountsByUid = new Map(accounts.map((account) => [account._id, account]));
     const lastSubmitAtByUid = new Map(recentActivity.map((row) => [row._id, row.lastRecordId.getTimestamp()]));
     const students = studentUids.map((uid) => {
         const udoc = udict[uid];
@@ -556,9 +555,10 @@ async function getManagedStudents(
             ...udoc,
             uid,
             displayName,
-            studentLevel: globalLevelByUid.get(uid) || 1,
+            accountDisabled: accountsByUid.get(uid)?.accountDisabled === true,
+            studentLevel: normalizeStudentLevel(accountsByUid.get(uid)?.studentLevel),
             cppEditorMode: resolveManagedStudentCppEditorMode(
-                globalModeByUid.get(uid), undefined, false,
+                accountsByUid.get(uid)?.cppEditorMode, undefined, false,
             ),
             submitCount: memberships.reduce((sum, membership) => sum + (membership.nSubmit || 0), 0),
             acceptedCount: memberships.reduce((sum, membership) => sum + (membership.nAccept || 0), 0),
@@ -923,6 +923,12 @@ async function getManagedDailyQuiz(
 }
 
 class SystemUserManagementHandler extends SystemHandler {
+    private canManageAccount(uid: number) {
+        if (!this.session._id || this.session.uid !== this.user._id || this.session.sudoUid
+            || this.session.scope !== PERM.PERM_ALL.toString()) return false;
+        return workspace.canManageLegacyStudentAccount(this.user._id, uid);
+    }
+
     async prepare() {
         this.checkPriv(PRIV.PRIV_ALL);
         this.response.addHeader('Cache-Control', 'private, no-store');
@@ -989,12 +995,13 @@ class SystemUserManagementHandler extends SystemHandler {
             verifyBeforeDetails,
             students: verifyBeforeDetails ? roster.map((student) => ({
                 ...pick(student, ['uid', 'displayName', 'uname', 'studentLevel', 'domainIds', 'domainNames',
-                    'submitCount', 'acceptedCount', 'dailyQuizEnabled']),
+                    'submitCount', 'acceptedCount', 'dailyQuizEnabled', 'accountDisabled']),
                 avatarUrl: avatar(student.avatar),
                 searchText: [student.uid, student.displayName, student.uname, ...student.domainNames].join(' ').toLocaleLowerCase(),
             })) : roster,
             studentLevels: STUDENT_LEVELS,
             selectedStudent,
+            canManageSelectedAccount: !!selectedStudent && await this.canManageAccount(uid),
             selectedStudentDomains: selectedStudentDomainState.domains,
             selectedStudentDefaultDomain: selectedStudentDomainState.selectedDefaultDomain,
             selectedStudentJoinedDomainCount: selectedStudentDomainState.joinedDomainCount,
@@ -1008,6 +1015,21 @@ class SystemUserManagementHandler extends SystemHandler {
             sort,
             order,
         };
+    }
+
+    @requireSudo
+    @param('uid', Types.PositiveInt)
+    @param('status', Types.Range(['active', 'disabled']))
+    async postSetAccountStatus(domainId: string, uid: number, status: 'active' | 'disabled') {
+        const { origin, 'sec-fetch-site': site } = this.request.headers;
+        if ((site && site !== 'same-origin') || (origin !== `https://${this.request.host}`
+            && !(this.context.protocol === 'http' && origin === `http://${this.request.host}`))) throw new CsrfTokenError();
+        await withDomainMembershipRemoval([uid], [], async () => {
+            if (!await this.canManageAccount(uid)) throw new AccessDeniedError();
+            const accountDisabled = await user.setAccountDisabled(uid, status === 'disabled');
+            await oplog.log(this, 'manage.setAccountStatus', { uid, accountDisabled });
+            this.response.body = { saved: true, uid, accountDisabled };
+        }, 'uid');
     }
 
     @requireSudo

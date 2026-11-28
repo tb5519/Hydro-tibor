@@ -143,10 +143,12 @@ function getBadgeProfileBackground(udoc: any) {
 }
 
 async function successfulAuth(this: Handler, udoc: User) {
+    const accountSessionVersion = await user.getLoginSessionVersion(udoc._id);
     if (udoc._id !== 0) await user.setById(udoc._id, { loginat: new Date(), loginip: this.request.ip });
     this.context.HydroContext.user = udoc;
     this.session.viewLang = '';
     this.session.uid = udoc._id;
+    this.session.accountSessionVersion = accountSessionVersion;
     this.session.sudo = null;
     this.session.sudoUid = null;
     this.session.scope = PERM.PERM_ALL.toString();

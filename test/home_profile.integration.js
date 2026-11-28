@@ -1,11 +1,13 @@
 /* eslint-disable no-await-in-loop -- Isolated HTTP scenarios mutate shared fixtures in order. */
 const assert = require('node:assert/strict');
+const { on, once } = require('node:events');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { PNG } = require('pngjs');
 const { JSDOM } = require('jsdom');
 const supertest = require('supertest');
+const WebSocket = require('ws');
 
 // Always boot a disposable server and in-memory database, never a local account.
 process.env.CI = 'true';
@@ -80,7 +82,7 @@ async function run() {
         }
         const roster = (await admin.get(`${prefix}/users`).set('Accept', 'application/json')).body;
         const learner = roster.students.find((item) => item.uid === studentId);
-        assert.deepEqual(Object.keys(learner).sort(), ['acceptedCount', 'avatarUrl', 'dailyQuizEnabled', 'displayName',
+        assert.deepEqual(Object.keys(learner).sort(), ['acceptedCount', 'accountDisabled', 'avatarUrl', 'dailyQuizEnabled', 'displayName',
             'domainIds', 'domainNames', 'searchText', 'studentLevel', 'submitCount', 'uid', 'uname']);
         assert(!JSON.stringify(roster).includes('profile-student@example.test'));
         assert.match((await admin.get(`${prefix}/config`)).headers.location, /\/user\/sudo$/);
@@ -381,6 +383,82 @@ async function run() {
         await (await users.getById(domainId, uid)).checkPassword('ImpersonatedNew456!');
         await (await users.getById(domainId, adminId)).checkPassword('LocalTest123!');
         assert.equal((await tokens.getSessionListByUid(uid)).length, 0);
+    });
+    await check('Disabling a managed learner revokes remembered sessions, blocks sign-in across classrooms and preserves their records on recovery', async () => {
+        const moderatorId = await users.create('status-admin@example.test', 'status_admin', 'LocalTest123!');
+        await users.setSuperAdmin(moderatorId);
+        const uid = await users.createInDomain(domainId, 'status-student@example.test', 'status_student', 'LocalTest123!');
+        await domains.setUserInDomain(scratchId, uid, { join: true, role: 'default', nAccept: 3 });
+        const manager = supertest.agent(httpServer);
+        status(await manager.post('/login').send({ uname: 'status_admin', password: 'LocalTest123!' }), 302);
+        const managePath = `/d/${domainId}/manage/users`;
+        const origin = `http://127.0.0.1:${httpServer.address().port}`;
+        const setStatus = (agent, target, state) => agent.post(managePath).set('Origin', origin).set('Accept', 'application/json')
+            .send({ operation: 'set_account_status', uid: target, status: state });
+        const privatePage = `/d/${scratchId}/home/profile`;
+        const login = (agent, uname = 'status_student') => agent.post(`/d/${scratchId}/login`)
+            .send({ uname, password: 'LocalTest123!', rememberme: true });
+        const device = supertest.agent(httpServer);
+        const initial = await login(device);
+        status(initial, 302);
+        const sid = initial.headers['set-cookie'].map((cookie) => /^sid=([^;]+)/.exec(cookie)?.[1]).find(Boolean);
+        assert(sid);
+        const savedLogin = () => supertest(httpServer).get(privatePage).set('Cookie', `sid=${sid}`);
+        const assertSignedOut = (response) => {
+            if (response.status === 302) assert.match(response.headers.location, /\/login\?redirect=/);
+            else denied(response);
+        };
+        status(await savedLogin(), 200);
+        denied(await setStatus(student, uid, 'disabled'));
+        assert.match((await manager.get(`${managePath}?uid=${uid}`)).headers.location, /\/user\/sudo$/);
+        status(await manager.post(`/d/${domainId}/user/sudo`).send({ password: 'LocalTest123!' }), 302);
+        denied(await setStatus(manager, adminId, 'disabled'));
+        denied(await setStatus(manager, uid, 'misspelled'));
+        status(await savedLogin(), 200);
+        const workspaces = require('../packages/hydrooj/src/model/workspace').default;
+        const foreign = await workspaces.create('status-foreign-workspace', 'Other classroom', adminId);
+        await domains.add('status-foreign-class', adminId, '隔离课堂', '', foreign._id);
+        const foreignUid = await users.createInDomain('status-foreign-class', 'status-foreign@example.test', 'status_foreign', 'LocalTest123!');
+        denied(await setStatus(manager, foreignUid, 'disabled'));
+        const original = await users.coll.findOne({ _id: uid });
+        const membership = await domains.collUser.findOne({ domainId: scratchId, uid });
+        const chat = new WebSocket(`${origin.replace('http:', 'ws:')}/d/${domainId}/class-chat/conn`, {
+            origin, headers: { Cookie: `sid=${sid}` },
+        });
+        try {
+            for await (const [data] of on(chat, 'message', { signal: AbortSignal.timeout(8000) })) {
+                if (data.toString() === 'ping') chat.send('pong');
+                else if (JSON.parse(data.toString()).type === 'ready') break;
+            }
+            const [result, [closeCode]] = await Promise.all([
+                setStatus(manager, uid, 'disabled'), once(chat, 'close', { signal: AbortSignal.timeout(6000) }),
+            ]);
+            status(result, 200);
+            assert.equal(result.body.accountDisabled, true);
+            assert.equal(closeCode, 4003, 'The already-open chat connection must be revoked');
+        } finally {
+            chat.terminate();
+        }
+        assertSignedOut(await savedLogin());
+        assertSignedOut(await supertest(httpServer).get(privatePage).set('Authorization', `Bearer ${sid}`));
+        const disabledLogin = await login(supertest.agent(httpServer));
+        status(disabledLogin, 403);
+        assert.match(disabledLogin.text, /AccountDisabledError|停用|disabled/i);
+        denied(await login(supertest.agent(httpServer), 'status-student@example.test'));
+        denied(await manager.post(`/d/${domainId}/account/${uid}`).set('Origin', origin).set('Accept', 'application/json'));
+        status(await student.get(privatePage), 200);
+        const restored = await setStatus(manager, uid, 'active');
+        status(restored, 200);
+        assert.equal(restored.body.accountDisabled, false);
+        assertSignedOut(await savedLogin());
+        // A request started before suspension may finish writing its older session after restoration.
+        const [lateSid] = await tokens.add(tokens.TYPE_SESSION, 60, { uid, scope: '-1', accountSessionVersion: original.accountSessionVersion || 0 });
+        assertSignedOut(await supertest(httpServer).get(privatePage).set('Cookie', `sid=${lateSid}`));
+        status(await login(device), 302);
+        status(await device.get(privatePage), 200);
+        const actual = await users.coll.findOne({ _id: uid });
+        for (const field of ['_id', 'priv', 'hash', 'salt']) assert.deepEqual(actual[field], original[field]);
+        assert.deepEqual(await domains.collUser.findOne({ domainId: scratchId, uid }), membership);
     });
     console.log(`RESULT ${results.filter(Boolean).length}/${results.length} profile editor checks passed`);
     clearTimeout(timeout);

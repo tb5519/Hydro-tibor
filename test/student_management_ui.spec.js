@@ -17,6 +17,77 @@ function harness(t, overrides, query) {
 }
 
 describe('student management workspace', () => {
+    it('confirms account changes, updates only the selected learner, and preserves unsaved edits', async (t) => {
+        const { dom, $, change } = harness(t);
+        const button = $('[data-student-account-toggle]');
+        const confirm = $('[data-student-account-confirm]');
+        const confirmation = $('[data-student-account-confirmation]');
+        const badge = $('[data-student-note][data-student-uid="44"] [data-student-account-badge]');
+        const otherBadge = $('[data-student-note][data-student-uid="45"] [data-student-account-badge]');
+        const status = $('[data-student-account-status]');
+        const feedback = $('[data-student-account-feedback]');
+        const requests = [];
+        let finish;
+        dom.window.fetch = (url, options) => {
+            requests.push(Object.fromEntries(options.body));
+            return new Promise((resolve) => { finish = resolve; });
+        };
+        change('[name="displayName"]', '未保存的新名称');
+        button.click();
+        assert.equal(confirmation.hidden, false);
+        assert.match(confirmation.textContent, /Leo（UID 44）/);
+        $('[data-student-account-cancel]').click();
+        assert.equal(confirmation.hidden, true);
+        confirm.click();
+        assert.equal(requests.length, 0);
+        button.click();
+        confirm.click();
+        confirm.click();
+        assert.equal(button.disabled, true);
+        assert.deepEqual(requests, [{ operation: 'set_account_status', uid: '44', status: 'disabled' }]);
+        finish({ ok: false, json: async () => ({ message: '请重试' }) });
+        await settle();
+        assert.equal(button.disabled, false);
+        assert.match(feedback.textContent, /请重试/);
+        assert.equal(badge.hidden, true);
+        button.click();
+        confirm.click();
+        finish({ ok: true, json: async () => ({ saved: true, uid: 44, accountDisabled: true }) });
+        await settle();
+        assert.match(status.textContent, /无法登录/);
+        assert.equal(badge.hidden, false);
+        assert.equal(otherBadge.hidden, true);
+        assert.equal(button.textContent, '恢复登录');
+        button.click();
+        assert.equal(confirm.textContent, '确认恢复');
+        confirm.click();
+        assert.equal(requests.at(-1).status, 'active');
+        finish({ ok: true, json: async () => ({ saved: true, uid: 44, accountDisabled: false }) });
+        await settle();
+        assert.equal(badge.hidden, true);
+        assert.match(status.textContent, /可以登录/);
+        assert.equal($('[name="displayName"]').value, '未保存的新名称');
+    });
+
+    it('renders a previously disabled learner and omits controls for protected accounts', (t) => {
+        const disabled = { ...students[0], accountDisabled: true };
+        const { $ } = harness(t, { students: [disabled], selectedStudent: disabled, canManageSelectedAccount: false });
+        assert.match($('[data-student-account-status]').textContent, /已停用/);
+        assert.equal($('[data-student-account-badge]').hidden, false);
+        assert.equal($('[data-student-account-toggle]'), null);
+    });
+
+    it('renders inert account controls before the page binds', () => {
+        const { JSDOM } = require('jsdom');
+        const dom = new JSDOM(render());
+        const section = dom.window.document.querySelector('.student-account');
+        assert.equal(section.querySelector('[data-student-account-toggle]').disabled, true);
+        assert.equal(section.querySelector('form'), null);
+        assert.equal([...section.querySelectorAll('button')].every((button) => button.type === 'button'), true);
+        assert.equal(section.querySelector('[data-student-account-confirmation]').hidden, true);
+        dom.window.close();
+    });
+
     it('restores combined roster filters and active tab from the URL', (t) => {
         const { dom, $, change } = harness(t, {}, 'uid=44&q=amy&domain=C0001&quiz=enabled&tab=daily');
         assert.equal($('[data-student-visible-count]').textContent, '1 位');

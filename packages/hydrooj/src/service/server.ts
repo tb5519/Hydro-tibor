@@ -23,6 +23,7 @@ import { PERM, PRIV } from '../model/builtin';
 import * as opcount from '../model/opcount';
 import * as OplogModel from '../model/oplog';
 import system from '../model/system';
+import token from '../model/token';
 import db from './db';
 import baseLayer from './layers/base';
 import domainLayer from './layers/domain';
@@ -383,7 +384,27 @@ export async function apply(ctx: Context) {
             const { resolveContestEntry } = require('../lib/contest_entry');
             await resolveContestEntry(h);
         });
+        const signedInConnections = new Set<ConnectionHandlerOriginal>();
+        on('user/account-disabled', (uid, version) => {
+            for (const h of signedInConnections) {
+                if (h.user._id === uid && (h.session.accountSessionVersion ?? 0) < version) {
+                    h.close(4003, 'Account disabled');
+                }
+            }
+        });
         on('handler/create/ws', async (h) => {
+            if (h.session._id && h.user._id > 1) {
+                h.ctx.effect(() => {
+                    signedInConnections.add(h);
+                    return () => { signedInConnections.delete(h); };
+                });
+                // A deactivation may have arrived between session lookup and connection registration.
+                const session = await token.get(h.session._id, token.TYPE_SESSION);
+                if (!session || session.uid !== h.user._id || +session.expireAt <= Date.now()
+                    || (session.accountSessionVersion ?? 0) !== (h.session.accountSessionVersion ?? 0)) {
+                    throw new PrivilegeError(PRIV.PRIV_USER_PROFILE);
+                }
+            }
             if (isScratchDomain(h.domain) && isOjDomainPath(h.request.path)) throw new NotFoundError(h.request.path);
             const workspaceAccess = await resolveWorkspaceAccess(h.context);
             if (!workspaceAccess.allowed) throw new NotFoundError(h.args.domainId);

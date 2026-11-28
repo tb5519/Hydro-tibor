@@ -92,6 +92,9 @@ export interface Udoc extends Record<string, any> {
     hash: string;
     hashType: string;
     priv: number;
+    accountDisabled?: boolean;
+    /** Incremented on suspension so previously issued sessions cannot resume after reactivation. */
+    accountSessionVersion?: number;
     regat: Date;
     loginat: Date;
     ip: string[];

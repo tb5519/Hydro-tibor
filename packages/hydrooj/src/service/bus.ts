@@ -46,6 +46,7 @@ export interface EventMap {
     'user/message': (uid: number[], mdoc: Omit<MessageDoc, 'to'>) => void;
     'user/get': (udoc: User) => void;
     'user/delcache': (content: string | true) => void;
+    'user/account-disabled': (uid: number, accountSessionVersion: number) => void;
 
     'user/import/parse': (payload: any) => VoidReturn;
     'user/import/create': (uid: number, udoc: any) => VoidReturn;

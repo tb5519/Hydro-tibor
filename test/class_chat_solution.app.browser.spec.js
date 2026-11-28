@@ -324,6 +324,50 @@ else {
             assert.equal(await frame.locator('[data-solution-code],[data-chat-snapshot-code]').textContent(), code);
         }
     });
+    it('lets the administrator cancel, disable and restore a learner from the roster while showing the persisted login status', async () => {
+        const teacher = await participant('teacher');
+        const roster = `${fixture.origin}/d/${fixture.domainId}/manage/users`;
+        const studentRow = `[data-student-note][data-student-uid="${fixture.otherUid}"]`;
+        try {
+            await teacher.page.goto(roster, { waitUntil: 'domcontentloaded' });
+            let frame = await activeFrame(teacher.page, studentRow);
+            await frame.locator(studentRow).click();
+            frame = await activeFrame(teacher.page, '[data-sudo="password"] [name="password"]');
+            await frame.locator('[data-sudo="password"] [name="password"]').fill(fixture.password);
+            await frame.locator('form:has([data-sudo]) [name="confirm"][type="submit"]').click();
+            frame = await activeFrame(teacher.page, '[data-student-account-toggle]');
+            const button = frame.locator('[data-student-account-toggle]');
+            assert.equal(await button.getAttribute('type'), 'button', 'An uninitialized page cannot submit an unconfirmed status change');
+            const changes = [];
+            teacher.page.on('request', (request) => {
+                if (request.method() === 'POST' && new URL(request.url()).pathname.endsWith('/manage/users')) changes.push(request.url());
+            });
+            await button.click();
+            assert.match(await frame.locator('[data-student-account-question]').textContent(), new RegExp(`UID ${fixture.otherUid}\\b`));
+            await frame.locator('[data-student-account-cancel]').click();
+            assert.equal(await button.textContent(), '停用账号');
+            assert.equal(await frame.locator(`${studentRow} [data-student-account-badge]`).isHidden(), true);
+            assert.equal(changes.length, 0, 'Cancellation sends no request');
+            await button.click();
+            await frame.locator('[data-student-account-confirm]').click();
+            await frame.locator(`${studentRow} [data-student-account-badge]`).waitFor({ state: 'visible' });
+            assert.match(await frame.locator('[data-student-account-status]').textContent(), /已停用/);
+            assert.equal(changes.length, 1);
+            await teacher.page.reload({ waitUntil: 'domcontentloaded' });
+            frame = await activeFrame(teacher.page, '[data-student-account-toggle]');
+            assert.equal(await frame.locator('[data-student-account-toggle]').textContent(), '恢复登录');
+            if (process.env.STUDENT_ACCOUNT_STATUS_SCREENSHOT) {
+                await frame.locator('.student-account').screenshot({ path: process.env.STUDENT_ACCOUNT_STATUS_SCREENSHOT });
+            }
+            await frame.locator('[data-student-account-toggle]').click();
+            await frame.locator('[data-student-account-confirm]').click();
+            await frame.locator(`${studentRow} [data-student-account-badge]`).waitFor({ state: 'hidden' });
+            assert.match(await frame.locator('[data-student-account-status]').textContent(), /已启用/);
+            assert.equal(changes.length, 2);
+        } finally {
+            await teacher.context.close();
+        }
+    });
     function inspectRecords() {
         const requestId = Math.random().toString(36).slice(2);
         return new Promise((resolve, reject) => {

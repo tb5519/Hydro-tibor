@@ -61,6 +61,7 @@ export function apply(ctx: Context, config: ReturnType<typeof Config>) {
                 return;
             }
             ipLoginCache.set(normalizeIp(that.request.ip), iplogin);
+            const accountSessionVersion = await UserModel.getLoginSessionVersion(iplogin.uid);
             that.user = await UserModel.getById(that.domain._id, iplogin.uid);
             if (!that.user) {
                 that.user = await UserModel.getById(that.domain._id, 0);
@@ -68,6 +69,7 @@ export function apply(ctx: Context, config: ReturnType<typeof Config>) {
             }
             that.session.ipLoggedIn = that.request.ip;
             that.session.uid = iplogin.uid;
+            that.session.accountSessionVersion = accountSessionVersion;
             that.session.user = that.user;
         });
     }

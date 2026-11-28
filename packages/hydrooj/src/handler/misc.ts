@@ -159,9 +159,9 @@ export class SwitchAccountHandler extends Handler {
             || this.session.scope !== PERM.PERM_ALL.toString()) throw new AccessDeniedError();
         const domainId = await workspace.getStudentSwitchDomain(this.user._id, uid, this.domain);
         if (domainId) {
+            await this.switchTo(uid);
             this.session.sudo = null;
             this.session.sudoArgs = null;
-            await this.switchTo(uid);
             this.response.redirect = this.url('user_detail', { domainId, uid });
             return;
         }
@@ -176,9 +176,11 @@ export class SwitchAccountHandler extends Handler {
     }
 
     private async switchTo(uid: number) {
+        const accountSessionVersion = await user.getLoginSessionVersion(uid);
         await oplog.log(this, 'user.switchAccount', { uid });
         this.session.sudoUid = this.user._id;
         this.session.uid = uid;
+        this.session.accountSessionVersion = accountSessionVersion;
     }
 }
 

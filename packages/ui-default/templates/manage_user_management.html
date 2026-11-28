@@ -29,7 +29,7 @@
             <img data-badge-avatar-uid="{{ student.uid }}" class="student-note__avatar" loading="lazy" src="{{ student.avatarUrl or avatarUrl(student.avatar|default('')) }}" alt="">
             <div class="student-note__identity"><strong data-student-display-name>{{ student.displayName }}</strong><span>@{{ student.uname }} · UID {{ student.uid }}</span></div>
             <span class="student-note__level{% if student.studentLevel == 9 %} student-note__level--max{% endif %}">{% if student.studentLevel == 9 %}MAX{% else %}{{ student.studentLevel }} 级{% endif %}</span>
-            <div class="student-note__summary"><span>{{ student.submitCount }} 次提交 <i>·</i> AC {{ student.acceptedCount }}</span><span class="student-note__quiz{% if student.dailyQuizEnabled %} is-enabled{% endif %}" data-student-quiz-badge>{{ '每日问答已开启' if student.dailyQuizEnabled else '每日问答未开启' }}</span></div>
+            <div class="student-note__summary"><span>{{ student.submitCount }} 次提交 <i>·</i> AC {{ student.acceptedCount }}</span><span class="student-note__quiz{% if student.dailyQuizEnabled %} is-enabled{% endif %}" data-student-quiz-badge>{{ '每日问答已开启' if student.dailyQuizEnabled else '每日问答未开启' }}</span><span class="student-account-badge" data-student-account-badge{% if not student.accountDisabled %} hidden{% endif %}>{% if student.accountDisabled %}账号已停用{% endif %}</span></div>
           </a>
         </div>
         {% endfor %}
@@ -224,7 +224,18 @@
                     <button class="rounded button" type="submit">{{ _('重置密码') }}</button>
                   </form>
                 </details>
-
+                <section class="student-account" data-student-extra="profile" aria-labelledby="student-account-heading">
+                  <div><h3 id="student-account-heading">账号登录</h3><p data-student-account-status>{{ '已停用，无法登录' if selectedStudent.accountDisabled else '已启用，可以登录' }}</p></div>
+                  {% if canManageSelectedAccount %}
+                  <button class="rounded button" type="button" data-student-account-toggle data-next-status="{{ 'active' if selectedStudent.accountDisabled else 'disabled' }}" aria-controls="student-account-confirmation" aria-expanded="false" disabled>{{ '恢复登录' if selectedStudent.accountDisabled else '停用账号' }}</button>
+                  <div class="student-account__confirmation" id="student-account-confirmation" data-student-account-confirmation role="group" aria-labelledby="student-account-question" hidden>
+                    <p id="student-account-question" data-student-account-question></p>
+                    <button class="rounded button" type="button" data-student-account-cancel>取消</button>
+                    <button class="rounded primary button" type="button" data-student-account-confirm></button>
+                  </div>
+                  <div class="student-editor-feedback" data-student-account-feedback role="status" hidden></div>
+                  {% endif %}
+                </section>
 
 <div id="student-panel-daily" class="student-daily-panel" role="tabpanel" aria-labelledby="student-tab-daily" data-student-panel="daily" hidden>
   <form data-student-daily-form data-initial="{{ selectedDailyQuiz|default({})|json }}" novalidate>

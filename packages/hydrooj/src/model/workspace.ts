@@ -268,8 +268,19 @@ class WorkspaceModel {
         return (await WorkspaceModel.getAssignedWorkspaceIds(uid)).some((item) => item !== workspaceId);
     }
 
-    /** Switching changes the whole account, including permissions in its other classrooms. */
     static async getStudentSwitchDomain(actorUid: number, uid: number, currentDomain: Pick<DomainDoc, '_id' | 'workspaceId'>) {
+        return WorkspaceModel.getStudentAdministrationDomain(actorUid, uid, currentDomain, false);
+    }
+
+    static async canManageLegacyStudentAccount(actorUid: number, uid: number) {
+        // The legacy roster includes ordinary learners whose only joined classroom is "system".
+        return !!await WorkspaceModel.getStudentAdministrationDomain(actorUid, uid, { _id: 'system' }, true);
+    }
+
+    /** Both actions affect the whole account, including its permissions in other classrooms. */
+    private static async getStudentAdministrationDomain(
+        actorUid: number, uid: number, currentDomain: Pick<DomainDoc, '_id' | 'workspaceId'>, includeSystemRoster: boolean,
+    ) {
         const workspaceId = WorkspaceModel.resolveDomainWorkspaceId(currentDomain);
         if (uid <= 1 || uid === actorUid || WorkspaceModel.isPlatformAdmin(uid)) return null;
         const [admin, target, space, actorSpaces, otherWorkspace, staff, registration, owner, memberships] = await Promise.all([
@@ -301,7 +312,7 @@ class WorkspaceModel {
             if (perm & ~PERM.PERM_DEFAULT) return null;
             if (membership.blockedByStudentManagement) continue;
             if (classroom._id === 'system') {
-                if (registration?.status === 'active' && (perm & PERM.PERM_VIEW)) destination ||= 'system';
+                if ((includeSystemRoster || registration?.status === 'active') && (perm & PERM.PERM_VIEW)) destination ||= 'system';
                 continue;
             }
             if (WorkspaceModel.resolveDomainWorkspaceId(classroom) !== workspaceId) return null;

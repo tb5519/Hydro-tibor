@@ -61,7 +61,7 @@ function render(overrides = {}, joinedCount = 2) {
     const selected = overrides.selectedStudent || students[0];
     return env.render('manage_user_management.html', {
         _: (value) => value, url: (name, options) => '/manage/users?' + new URLSearchParams(options?.query || {}),
-        avatarUrl: () => '/avatar.png', students, selectedStudent: selected,
+        avatarUrl: () => '/avatar.png', students, selectedStudent: selected, canManageSelectedAccount: true,
         selectedStudentDomains: domains.slice(0, joinedCount === 1 ? 1 : 2),
         selectedStudentJoinedDomainCount: joinedCount, selectedStudentDefaultDomain: 'system',
         allDomains: domains, studentLevels: [{ value: 1, label: '1 级' }],
