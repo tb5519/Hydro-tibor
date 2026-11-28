@@ -39,7 +39,7 @@ async function run() {
     const other = await account('other_teacher');
     await workspaces.create('other', '另一个工作区', other);
     await domains.add('class-c', other, '排课 C', '', 'other');
-    await users.createInDomain('class-c', 'otherpupil@test.invalid', 'other_pupil', password);
+    const otherPupil = await users.createInDomain('class-c', 'otherpupil@test.invalid', 'other_pupil', password);
     if (serve) {
         await users.setById(teacher, { regat: new Date(0) });
         const newTeacher = await account('new_schedule_teacher');
@@ -118,6 +118,11 @@ async function run() {
     const deniedBrowser = request.agent(httpServer);
     await deniedBrowser.post('/login').send({ uname: 'schedule_pupil', password });
     status(await deniedBrowser.get('/classflow/student-management'), 403);
+    const otherStudent = request.agent(httpServer);
+    status(await otherStudent.post('/login').send({ uname: 'other_pupil', password }), 302);
+    await require('./helpers/classflow_student_calendar')({ anonymous: server, pupil: deniedBrowser, otherStudent,
+        pupilId: pupil, otherPupilId: otherPupil, secret });
+
     const deniedCallback = new URL(status(await deniedBrowser.get('/classflow/authorize').query(params), 302).headers.location);
     assert.equal(deniedCallback.searchParams.get('error'), 'access_denied');
     assert(!deniedCallback.searchParams.has('code'));

@@ -3,13 +3,13 @@ import { AccessDeniedError, UserFacingError, ValidationError } from '../error';
 import { ingestClassFlowLesson } from '../lib/classflow_class_time';
 import { PERM, PRIV } from '../model/builtin';
 import {
-    checkAuthorization, classFlowConfig, classFlowStudentManagement, classFlowTeacherStatus, createLoginCode, getClassFlowTeacher,
+    checkAuthorization, classFlowConfig, classFlowServiceUrl, classFlowStudentManagement, classFlowTeacherStatus, createLoginCode, getClassFlowTeacher,
     redeemLoginCode, requireClassFlowConfig, verifyServiceClient,
 } from '../model/classflow';
 import user from '../model/user';
 import { Handler } from '../service/server';
 
-function isTeacherSession(h: Handler) {
+function isClassFlowSession(h: Handler) {
     return h.session._id && h.session.uid === h.user._id && !h.session.sudoUid && h.session.scope === PERM.PERM_ALL.toString()
         && !h.request.headers.authorization && h.request.query.sid === undefined;
 }
@@ -26,7 +26,7 @@ class ClassFlowBrowserHandler extends Handler {
 class SchedulePage extends ClassFlowBrowserHandler {
     async get() {
         const config = requireClassFlowConfig();
-        if (!isTeacherSession(this) || !await classFlowTeacherStatus(this.user._id, config)) throw new AccessDeniedError();
+        if (!isClassFlowSession(this) || !await classFlowTeacherStatus(this.user._id, config)) throw new AccessDeniedError();
         const entry = new URL('/onebyone/start', config.embedOrigin);
         entry.searchParams.set('surface', 'embed');
         entry.searchParams.set('expected_sub', String(this.user._id));
@@ -57,7 +57,7 @@ class Authorize extends ClassFlowBrowserHandler {
             this.response.redirect = this.url('user_login');
             return;
         }
-        if (!isTeacherSession(this)) throw new AccessDeniedError();
+        if (!isClassFlowSession(this)) throw new AccessDeniedError();
         if (!await classFlowTeacherStatus(this.user._id, config)) {
             callback.searchParams.set('error', 'access_denied');
         } else {
@@ -68,10 +68,51 @@ class Authorize extends ClassFlowBrowserHandler {
     }
 }
 
+class MySchedule extends ClassFlowBrowserHandler {
+    async get() {
+        this.response.type = 'application/json';
+        if (!isClassFlowSession(this) || !this.user.hasPriv(PRIV.PRIV_USER_PROFILE)) throw new AccessDeniedError();
+        const { month } = this.request.query;
+        if (Object.keys(this.request.query).some((key) => key !== 'month')
+            || (month !== undefined && (typeof month !== 'string' || !/^20\d{2}-(?:0[1-9]|1[0-2])$/.test(month)))) {
+            this.response.status = 400;
+            this.response.body = { error: 'invalid_calendar_query' };
+            return;
+        }
+        const config = classFlowConfig();
+        const empty = { available: false, month: month || new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 7),
+            timeZone: 'Asia/Shanghai', nextLesson: null, lessons: [] };
+        if (!config) {
+            this.response.body = empty;
+            return;
+        }
+        try {
+            const response = await fetch(classFlowServiceUrl(config.embedOrigin, '/onebyone/api/student-calendar'), {
+                method: 'POST', redirect: 'error', signal: AbortSignal.timeout(5000),
+                headers: { Authorization: `Bearer ${config.secret}`, 'Content-Type': 'application/json' },
+                body: JSON.stringify({ uid: this.user._id, month }),
+            });
+            if (!response.ok) throw new Error('ClassFlow calendar unavailable');
+            const data = await response.json();
+            if (typeof data?.available !== 'boolean' || !/^20\d{2}-(?:0[1-9]|1[0-2])$/.test(data.month)
+                || (month && data.month !== month) || data.timeZone !== 'Asia/Shanghai' || !Array.isArray(data.lessons)) {
+                throw new Error('Invalid ClassFlow calendar');
+            }
+            const lesson = ({ startAt, endAt, title }: { startAt: string, endAt: string, title: string }) => ({ startAt, endAt, title });
+            this.response.body = data.available ? { available: true, month: data.month, timeZone: data.timeZone,
+                nextLesson: data.nextLesson && lesson(data.nextLesson),
+                lessons: data.lessons.map((item) => ({ ...lesson(item), status: item.status })) } : { ...empty, month: data.month };
+        } catch {
+            this.response.status = 503;
+            this.response.body = { error: 'calendar_unavailable' };
+        }
+    }
+}
+
 class StudentManagement extends ClassFlowBrowserHandler {
     async get() {
         requireClassFlowConfig();
-        if (!isTeacherSession(this)) throw new AccessDeniedError();
+        if (!isClassFlowSession(this)) throw new AccessDeniedError();
         const { route, args } = await classFlowStudentManagement(this.user._id);
         this.response.redirect = this.url(route, args);
     }
@@ -118,6 +159,7 @@ class ClassFlowLesson extends Backchannel {
 
 export function apply(ctx: Context) {
     ctx.Route('manage_classflow', '/manage/classflow', SchedulePage);
+    ctx.Route('classflow_my_schedule', '/classflow/my-schedule', MySchedule);
     ctx.Route('classflow_student_management', '/classflow/student-management', StudentManagement);
     ctx.Route('classflow_authorize', '/classflow/authorize', Authorize);
     ctx.Route('classflow_token', '/classflow/token', TokenExchange);
@@ -132,7 +174,7 @@ export function apply(ctx: Context) {
         const onWorkspace = h.response.template === 'workspace_dashboard.html' && h.response.body?.showClassFlow;
         const onDomain = h.request.path.startsWith('/domain/') && h.user.hasPerm(PERM.PERM_EDIT_DOMAIN);
         const onManage = h.request.path.startsWith('/manage') && h.user.hasPriv(PRIV.PRIV_EDIT_SYSTEM);
-        if (!h.response.template || (!onWorkspace && !onDomain && !onManage) || !isTeacherSession(h)) return;
+        if (!h.response.template || (!onWorkspace && !onDomain && !onManage) || !isClassFlowSession(h)) return;
         const config = classFlowConfig();
         if (!config) return;
         const status = await classFlowTeacherStatus(h.user._id, config);

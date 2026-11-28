@@ -120,7 +120,10 @@
       </div>
     </section>
   </div>
-  {% include "partials/pinned_contest_card.html" %}
+  <div class="home-course-strip{% if pinnedContest %} has-contest{% endif %}" data-course-strip>
+    {% include "partials/pinned_contest_card.html" %}
+    {% if handler.user._id %}{% include "partials/homepage/student_schedule.html" %}{% endif %}
+  </div>
   <div class="ui-v2-home__body">
     <div class="row ui-v2-home__panels">
       {% for column in contents %}

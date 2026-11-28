@@ -1,0 +1,203 @@
+.home-course-strip.has-schedule
+  margin-bottom 1rem
+  &.has-contest
+    display grid
+    grid-template-columns minmax(0, 3fr) minmax(190px, 1fr)
+    gap 12px
+    .ui-pinned-contest
+      margin 0
+  &:not(.has-contest) .home-course-card
+    width unquote('min(100%, 340px)')
+  @media (max-width: 720px)
+    &.has-contest
+      grid-template-columns minmax(0, 1fr)
+      gap 8px
+
+.home-course-card
+  display flex
+  align-items center
+  text-align left
+  gap clamp(10px, 1vw, 18px)
+  min-width 0
+  padding 14px clamp(12px, 1.3vw, 22px)
+  border 1px solid #c9e1dc
+  border-radius 9px
+  color #204b48
+  background linear-gradient(115deg, #f2fbf8, #fff 82%)
+  box-shadow 0 3px 12px rgba(37,76,73,.045)
+  cursor pointer
+  font inherit
+  &:hover, &:focus-visible
+    border-color #78afa5
+    background #edf8f5
+  &[hidden]
+    display none !important
+  &__date
+    display flex
+    flex 0 0 49px
+    flex-direction column
+    align-items stretch
+    text-align center
+    border-radius 7px
+    border 1px solid #a6ccc2
+    overflow hidden
+    background white
+    > span
+      font-size 11px
+      font-weight 700
+      letter-spacing .04em
+      line-height 19px
+      background #337c70
+      color white
+    > strong
+      line-height 32px
+      font-size 21px
+      font-variant-numeric tabular-nums
+      color #285e55
+  &__info
+    display grid
+    gap 3px
+    min-width 0
+    > span, > small
+      font-size 12px
+      line-height 1.35
+    > span
+      color #55766f
+      font-weight 600
+    > strong
+      font-size clamp(16px, 1.4vw, 22px)
+      line-height 1.25
+      font-weight 700
+      font-variant-numeric tabular-nums
+    > small
+      color #246f62
+      font-weight 600
+
+dialog.home-course-calendar
+  box-sizing border-box
+  width unquote('min(600px, calc(100vw - 24px))')
+  max-width none
+  max-height calc(100vh - 32px)
+  max-height calc(100dvh - 32px)
+  margin auto
+  padding clamp(16px, 4vw, 28px)
+  border 1px solid #d7e5e0
+  border-radius 18px
+  background #fff
+  color #243d3a
+  box-shadow 0 22px 80px rgba(16,39,34,.22)
+  overflow-y auto
+  overscroll-behavior contain
+  &::backdrop
+    background rgba(19,42,43,.4)
+  [hidden]
+    display none !important
+  button
+    font-family inherit
+    cursor pointer
+    &:focus-visible
+      outline 2px solid #2b8071
+      outline-offset 2px
+  .home-course-calendar
+    &__header, &__navigation
+      display flex
+      align-items center
+      gap 10px
+    &__header
+      justify-content space-between
+      h2
+        margin 0
+        font-weight 700
+        font-size 23px
+      small
+        color #667c77
+        font-size 12px
+    &__navigation
+      margin 18px 0 14px
+      h3
+        margin 0
+        text-align center
+        font-size 16px
+        font-weight 650
+        min-width 105px
+    &__icon, &__today
+      border 1px solid #dce8e4
+      border-radius 7px
+      background #f6faf8
+      color #325e54
+      min-height 32px
+    &__icon
+      padding 0
+      width 34px
+      font-size 22px
+      line-height 1
+      &:disabled
+        opacity .35
+        cursor default
+    &__today
+      margin-left auto
+      padding 4px 12px
+      font-size 13px
+    &__week, &__days
+      display grid
+      grid-template-columns repeat(7, minmax(0, 1fr))
+      gap 4px
+    &__week
+      color #6f827f
+      font-size 12px
+      text-align center
+      margin-bottom 6px
+    &__days button
+      display flex
+      flex-direction column
+      align-items center
+      justify-content flex-start
+      gap 3px
+      height clamp(43px, 7vw, 56px)
+      padding 5px 0 2px
+      background #f7faf9
+      border 1px solid transparent
+      border-radius 7px
+      font-size 14px
+      font-variant-numeric tabular-nums
+      line-height 1.2
+      color #39534e
+      small
+        color #276d60
+        font-size 10px
+        white-space nowrap
+      &[aria-current=date]
+        border-color #79ad9c
+      &[aria-pressed=true]
+        color white
+        background #246d60
+        small
+          color white
+    &__agenda
+      margin-top 16px
+      padding-top 14px
+      border-top 1px solid #e2ece7
+      h4
+        margin 0 0 5px
+        font-size 15px
+        font-weight 700
+      ul
+        list-style none
+        margin 0
+      li
+        display flex
+        align-items baseline
+        flex-wrap wrap
+        gap 4px 12px
+        padding 7px 0
+        font-size 14px
+        overflow-wrap anywhere
+        strong
+          font-variant-numeric tabular-nums
+        small
+          margin-left auto
+      li.is-empty, small
+        color #70837d
+        font-size 13px
+    &__status
+      color #56726a

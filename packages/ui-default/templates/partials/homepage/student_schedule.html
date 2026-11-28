@@ -1,0 +1,24 @@
+<button type="button" class="home-course-card" data-course-open data-course-url="{{ url('classflow_my_schedule', domainId=UiContext.domainId) }}" hidden data-live-share-private aria-haspopup="dialog" aria-controls="home-course-calendar">
+  <span class="home-course-card__date" aria-hidden="true"><span data-course-month></span><strong data-course-day></strong></span>
+  <span class="home-course-card__info"><span data-course-label>我的课表</span><strong data-course-time></strong><small>查看月历 <span aria-hidden="true">→</span></small></span>
+</button>
+<dialog id="home-course-calendar" class="home-course-calendar" aria-labelledby="home-course-title" data-course-dialog data-live-share-private>
+  <div class="home-course-calendar__header"><div><h2 id="home-course-title">我的课表</h2><small>北京时间</small></div>
+    <button type="button" class="home-course-calendar__icon" data-course-close aria-label="关闭课表" autofocus>×</button></div>
+  <div class="home-course-calendar__navigation">
+    <button type="button" class="home-course-calendar__icon" data-month-prev aria-label="上个月">‹</button>
+    <h3 data-month-label aria-live="polite"></h3>
+    <button type="button" class="home-course-calendar__icon" data-month-next aria-label="下个月">›</button>
+    <button type="button" class="home-course-calendar__today" data-month-today>本月</button>
+  </div>
+  <p class="home-course-calendar__status" data-course-status role="status" hidden></p>
+  <button type="button" class="home-course-calendar__today" data-course-retry hidden>重试</button>
+  <div data-course-body>
+    <div class="home-course-calendar__week" aria-hidden="true">{% for name in ['一','二','三','四','五','六','日'] %}<span>{{ name }}</span>{% endfor %}</div>
+    <div class="home-course-calendar__days" data-course-days role="group" aria-label="选择日期"></div>
+    <div class="home-course-calendar__agenda" aria-live="polite">
+      <h4 data-course-date></h4>
+      <ul data-course-lessons></ul>
+    </div>
+  </div>
+</dialog>

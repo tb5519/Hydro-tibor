@@ -36,6 +36,14 @@ export function classFlowConfig(env: NodeJS.ProcessEnv = process.env) {
     }
 }
 
+export function classFlowServiceUrl(embedOrigin: string, pathname: string) {
+    const origin = new URL(process.env.CLASSFLOW_INTERNAL_ORIGIN || embedOrigin);
+    const localHttp = origin.protocol === 'http:' && ['127.0.0.1', '[::1]', 'localhost', 'host.docker.internal'].includes(origin.hostname);
+    if (origin.username || origin.password || origin.pathname !== '/' || origin.search || origin.hash
+        || (origin.protocol !== 'https:' && !localHttp)) throw new Error('Invalid ClassFlow service origin');
+    return new URL(pathname, origin);
+}
+
 export const ClassFlowUnavailable = createErrorClass('ClassFlowUnavailable', UserFacingError, '课表服务尚未配置。', 503);
 export const ClassFlowClientError = createErrorClass('ClassFlowClientError', UserFacingError, '课表服务认证失败。', 401);
 export const ClassFlowCodeError = createErrorClass('ClassFlowCodeError', UserFacingError, '登录已过期，请重新进入课表。', 400);

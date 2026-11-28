@@ -2,7 +2,7 @@ import { randomUUID } from 'crypto';
 import type { Context } from '../context';
 import type { Handler } from '../service/server';
 import { PERM } from './builtin';
-import { classFlowConfig } from './classflow';
+import { classFlowConfig, classFlowServiceUrl } from './classflow';
 import user from './user';
 
 const field = 'classFlowRosterDelivery';
@@ -15,20 +15,10 @@ export function classFlowDeliveryFields(handler: Handler) {
     return { [field]: { teacherUid: handler.user._id, nextAttemptAt: new Date(), attempts: 0 } };
 }
 
-function deliveryUrl(embedOrigin: string) {
-    const origin = new URL(process.env.CLASSFLOW_INTERNAL_ORIGIN || embedOrigin);
-    const localHttp = origin.protocol === 'http:' && ['127.0.0.1', '[::1]', 'localhost', 'host.docker.internal'].includes(origin.hostname);
-    if (origin.username || origin.password || origin.pathname !== '/' || origin.search || origin.hash
-        || (origin.protocol !== 'https:' && !localHttp)) {
-        throw new Error('Invalid ClassFlow delivery origin');
-    }
-    return new URL('/onebyone/internal/roster-changed', origin);
-}
-
 export async function deliverClassFlowRosters() {
     const config = classFlowConfig();
     if (!config) return;
-    const url = deliveryUrl(config.embedOrigin);
+    const url = classFlowServiceUrl(config.embedOrigin, '/onebyone/internal/roster-changed');
     /* eslint-disable no-await-in-loop -- Claim one notification at a time so a slow service cannot exhaust all the leases. */
     for (let count = 0; count < 12; count++) {
         const lease = randomUUID();
