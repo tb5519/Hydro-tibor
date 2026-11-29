@@ -9,6 +9,7 @@ const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const { MongoClient } = require('mongodb');
+const { range, checkStudentStrip, checkMonthChange, checkStudentPhone, checkTeacherPlanner } = require('./helpers/classflow_calendar_layout');
 
 const root = path.resolve(__dirname, '..');
 const cf = process.env.CLASSFLOW_CHECKOUT || path.join(root, '../teacher-scheduler-saas');
@@ -163,26 +164,7 @@ async function signIn(page, user, password) {
         && !page.frames().some((f) => f.url().split('?')[0].endsWith('/login')), 'OneByOne session');
 }
 
-async function checkCalendarHome(state, nativeId) {
-    const lessonStart = JSON.parse(execFileSync(python, ['-c', `
-from datetime import datetime, timedelta
-from zoneinfo import ZoneInfo
-import json, sys
-from run import app
-from app.extensions import db
-from app.models.lesson import Lesson
-from app.models.student import Student
-from app.models.enums import LessonStatus
-with app.app_context():
-    local = ZoneInfo('Asia/Shanghai')
-    starts = (datetime.now(local) + timedelta(days=1)).replace(hour=17, minute=30, second=0, microsecond=0, tzinfo=None)
-    st = db.session.get(Student, int(sys.argv[1]))
-    db.session.add(Lesson(teacher_id=st.teacher_id, student_id=st.id, student_name=st.display_name,
-        start_time=starts, end_time=starts+timedelta(hours=1), status=LessonStatus.SCHEDULED, notes='PRIVATE_FIXTURE'))
-    db.session.commit()
-    print(json.dumps(starts.replace(tzinfo=local).timestamp()))
-`, String(nativeId)], { cwd: cf, env: conf, encoding: 'utf8' }));
-    const date = new Date(lessonStart * 1000 + 8 * 3600000).toISOString().slice(0, 10);
+async function checkCalendarHome(state, date) {
     const domainHome = hydro + '/d/class-a/';
     const screenshotDir = process.env.CLASSFLOW_HOME_SCREENSHOT_DIR;
     async function visibleHome(page) {
@@ -196,13 +178,18 @@ with app.app_context():
     async function hasCard(frame, screenshots = false) {
         const card = frame.locator('[data-course-open]');
         await card.waitFor({ state: 'visible', timeout: 12000 });
-        assert.equal(await card.locator('[data-course-time]').innerText(), '17:30');
+        assert.match(await card.locator('[data-course-time]').innerText(), range);
         assert.match(await card.innerText(), /下次上课/);
-        const contest = frame.locator('.ui-pinned-contest');
-        await contest.waitFor({ state: 'visible' });
-        const [left, right] = await Promise.all([contest.boundingBox(), card.boundingBox()]);
-        assert(right.x >= left.x + left.width && Math.abs(left.y - right.y) < 2, 'competition and next lesson should share a row');
-        if (screenshots && screenshotDir) await frame.locator('[data-course-strip]').screenshot({ path: path.join(screenshotDir, '课表-回归首页.png') });
+        await checkStudentStrip(frame);
+        if (screenshots && screenshotDir) {
+            const strip = frame.locator('[data-course-strip]');
+            await strip.scrollIntoViewIfNeeded();
+            const box = await strip.boundingBox();
+            const viewport = frame.page().viewportSize();
+            await frame.page().mouse.move(0, 0);
+            await frame.page().screenshot({ path: path.join(screenshotDir, '学员首页-卡片对齐.png'),
+                clip: { x: box.x, y: box.y, width: box.width, height: Math.min(box.height + 100, viewport.height - box.y) } });
+        }
         await card.click();
         const dialog = frame.locator('[data-course-dialog]');
         await dialog.waitFor({ state: 'visible' });
@@ -210,10 +197,14 @@ with app.app_context():
         const day = dialog.locator('[data-date="' + date + '"]');
         await day.waitFor({ state: 'visible' });
         await day.click();
-        assert.match(await dialog.locator('[data-course-lessons]').innerText(), /17:30.*18:30/);
-        assert(!JSON.stringify(await dialog.locator('[data-course-lessons]').allTextContents()).includes('PRIVATE_FIXTURE'));
+        assert.match(await day.innerText(), range);
+        assert.match(await dialog.locator('[data-course-lessons]').innerText(), range);
+        assert(!JSON.stringify(await dialog.locator('[data-course-lessons]').allTextContents()).includes('条件判断讲解'));
         assert.equal(await dialog.locator('input,textarea,select,[contenteditable],form').count(), 0);
-        if (screenshots && screenshotDir) await dialog.screenshot({ path: path.join(screenshotDir, '课表-回归月历.png') });
+        if (screenshots) {
+            await checkMonthChange(frame, dialog, date);
+            if (screenshotDir) await dialog.screenshot({ path: path.join(screenshotDir, '学员月历-桌面.png') });
+        }
         await dialog.locator('[data-course-close]').click();
         await dialog.waitFor({ state: 'hidden' });
     }
@@ -234,6 +225,7 @@ with app.app_context():
     assert.equal(new URL(await frame.locator('[data-course-open]').getAttribute('data-course-url'), frame.url()).pathname,
         '/d/class-a/classflow/my-schedule');
     await hasCard(frame, true);
+    await checkStudentPhone(frame, date, screenshotDir);
     assert(failed > 1, 'visible homepage retried after its first request failed');
     const ignored = await newPage();
     await signIn(ignored, 'second_pupil', state.password);
@@ -409,6 +401,7 @@ async function check() {
     await direct.goto(standalone + '/auth/login?onebyone=1');
     await direct.locator('a[href="/onebyone/start"]').click();
     await direct.waitForURL(standalone + '/teacher/dashboard');
+    assert.equal(await direct.locator('[data-onebyone-planner]').count(), 0);
     await direct.goto(standalone + lessonPath);
     assert.match(await direct.locator('body').innerText(), /原有的第一位学员/);
 
@@ -420,6 +413,8 @@ async function check() {
     await pwForm.locator('[name=password]').fill('OriginalPass123!');
     await pwForm.locator('[type=submit]').click();
     await native.waitForURL(standalone + '/teacher/dashboard');
+    assert.equal(await native.locator('[data-onebyone-planner],.obo-teacher-nav').count(), 0);
+    await native.locator('#calGrid').waitFor({ state: 'visible' });
     await native.goto(standalone + '/teacher/students');
     assert.equal(await native.getByRole('link', {name:'在 OneByOne 新增学员'}).count(), 0);
     const nativeAdd = await native.getByRole('link', {name:'新增学员',exact:true}).first().getAttribute('href');
@@ -443,7 +438,13 @@ async function check() {
     assert.equal(delivered.length, 1);
     assert.equal(delivered[0].durationSeconds, 3600);
     assert.equal(delivered[0].domainId, 'class-b');
-    await checkCalendarHome(state, original[0][0]);
+    await schedule.goto(embed + '/teacher/dashboard');
+    const date = new Date(Date.now() + (24 + 8) * 3600000).toISOString().slice(0, 10);
+    await checkTeacherPlanner(schedule, original[0][0], date, process.env.CLASSFLOW_HOME_SCREENSHOT_DIR);
+    assert.deepEqual(sql("SELECT strftime('%H:%M',start_time),strftime('%H:%M',end_time) FROM lessons WHERE student_id="
+        + original[0][0] + " AND notes='条件判断讲解'"), [['17:30', '18:30']]);
+    await checkCalendarHome(state, date);
+    console.log('PASS embedded teacher planner on desktop and phone, month navigation and scheduling dialog; independent ClassFlow retains its own dashboard');
     await existing.goto(hydro + '/d/' + state.oldTeacher.domain + '/manage/training-dashboard?student=' + state.oldTeacher.pupils[0], {waitUntil:'domcontentloaded'});
     const dashboard = await formFrame(existing, '[data-study-period=recent] [data-time=class]');
     assert.equal((await dashboard.locator('[data-study-period=recent] [data-time=class]').innerText()).trim(), '1 小时');

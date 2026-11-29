@@ -120,11 +120,17 @@
       </div>
     </section>
   </div>
-  <div class="home-course-strip{% if pinnedContest %} has-contest{% endif %}" data-course-strip>
-    {% include "partials/pinned_contest_card.html" %}
-    {% if handler.user._id %}{% include "partials/homepage/student_schedule.html" %}{% endif %}
-  </div>
   <div class="ui-v2-home__body">
+    {% set lastColumn = contents | last %}
+    {% set sideWidth = lastColumn.width if contents.length > 1 and lastColumn.width < 7 else 3 %}
+    <div class="row home-course-strip{% if pinnedContest %} has-contest{% endif %}" data-course-strip>
+      {% if pinnedContest %}
+        <div class="columns large-{{ 12 - sideWidth }} home-course-strip__contest">{% include "partials/pinned_contest_card.html" %}</div>
+      {% endif %}
+      {% if handler.user._id %}
+        <div class="columns large-{{ sideWidth }} home-course-strip__calendar">{% include "partials/homepage/student_schedule.html" %}</div>
+      {% endif %}
+    </div>
     <div class="row ui-v2-home__panels">
       {% for column in contents %}
         <div class="large-{{ column.width }} columns{% if column.width >= 7 %} ui-v2-home__col--main{% else %} ui-v2-home__col--side{% endif %}">

@@ -21,11 +21,18 @@ const controller = transformSync(fs.readFileSync(path.join(root, 'components/stu
 const task = () => new Promise((resolve) => setImmediate(resolve));
 const schedule = (month, lessons = []) => ({ available: true, month, nextLesson: null, lessons });
 
-function fixture(t) {
+function fixture(t, now) {
     const dom = new JSDOM('<div data-course-strip><a href="/contest">进入比赛</a>' + template + '</div>',
         { runScripts: 'outside-only', pretendToBeVisual: true, url: 'https://school.test/' });
     t.after(() => dom.window.close());
     const { window } = dom;
+    if (now) {
+        const BrowserDate = window.Date;
+        window.Date = class extends BrowserDate {
+            constructor(...args) { super(...(args.length ? args : [now])); }
+            static now() { return BrowserDate.parse(now); }
+        };
+    }
     const doc = window.document;
     const get = (selector) => doc.querySelector(selector);
     const pending = [];
@@ -66,6 +73,9 @@ test('mapped empty calendar remains visible and late responses cannot replace th
     f.get('[data-month-next]').click();
     const next = f.pending.at(-1);
     assert.notEqual(next.month, current);
+    assert.equal(f.get('[data-course-body]').hidden, false);
+    assert.ok(f.get('[data-course-days] button').dataset.date.startsWith(next.month));
+    assert.equal(f.get('[data-course-body]').getAttribute('aria-busy'), 'true');
     next.ok(schedule(next.month));
     await task();
     original.ok(schedule(current));
@@ -80,6 +90,7 @@ test('mapped empty calendar remains visible and late responses cannot replace th
     await task();
     assert.ok(f.get('[data-course-days] button').dataset.date.startsWith(current));
     assert.equal(f.get('[data-course-retry]').hidden, true);
+    assert.equal(f.get('[data-course-body]').getAttribute('aria-busy'), 'false');
     f.get('[data-course-close]').click();
     assert.equal(f.window.document.activeElement, f.open);
 });
@@ -98,6 +109,9 @@ test('groups overnight lessons by Beijing day and drops private results on brows
         const button = f.get('[data-date="' + month + '-' + day + '"]');
         assert.match(button.getAttribute('aria-label'), /1 节课/);
         button.click();
+        const time = day === '05' ? '23:30–次日 00:30' : '前日 23:30–00:30';
+        assert.equal(button.querySelector('small').textContent, time);
+        assert.equal(f.get('[data-course-lessons] strong').textContent, time);
         assert.match(f.get('[data-course-lessons]').textContent, /一对一课程已完课/);
     }
     f.window.dispatchEvent(new f.window.Event('pagehide'));
@@ -138,7 +152,7 @@ test('recovers from the first home request failure without a browser reload', as
     } });
     await task();
     assert.equal(f.open.hidden, false);
-    assert.equal(f.get('[data-course-time]').textContent, '15:30');
+    assert.equal(f.get('[data-course-time]').textContent, '15:30–16:00');
     f.open.click();
     f.pending.at(-1).ok(schedule(request.month));
     await task();
@@ -156,6 +170,26 @@ test('recovers from the first home request failure without a browser reload', as
     f.window.dispatchEvent(new f.window.Event('online'));
     assert.equal(f.pending.length, count);
     assert.equal(f.get('[data-date="' + chosenDate + '"]').getAttribute('aria-pressed'), 'true');
+});
+
+test('dates use Beijing midnight and multiple lessons keep their full start and end times', async (t) => {
+    const f = fixture(t, '2026-11-28T16:30:00Z');
+    const lesson = { startAt: '2026-11-29T01:00:00Z', endAt: '2026-11-29T02:00:00Z', title: '小班课程' };
+    const later = { ...lesson, startAt: '2026-11-29T03:00:00Z', endAt: '2026-11-29T04:30:00Z' };
+    f.pending[0].ok({ ...schedule('2026-11', [later, lesson]), nextLesson: lesson });
+    await task();
+    f.open.click();
+    assert.match(f.open.getAttribute('aria-label'), /09:00–10:00/);
+    assert(f.get('[data-date="2026-11-28"]').classList.contains('is-past'));
+    const currentDay = f.get('[aria-current="date"]');
+    assert.equal(currentDay.dataset.date, '2026-11-29');
+    assert.equal(currentDay.classList.contains('is-past'), false);
+    assert.equal(f.get('[data-date="2026-11-30"]').classList.contains('is-past'), false);
+    assert.equal(currentDay.querySelector('small').textContent, '09:00–10:00');
+    assert.equal(currentDay.querySelector('sup').textContent, '+1');
+    assert.match(currentDay.getAttribute('aria-label'), /09:00–10:00、11:00–12:30/);
+    assert.deepEqual([...f.get('[data-course-lessons]').querySelectorAll('strong')].map(node => node.textContent),
+        ['09:00–10:00', '11:00–12:30']);
 });
 
 test('permission revoked clears both the homepage and an open calendar', async (t) => {

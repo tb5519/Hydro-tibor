@@ -41,6 +41,7 @@ async function run() {
     await domains.add('class-c', other, '排课 C', '', 'other');
     const otherPupil = await users.createInDomain('class-c', 'otherpupil@test.invalid', 'other_pupil', password);
     if (serve) {
+        await system.set('server.name', 'OneByOne');
         await users.setById(teacher, { regat: new Date(0) });
         const previewAdmin = await account('schedule_preview_admin');
         await users.setSuperAdmin(previewAdmin);

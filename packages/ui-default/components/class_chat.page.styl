@@ -75,6 +75,10 @@
 .class-chat.is-open .class-chat__launcher
   visibility: hidden
 
+// A native dialog in the teaching iframe cannot cover the shell's chat launcher.
+.platform-shell body:has(> iframe[data-platform-page][data-course-dialog-open]) .class-chat__launcher
+  visibility: hidden
+
 .class-chat__launcher-hint
   position: absolute
   bottom: calc(100% + 8px)

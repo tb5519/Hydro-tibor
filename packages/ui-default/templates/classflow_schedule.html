@@ -1,20 +1,36 @@
+{% set page_name = "manage_classflow" %}
 {% extends "layout/basic.html" %}
 {% block content %}
 <section class="classflow-schedule" aria-labelledby="classflow-schedule-title">
   <header class="classflow-schedule__header">
-    <h1 id="classflow-schedule-title">{{ _('manage_classflow') }}</h1>
+    <div class="classflow-schedule__location">
+      {% if handler.user.hasPriv(PRIV.PRIV_EDIT_SYSTEM) %}
+        <a href="{{ url('manage_training_dashboard') }}">{{ _('manage_dashboard') }}</a>
+      {% elif handler.user.hasPerm(perm.PERM_EDIT_DOMAIN) %}
+        <a href="{{ url('domain_dashboard') }}">{{ _('domain_dashboard') }}</a>
+      {% else %}
+        <a href="{{ url('homepage') }}">{{ _('homepage') }}</a>
+      {% endif %}
+      <span class="icon icon-chevron_right" aria-hidden="true"></span>
+      <h1 id="classflow-schedule-title">{{ _('manage_classflow') }}</h1>
+    </div>
     {% if classFlowStandaloneUrl %}
-      <a href="{{ classFlowStandaloneUrl }}" target="_blank" rel="noopener noreferrer">{{ _('Open ClassFlow in a new tab') }} <span aria-hidden="true">↗</span></a>
+      <a class="classflow-schedule__standalone" href="{{ classFlowStandaloneUrl }}" target="_blank" rel="noopener noreferrer" title="{{ _('Open ClassFlow in a new tab') }}">ClassFlow <span aria-hidden="true">↗</span></a>
     {% endif %}
   </header>
   <iframe title="{{ _('manage_classflow') }}" src="{{ classFlowEmbedUrl }}" referrerpolicy="no-referrer"></iframe>
 </section>
 <style>
-  .classflow-schedule { display: flex; flex-direction: column; width: min(100%, 1680px); margin: 0 auto; }
-  .classflow-schedule__header { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: .6rem; padding: 0 clamp(.75rem, 2vw, 2rem) .75rem; }
-  .classflow-schedule h1 { margin: 0; font-size: 1.4rem; }
-  .classflow-schedule__header a { color: #235799; font-size: .88rem; }
-  .classflow-schedule__header a:hover { text-decoration: underline; }
-  .classflow-schedule iframe { display: block; width: 100%; height: calc(100vh - 132px); height: calc(100dvh - 132px); min-height: 360px; border: 0; background: white; }
+  .page--manage_classflow .main { padding: 1rem 0 .5rem; }
+  .classflow-schedule { box-sizing: border-box; width: min(100%, 1280px); margin: 0 auto; }
+  .classflow-schedule__header, .classflow-schedule__location { display: flex; align-items: center; gap: .55rem; }
+  .classflow-schedule__header { justify-content: space-between; padding: 0 clamp(.8rem, 2vw, 1.5rem) .75rem; }
+  .classflow-schedule__location > .icon { font-size: .7rem; color: #758499; }
+  .classflow-schedule__header a { color: #475c73; font-size: .875rem; }
+  .classflow-schedule__header a:hover { color: #215dbe; text-decoration: underline; }
+  .classflow-schedule__header a:focus-visible { outline: 2px solid #2869db; outline-offset: 3px; }
+  .classflow-schedule h1 { margin: 0; color: #172b46; font-size: 1.2rem; font-weight: 700; line-height: 1.5; }
+  .classflow-schedule__standalone { padding: .3rem .65rem; border: 1px solid #d5dfe9; border-radius: .5rem; background: #fff; }
+  .classflow-schedule iframe { display: block; width: 100%; height: calc(100vh - 116px); height: calc(100dvh - 116px); min-height: 280px; border: 0; background: #edf0f2; }
 </style>
 {% endblock %}
