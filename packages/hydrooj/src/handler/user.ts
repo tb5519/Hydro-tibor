@@ -160,15 +160,37 @@ async function successfulAuth(this: Handler, udoc: User) {
 
 async function getDefaultDomainLoginRedirect(handler: Handler, udoc: User) {
     if (workspace.isPlatformAdmin(udoc._id)) return handler.url('platform_dashboard');
+    const workspaceEnabled = workspace.isEnabled();
+    const [joined, assignedWorkspaceIds] = await Promise.all([
+        domain.getJoinedByUser(udoc._id),
+        workspaceEnabled && udoc._id > 1 ? workspace.getAssignedWorkspaceIds(udoc._id) : Promise.resolve(null),
+    ]);
+    const visible = joined.filter((ddoc) => {
+        if (assignedWorkspaceIds === null) return true;
+        const workspaceId = workspace.resolveDomainWorkspaceId(ddoc);
+        return assignedWorkspaceIds.length
+            ? assignedWorkspaceIds.includes(workspaceId)
+            : workspaceId === workspace.LEGACY_WORKSPACE_ID;
+    }).sort((a, b) => (a._id < b._id ? -1 : a._id > b._id ? 1 : 0));
+    const accessible = new Map<string, boolean>();
+    async function canEnter(domainId: string) {
+        if (!accessible.has(domainId)) {
+            const scopedUser = await user.getById(domainId, udoc._id);
+            const membership = scopedUser?._dudoc;
+            const blocked = membership?.join === false && membership.blockedByStudentManagement;
+            accessible.set(domainId, !!scopedUser && !blocked
+                && (scopedUser.hasPriv(PRIV.PRIV_VIEW_ALL_DOMAIN) || scopedUser.hasPerm(PERM.PERM_VIEW)));
+        }
+        return accessible.get(domainId);
+    }
     const defaultDomain = typeof udoc._udoc.defaultDomain === 'string' ? udoc._udoc.defaultDomain.trim() : '';
     if (defaultDomain) {
         const ddoc = await domain.get(defaultDomain);
-        const membership = ddoc
-            ? await domain.collUser.findOne({ domainId: ddoc._id, uid: udoc._id, join: true })
-            : null;
-        if (ddoc && membership) return handler.url('homepage', { domainId: ddoc._id });
+        if (ddoc && visible.some((item) => item._id === ddoc._id) && await canEnter(ddoc._id)) {
+            return handler.url('homepage', { domainId: ddoc._id });
+        }
     }
-    if (workspace.isEnabled()) {
+    if (workspaceEnabled) {
         const assignedWorkspace = await workspace.getPrimaryForUser(udoc._id);
         if (assignedWorkspace) {
             return handler.url('workspace_dashboard', { workspaceCode: assignedWorkspace.code });
@@ -176,15 +198,18 @@ async function getDefaultDomainLoginRedirect(handler: Handler, udoc: User) {
         const studentWorkspace = await workspace.getPrimaryForStudent(udoc._id);
         if (studentWorkspace) {
             const domains = await workspace.getDomains(studentWorkspace._id);
-            const joined = domains.length
-                ? await domain.collUser.findOne({
-                    domainId: { $in: domains.map((item) => item._id) },
-                    uid: udoc._id,
-                    join: true,
-                })
-                : null;
-            if (joined) return handler.url('homepage', { domainId: joined.domainId });
+            const workspaceDomains = new Set(domains.map((item) => item._id));
+            for (const ddoc of visible.filter((item) => workspaceDomains.has(item._id))) {
+                // eslint-disable-next-line no-await-in-loop
+                if (await canEnter(ddoc._id)) return handler.url('homepage', { domainId: ddoc._id });
+            }
         }
+    }
+    // Legacy learners may have no workspace record or a stale saved default.
+    // Never send them back to the login page's domain without checking access.
+    for (const ddoc of visible) {
+        // eslint-disable-next-line no-await-in-loop
+        if (await canEnter(ddoc._id)) return handler.url('homepage', { domainId: ddoc._id });
     }
     return '';
 }
@@ -694,15 +719,18 @@ class OauthCallbackHandler extends Handler {
         const effective = existing.find((i) => i);
 
         if (effective) {
-            await successfulAuth.call(this, await user.getById('system', effective));
-            this.response.redirect = takeClassFlowLoginReturn(this.session) || '/';
+            const udoc = await user.getById('system', effective);
+            await successfulAuth.call(this, udoc);
+            const defaultRedirect = await getDefaultDomainLoginRedirect(this, udoc);
+            this.response.redirect = takeClassFlowLoginReturn(this.session) || defaultRedirect || '/';
             return;
         }
         const udoc = await user.getByEmail('system', r.email);
         if (udoc) {
             await Promise.all(ids.map((i) => this.ctx.oauth.set(args.type, i, udoc._id)));
             await successfulAuth.call(this, udoc);
-            this.response.redirect = takeClassFlowLoginReturn(this.session) || '/';
+            const defaultRedirect = await getDefaultDomainLoginRedirect(this, udoc);
+            this.response.redirect = takeClassFlowLoginReturn(this.session) || defaultRedirect || '/';
             return;
         }
         if (!provider.canRegister) throw new ForbiddenError('No binded account found');
