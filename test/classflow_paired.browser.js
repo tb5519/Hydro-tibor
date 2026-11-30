@@ -196,6 +196,7 @@ async function checkCalendarHome(state, date) {
         if (date.slice(0, 7) !== new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 7)) await dialog.locator('[data-month-next]').click();
         const day = dialog.locator('[data-date="' + date + '"]');
         await day.waitFor({ state: 'visible' });
+        await dialog.locator('[data-course-body][aria-busy=false]').waitFor();
         await day.click();
         assert.match(await day.innerText(), range);
         assert.match(await dialog.locator('[data-course-lessons]').innerText(), range);
@@ -415,6 +416,10 @@ async function check() {
     await native.waitForURL(standalone + '/teacher/dashboard');
     assert.equal(await native.locator('[data-onebyone-planner],.obo-teacher-nav').count(), 0);
     await native.locator('#calGrid').waitFor({ state: 'visible' });
+    await native.locator('#dayTimelineTrack').waitFor({ state: 'visible' });
+    assert.equal(await native.locator('details #dayTimelineTrack').count(), 0);
+    assert.equal(await native.locator('#dayTimelineTrack').evaluate((track) =>
+        getComputedStyle(track).getPropertyValue('--obo-elapsed').trim()), '');
     await native.goto(standalone + '/teacher/students');
     assert.equal(await native.getByRole('link', {name:'在 OneByOne 新增学员'}).count(), 0);
     const nativeAdd = await native.getByRole('link', {name:'新增学员',exact:true}).first().getAttribute('href');
@@ -444,7 +449,7 @@ async function check() {
     assert.deepEqual(sql("SELECT strftime('%H:%M',start_time),strftime('%H:%M',end_time) FROM lessons WHERE student_id="
         + original[0][0] + " AND notes='条件判断讲解'"), [['17:30', '18:30']]);
     await checkCalendarHome(state, date);
-    console.log('PASS embedded teacher planner on desktop and phone, month navigation and scheduling dialog; independent ClassFlow retains its own dashboard');
+    console.log('PASS teacher timeline opens first, past/current/upcoming colors change with the clock, calendar navigation stays available on desktop and phone; independent ClassFlow retains its own dashboard');
     await existing.goto(hydro + '/d/' + state.oldTeacher.domain + '/manage/training-dashboard?student=' + state.oldTeacher.pupils[0], {waitUntil:'domcontentloaded'});
     const dashboard = await formFrame(existing, '[data-study-period=recent] [data-time=class]');
     assert.equal((await dashboard.locator('[data-study-period=recent] [data-time=class]').innerText()).trim(), '1 小时');

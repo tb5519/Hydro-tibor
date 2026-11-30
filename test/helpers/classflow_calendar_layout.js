@@ -125,17 +125,108 @@ async function checkStudentPhone(frame, date, screenshotDir) {
     }
 }
 
+async function checkTeacherNavigation(frame, nav) {
+    const top = await frame.evaluate(() => window.scrollY);
+    try {
+        await frame.locator('.obo-stats summary').click();
+        await frame.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+        const position = await nav.evaluate((el) => ({
+            top: el.getBoundingClientRect().top, bottom: el.getBoundingClientRect().bottom,
+            height: innerHeight, scrolled: scrollY,
+        }));
+        assert(position.scrolled > 10 && position.top >= -1 && position.bottom <= position.height + 1,
+            'teacher can use navigation after scrolling down');
+    } finally {
+        await frame.locator('.obo-stats summary').click();
+        await frame.evaluate((y) => window.scrollTo(0, y), top);
+    }
+}
+
+async function checkTeacherTimeColors(frame, date, screenshotDir) {
+    const page = frame.page();
+    const lesson = frame.locator('#dayTimelineBlocks button', { hasText: '条件判断讲解' });
+    const selected = frame.locator('#calGrid [aria-pressed=true]');
+    const track = frame.locator('#dayTimelineTrack');
+    const colors = (element) => element.evaluate((el) => {
+        const style = getComputedStyle(el);
+        return [style.color, style.backgroundColor, style.backgroundImage];
+    });
+    const elapsed = () => track.evaluate((el) => parseFloat(getComputedStyle(el).getPropertyValue('--obo-elapsed')));
+    // Start just before the real fixture lesson. Only the browser clock changes.
+    await page.clock.install({ time: new Date(date + 'T17:29:30+08:00') });
+    try {
+        await frame.goto(frame.url(), { waitUntil: 'domcontentloaded' });
+        await lesson.waitFor();
+        assert.equal(await selected.getAttribute('data-date'), date);
+        assert.equal(await lesson.getAttribute('data-phase'), 'upcoming');
+        const upcoming = await colors(lesson);
+        const upcomingRange = await colors(selected.locator('.obo-date-range').first());
+        assert(await elapsed() > 0 && await elapsed() < 100, 'today is partially shaded');
+        await page.clock.fastForward(65000);
+        assert.equal(await lesson.getAttribute('data-phase'), 'current', 'course starts while calendar stays open');
+        const current = await colors(lesson);
+        if (screenshotDir) {
+            for (let view = frame; view; view = view.parentFrame()) {
+                await view.evaluate(() => window.scrollTo(0, 0));
+            }
+            await page.mouse.move(0, 0);
+            await page.screenshot({ path: path.join(screenshotDir, '老师课表-今天的时间线.png') });
+        }
+        await page.clock.fastForward(3600000);
+        assert.equal(await lesson.getAttribute('data-phase'), 'past', 'course ends while calendar stays open');
+        const past = await colors(lesson);
+        assert.notDeepEqual(past, upcoming, 'past and upcoming lessons have visibly different styles');
+        assert.notDeepEqual(past, current, 'past and ongoing lessons have visibly different styles');
+        assert.notDeepEqual(await colors(selected.locator('.obo-date-range').first()), upcomingRange,
+            'the monthly course also changes colors when the lesson ends');
+        await lesson.click();
+        await frame.locator('#lessonActionModal').waitFor({ state: 'visible' });
+        await frame.locator('#closeLessonAction').click();
+        await selected.press('ArrowLeft');
+        await frame.waitForFunction(() => parseFloat(getComputedStyle(document.querySelector('#dayTimelineTrack'))
+            .getPropertyValue('--obo-elapsed')) === 100);
+        await frame.locator('#calToday').click();
+        await selected.press('ArrowRight');
+        await frame.waitForFunction(() => parseFloat(getComputedStyle(document.querySelector('#dayTimelineTrack'))
+            .getPropertyValue('--obo-elapsed')) === 0);
+        await selected.press('ArrowRight');
+        const manualDay = await selected.getAttribute('data-date');
+        // A manually chosen date stays selected across midnight.
+        await page.clock.fastForward(25 * 3600000);
+        assert.equal(await selected.getAttribute('data-date'), manualDay);
+        // Following today should advance to tomorrow without a refresh.
+        await frame.locator('#calToday').click();
+        const previousToday = await selected.getAttribute('data-date');
+        assert.notEqual(previousToday, manualDay);
+        await page.clock.fastForward(24 * 3600000);
+        const todayButton = frame.locator('#calGrid [aria-current=date]');
+        assert.notEqual(await todayButton.getAttribute('data-date'), previousToday);
+        assert.equal(await selected.getAttribute('data-date'), await todayButton.getAttribute('data-date'));
+    } finally {
+        await page.clock.setSystemTime(new Date());
+    }
+}
+
 async function checkTeacherPlanner(frame, studentId, date, screenshotDir) {
     await frame.page().setViewportSize({ width: 1440, height: 960 });
     const planner = frame.locator('[data-onebyone-planner]');
     const grid = planner.locator('#calGrid');
-    const agenda = planner.locator('#onebyoneDayAgenda');
+    const timeline = planner.locator('.obo-timeline');
+    const track = timeline.locator('#dayTimelineTrack');
+    const lesson = track.locator('button', { hasText: '条件判断讲解' });
     const nav = frame.locator('.obo-teacher-nav');
     await planner.waitFor({ state: 'visible' });
     await nav.waitFor({ state: 'visible' });
     assert(await nav.getByRole('link').count() >= 4);
-    const desktop = await Promise.all([grid.boundingBox(), agenda.boundingBox()]);
-    assert(desktop[1].x >= desktop[0].x + desktop[0].width - 1, 'teacher sees day agenda beside month');
+    await track.waitFor({ state: 'visible' });
+    const [board, month, rail] = await Promise.all([timeline, grid, nav].map((el) => el.boundingBox()));
+    assert(board.y + board.height <= month.y + 1, 'timeline opens above the calendar');
+    assert(rail.x + rail.width <= board.x + 1, 'navigation sits left of the calendar');
+    await timeline.locator('summary').click();
+    await track.waitFor({ state: 'hidden' });
+    await timeline.locator('summary').click();
+    await track.waitFor({ state: 'visible' });
+    await checkTeacherNavigation(frame, nav);
     await grid.locator('[data-date]').first().waitFor();
     const title = planner.locator('#calTitle');
     const initial = await title.innerText();
@@ -162,8 +253,8 @@ async function checkTeacherPlanner(frame, studentId, date, screenshotDir) {
     const today = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 7);
     if (date.slice(0, 7) !== today) await planner.locator('#calNext').click();
     await lessonDate.click();
-    await agenda.getByText('条件判断讲解', { exact: true }).waitFor({ state: 'visible' });
-    assert.match(await agenda.innerText(), range);
+    await lesson.waitFor({ state: 'visible' });
+    assert.match(await lesson.getAttribute('aria-label'), range);
     const compactTime = lessonDate.locator('.obo-date-range');
     await compactTime.waitFor({ state: 'visible' });
     assert.match(await compactTime.innerText(), range);
@@ -178,14 +269,17 @@ async function checkTeacherPlanner(frame, studentId, date, screenshotDir) {
     const size = frame.page().viewportSize();
     await frame.page().setViewportSize({ width: 390, height: 844 });
     try {
-        const phone = await Promise.all([grid.boundingBox(), agenda.boundingBox()]);
-        assert(phone[1].y >= phone[0].y + phone[0].height - 1, 'narrow teacher calendar stacks day agenda below the month');
+        const [phoneNav, phoneTime, phoneGrid] = await Promise.all([nav, timeline, grid].map((el) => el.boundingBox()));
+        assert(phoneTime.y + phoneTime.height <= phoneGrid.y + 1, 'timeline remains above the month on phones');
+        assert(phoneNav.y + phoneNav.height <= phoneTime.y + 1, 'phone navigation sits above the opened timeline');
         assert(await frame.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'teacher calendar fits phone width');
-        assert.match(await agenda.innerText(), range, 'phone agenda retains complete lesson times');
+        assert.match(await lesson.getAttribute('aria-label'), range, 'phone timeline retains complete lesson times');
+        await checkTeacherNavigation(frame, nav);
         if (screenshotDir) await frame.page().screenshot({ path: path.join(screenshotDir, '老师课表管理-手机.png') });
     } finally {
         await frame.page().setViewportSize(size);
     }
+    await checkTeacherTimeColors(frame, date, screenshotDir);
 }
 
 module.exports = { range, checkStudentStrip, checkMonthChange, checkStudentPhone, checkTeacherPlanner };
