@@ -16,6 +16,7 @@ import type { ContestEntryContext } from '../lib/contest_entry';
 import { isHomePosterImageRequest } from '../lib/decorative_image_access';
 import { isDomainAvatarImageRequest } from '../lib/domain_avatar_access';
 import { isOjDomainPath, isScratchDomain, scratchObjectiveRoute } from '../lib/domain_type';
+import { getRootDomainRedirect } from '../lib/login_domain';
 import { publicMediaCache } from '../lib/public_media_cache';
 import { isScratchShareRequest } from '../lib/scratch_share_access';
 import { Logger } from '../logger';
@@ -34,6 +35,11 @@ const argv = cac().parse();
 const ignoredLimit = `,${argv.options.ignoredLimit},`;
 
 const logger = new Logger('server');
+
+// A create/http event's return value cannot stop framework handler execution.
+// This private control signal exits that dispatcher before the wrong domain's
+// handler runs; onerror converts it into the ordinary redirect response.
+class RootDomainRedirect extends NotFoundError { }
 
 // Domains are private learning spaces. Keep sign-in flows and the tiny public
 // UI bootstrap surface available to guests; every other domain route is
@@ -289,6 +295,12 @@ export async function apply(ctx: Context) {
         });
         server.httpHandlerMixin({
             async onerror(error: HydroError) {
+                if (error instanceof RootDomainRedirect) {
+                    this.response.status = 200;
+                    this.response.template = null;
+                    this.response.body = {};
+                    return;
+                }
                 error.msg ||= () => error.message;
                 if (error instanceof UserFacingError && !process.env.DEV) error.stack = '';
                 if (!(error instanceof NotFoundError) && !('nolog' in error)) {
@@ -369,6 +381,11 @@ export async function apply(ctx: Context) {
             // of any unrelated browser session; all other routes retain this gate.
             const workspaceAccess = isClassTimeIngestionRequest(h.request.path, h.request.method)
                 ? { allowed: true, redirect: '' } : await resolveWorkspaceAccess(h.context);
+            const rootRedirect = await getRootDomainRedirect(h, workspaceAccess.allowed);
+            if (rootRedirect) {
+                h.response.redirect = rootRedirect;
+                throw new RootDomainRedirect();
+            }
             if (!workspaceAccess.allowed) {
                 if (workspaceAccess.redirect) h.response.redirect = workspaceAccess.redirect;
                 throw new NotFoundError(h.args.domainId);

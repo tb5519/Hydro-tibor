@@ -19,6 +19,10 @@ const code = transformSync(
     `${source.slice(start, end)}\n${source.slice(oauthStart, oauthEnd)}\nmodule.exports = { getDefaultDomainLoginRedirect, UserLoginHandler, OauthCallbackHandler };`,
     { loader: 'ts', format: 'cjs', target: 'es2022', tsconfigRaw: { compilerOptions: { experimentalDecorators: true } } },
 ).code;
+const loginDomainCode = transformSync(
+    fs.readFileSync(path.join(__dirname, '../packages/hydrooj/src/lib/login_domain.ts'), 'utf8'),
+    { loader: 'ts', format: 'cjs', target: 'es2022' },
+).code;
 
 const PERM = { PERM_VIEW: 1n, PERM_ALL: 255n };
 const PRIV = { PRIV_USER_PROFILE: 1, PRIV_EDIT_SYSTEM: 2, PRIV_VIEW_ALL_DOMAIN: 4 };
@@ -64,6 +68,8 @@ function fixture(options = {}) {
         _id: uid,
         _udoc: { defaultDomain: options.defaultDomain || '', domains: options.staleDomains || [] },
         domains: options.staleDomains || [],
+        _dudoc: memberships.find((item) => item.domainId === currentDomain && item.uid === uid)
+            || { domainId: currentDomain, uid },
         perm: allowed.has(currentDomain) ? PERM.PERM_VIEW : 0n,
         scope: PERM.PERM_ALL,
         priv: uid > 1 ? PRIV.PRIV_USER_PROFILE | (options.viewAllDomains ? PRIV.PRIV_VIEW_ALL_DOMAIN : 0) : 0,
@@ -156,9 +162,21 @@ function fixture(options = {}) {
         },
     };
     class Handler { constructor(values) { Object.assign(this, values); } }
+    const loginDomain = { exports: {} };
+    vm.runInNewContext(loginDomainCode, {
+        module: loginDomain, exports: loginDomain.exports,
+        require(name) {
+            if (name === '../model/domain') return { __esModule: true, default: domain };
+            if (name === '../model/user') return { __esModule: true, default: user };
+            if (name === '../model/workspace') return { __esModule: true, default: workspace, ...workspace };
+            if (name === '../model/builtin') return { PERM, PRIV };
+            throw new Error(`Unmocked login-domain dependency: ${name}`);
+        },
+    }, { filename: 'login-domain-helper-fixture.js' });
     const module = { exports: {} };
     vm.runInNewContext(code, {
         module, exports: module.exports, Handler, domain, user, workspace, PERM, PRIV,
+        getDefaultDomainLoginRedirect: loginDomain.exports.getDefaultDomainLoginRedirect,
         system: { get: (key) => key === 'server.login' },
         oplog: { async log() {} },
         param: () => () => {},
@@ -172,6 +190,8 @@ function fixture(options = {}) {
     return {
         account, handler, memberships, calls,
         helper: () => api.getDefaultDomainLoginRedirect(handler, account),
+        root: (workspaceAllowed = true) => loginDomain.exports.getRootDomainRedirect(handler, workspaceAllowed),
+        rootFor: (targetHandler, workspaceAllowed) => loginDomain.exports.getRootDomainRedirect(targetHandler, workspaceAllowed),
         async login(redirect = '') {
             const instance = new api.UserLoginHandler(handler);
             await instance.post(currentDomain, 'fixture-student', 'fixture-password', false, redirect);
@@ -184,6 +204,24 @@ function fixture(options = {}) {
             return instance.response.redirect;
         },
     };
+}
+
+function rootFixture(options = {}) {
+    const f = fixture(options);
+    const originalPath = options.originalPath ?? '/';
+    f.handler.user = f.account;
+    f.handler.session.uid = f.account._id;
+    f.handler.request = {
+        ...f.handler.request,
+        method: options.method || 'GET',
+        path: options.requestPath || '/',
+        originalPath,
+        websocket: !!options.websocket,
+    };
+    f.handler.context.originalPath = originalPath;
+    f.handler.context.HydroContext.user = f.account;
+    f.handler.context.HydroContext.domain = f.handler.domain;
+    return f;
 }
 
 it('routes a student with no saved default to the only genuinely joined domain', async () => {
@@ -345,4 +383,257 @@ it('uses stable joined-domain order while skipping inaccessible and never-joined
         const f = fixture({ domains: ['system', 'python', 'zeta', 'cpp', 'aaa-denied'], memberships, allowed: ['cpp', 'zeta'] });
         assert.equal(await f.helper(), '/d/cpp/');
     }
+});
+
+it('routes a remembered C++ account at the bare Python host root without requesting a new login', async () => {
+    const f = rootFixture({ uid: 53, currentDomain: 'python', defaultDomain: 'C0001',
+        domains: ['python', 'C0001'], memberships: [{ domainId: 'C0001', join: true }], allowed: ['C0001'] });
+    assert.equal(await f.root(), '/d/C0001/');
+    assert.equal(f.handler.session.uid, 53);
+    assert.ok(!f.calls.some(([operation]) => ['password', 'user.setLoginAudit'].includes(operation)));
+    assert.equal(f.memberships.length, 1);
+    assert.equal(f.account.perm, 0n);
+});
+
+for (const method of ['GET', 'HEAD', 'get', 'head']) {
+    it(`uses the genuinely joined fallback for a remembered ${method} root request without a saved default`, async () => {
+        const f = rootFixture({ currentDomain: 'python', method });
+        assert.equal(await f.root(), '/d/cpp/');
+    });
+}
+
+for (const defaultDomain of ['python', 'deleted']) {
+    it(`ignores remembered root default ${defaultDomain} after it is unjoined or deleted`, async () => {
+        const f = rootFixture({ currentDomain: 'python', defaultDomain, memberships: [
+            { domainId: defaultDomain, join: defaultDomain === 'deleted' }, { domainId: 'cpp', join: true },
+        ] });
+        assert.equal(await f.root(), '/d/cpp/');
+    });
+}
+
+it('returns a guest-visible but unjoined root to the remembered user own joined classroom', async () => {
+    const f = rootFixture({ currentDomain: 'python', allowed: ['python', 'cpp'] });
+    assert.equal(await f.root(), '/d/cpp/');
+    assert.equal(f.account._dudoc.join, undefined);
+});
+
+for (const originalPath of ['/d/python/', '/d/python/p/1000', '/p/1000', '/login', '/d/cpp/']) {
+    it(`does not change an explicit domain or deep link at ${originalPath}`, async () => {
+        const f = rootFixture({ currentDomain: 'python', originalPath,
+            requestPath: originalPath.includes('/p/') ? '/p/1000' : '/' });
+        assert.equal(await f.root(), '');
+        assert.equal(f.calls.length, 0);
+    });
+}
+
+for (const method of ['POST', 'PUT', 'DELETE']) {
+    it(`leaves ${method} root operations under their original permission checks`, async () => {
+        const f = rootFixture({ currentDomain: 'python', method });
+        assert.equal(await f.root(), '');
+        assert.equal(f.calls.length, 0);
+    });
+}
+
+it('does not redirect a guest at the bare host root or grant it a membership', async () => {
+    const f = rootFixture({ uid: 0, memberships: [], allowed: [] });
+    assert.equal(await f.root(), '');
+    assert.equal(f.calls.length, 0);
+    assert.equal(f.memberships.length, 0);
+});
+
+it('does not apply a root HTTP redirect to a WebSocket request', async () => {
+    const f = rootFixture({ currentDomain: 'python', websocket: true });
+    assert.equal(await f.root(), '');
+    assert.equal(f.calls.length, 0);
+});
+
+it('keeps an already joined and accessible root even when a different saved default exists', async () => {
+    const f = rootFixture({ currentDomain: 'python', defaultDomain: 'cpp', allowed: ['python', 'cpp'], memberships: [
+        { domainId: 'python', join: true }, { domainId: 'cpp', join: true },
+    ] });
+    assert.equal(await f.root(), '');
+    assert.equal(f.calls.length, 0);
+});
+
+it('keeps the existing all-domain-view privilege at an already joined root', async () => {
+    const f = rootFixture({ currentDomain: 'python', viewAllDomains: true, allowed: [], memberships: [
+        { domainId: 'python', join: true }, { domainId: 'cpp', join: true },
+    ] });
+    assert.equal(await f.root(), '');
+});
+
+it('moves a remembered root out of an unauthorized workspace only to an authorized joined workspace', async () => {
+    const f = rootFixture({ currentDomain: 'python', workspaceEnabled: true, assignedWorkspaceIds: ['own-school'],
+        domains: [{ _id: 'python', workspaceId: 'other-school' }, { _id: 'cpp', workspaceId: 'own-school' }],
+        allowed: ['python', 'cpp'], memberships: [{ domainId: 'python', join: true }, { domainId: 'cpp', join: true }] });
+    assert.equal(await f.root(false), '/d/cpp/');
+});
+
+it('does not manufacture a remembered root destination from an unjoined or inaccessible domain', async () => {
+    for (const options of [{ memberships: [] }, { allowed: [] }, {
+        memberships: [{ domainId: 'python', join: false }, { domainId: 'deleted', join: true }],
+    }]) {
+        const f = rootFixture({ currentDomain: 'python', ...options });
+        assert.equal(await f.root(), '');
+        assert.equal(f.account.perm, 0n);
+    }
+});
+
+async function dispatchRoot(f, options = {}) {
+    const serverSource = fs.readFileSync(path.join(__dirname, '../packages/hydrooj/src/service/server.ts'), 'utf8');
+    const hookStart = serverSource.indexOf("on('handler/create/http',");
+    const hookEnd = serverSource.indexOf('const signedInConnections', hookStart);
+    const mixinStart = serverSource.indexOf('server.httpHandlerMixin({');
+    const mixinEnd = serverSource.indexOf('server.wsHandlerMixin({', mixinStart);
+    const controlClass = serverSource.match(/class RootDomainRedirect extends NotFoundError\s*\{[^}]*\}/);
+    assert.ok(hookStart >= 0 && hookEnd > hookStart && mixinStart >= 0 && mixinEnd > mixinStart && controlClass,
+        'HTTP root gate, error normalization and control exception must exist');
+    const state = { events: [], permissionChecks: 0, privilegeChecks: 0, checkerRuns: 0, homeRuns: 0,
+        errorCalls: 0, disposed: 0, loggedErrors: [] };
+    class UserFacingError extends Error {
+        constructor(message = '') { super(message); this.code = 404; this.params = []; }
+        msg() { return this.message; }
+    }
+    class NotFoundError extends UserFacingError {}
+    class PermissionError extends UserFacingError { constructor() { super('domain view denied'); this.code = 403; } }
+    class PrivilegeError extends UserFacingError { constructor() { super('profile required'); this.code = 403; } }
+    const captured = {};
+    const logger = { warn() {}, error(...args) { state.loggedErrors.push(args); } };
+    const hookCode = transformSync(
+        `${controlClass[0]}\n${serverSource.slice(mixinStart, mixinEnd)}\n${serverSource.slice(hookStart, hookEnd)}`,
+        { loader: 'ts', format: 'cjs', target: 'es2022' },
+    ).code;
+    vm.runInNewContext(hookCode, {
+        on(event, callback) { assert.equal(event, 'handler/create/http'); captured.hook = callback; },
+        server: { httpHandlerMixin(mixin) { captured.onerror = mixin.onerror; } },
+        NotFoundError, PermissionError, PrivilegeError, UserFacingError, PERM, PRIV,
+        process: { env: {} }, logger, errorMessage: (message) => message,
+        isScratchDomain: () => false, isOjDomainPath: () => false,
+        isClassTimeIngestionRequest: () => false, isGuestAccessiblePath: () => false,
+        argv: { options: { benchmark: true } }, oauth: { providers: {} },
+        async resolveWorkspaceAccess() { return { allowed: options.workspaceAllowed !== false, redirect: '/workspace-denied' }; },
+        async getRootDomainRedirect(handler, workspaceAllowed) {
+            state.events.push('root-redirect-check');
+            return f.rootFor(handler, workspaceAllowed);
+        },
+        require(name) {
+            assert.equal(name, '../lib/contest_entry');
+            return { async resolveContestEntry() { state.events.push('contest-entry'); } };
+        },
+    }, { filename: 'root-http-gate-fixture.js' });
+    assert.equal(typeof captured.hook, 'function');
+    assert.equal(typeof captured.onerror, 'function');
+
+    // Use the real dispatcher sequence, not a synthetic "if redirect, return"
+    // shortcut: handler/create/http normally continues into checker/prepare/get.
+    const framework = fs.readFileSync(path.join(__dirname, '../framework/framework/server.ts'), 'utf8');
+    const dispatchStart = framework.indexOf('private async handleHttp(');
+    const dispatchEnd = framework.indexOf('private async handleWS(', dispatchStart);
+    assert.ok(dispatchStart >= 0 && dispatchEnd > dispatchStart);
+    const dispatcherCode = transformSync(
+        `class Dispatcher {\nconstructor(context) { this.ctx = context; this.activeHandlers = new Map(); }\n`
+        + framework.slice(dispatchStart, dispatchEnd) + '\n}\nmodule.exports = Dispatcher;',
+        { loader: 'ts', format: 'cjs', target: 'es2022' },
+    ).code;
+    const dispatcherModule = { exports: {} };
+    vm.runInNewContext(dispatcherCode, {
+        module: dispatcherModule, exports: dispatcherModule.exports, Symbol, logger,
+        kHandler: Symbol('fixture-handler'),
+        InvalidOperationError: FixtureError, MethodNotAllowedError: FixtureError,
+        async forkContextWithScope() {
+            return { ctx: {}, [Symbol.asyncDispose]: async () => { state.disposed++; } };
+        },
+    }, { filename: 'real-http-dispatcher-fixture.js' });
+    const runtime = {
+        async parallel(event, handler) {
+            if (event === 'handler/create/http') await captured.hook(handler);
+        },
+        async serial() {},
+    };
+    const dispatcher = new dispatcherModule.exports(runtime);
+    const koa = { HydroContext: { args: { ...f.handler.args } }, params: {},
+        method: f.handler.request.method, request: { body: {} } };
+    class HomeHandler {
+        constructor() {
+            Object.assign(this, f.handler);
+            this.args = koa.HydroContext.args;
+            this.onerror = async (error) => { state.errorCalls++; await captured.onerror.call(this, error); };
+        }
+
+        checkPriv(privilege) {
+            state.privilegeChecks++;
+            if (!this.user.hasPriv(privilege)) throw new PrivilegeError();
+        }
+
+        checkPerm(permission) {
+            state.permissionChecks++;
+            state.events.push('permission-check');
+            if (!this.user.hasPerm(permission)) throw new PermissionError();
+        }
+
+        async get() { state.homeRuns++; this.response.template = 'home.html'; }
+        async head() { state.homeRuns++; this.response.template = 'home.html'; }
+    }
+    await dispatcher.handleHttp(koa, HomeHandler, function checker() { state.checkerRuns++; }, {});
+    assert.equal(dispatcher.activeHandlers.size, 0);
+    assert.equal(state.disposed, 1);
+    return { ...state, response: koa.handler.response };
+}
+
+for (const method of ['GET', 'HEAD']) {
+    it(`HTTP ${method} root gate redirects the remembered C++ user before permission checks or HomeHandler`, async () => {
+        const f = rootFixture({ uid: 53, method, currentDomain: 'python', defaultDomain: 'C0001',
+            domains: ['python', 'C0001'], memberships: [{ domainId: 'C0001', join: true }], allowed: ['C0001'] });
+        const result = await dispatchRoot(f);
+        assert.equal(result.response.redirect, '/d/C0001/');
+        assert.equal(result.response.status, 200);
+        assert.equal(result.response.template, null);
+        assert.equal(Object.keys(result.response.body).length, 0);
+        assert.equal(result.permissionChecks, 0);
+        assert.equal(result.checkerRuns, 0);
+        assert.equal(result.homeRuns, 0);
+        assert.equal(result.errorCalls, 1, 'Control exception is normalized into a clean redirect');
+        assert.equal(result.loggedErrors.length, 0);
+    });
+}
+
+it('HTTP root redirect also stops HomeHandler when the wrong root is guest-visible', async () => {
+    const f = rootFixture({ currentDomain: 'python', allowed: ['python', 'cpp'] });
+    const result = await dispatchRoot(f);
+    assert.equal(result.response.redirect, '/d/cpp/');
+    assert.equal(result.permissionChecks, 0);
+    assert.equal(result.homeRuns, 0);
+});
+
+it('HTTP root selection runs before the workspace rejection and only selects an owned visible workspace', async () => {
+    const f = rootFixture({ currentDomain: 'python', workspaceEnabled: true, assignedWorkspaceIds: ['own-school'],
+        domains: [{ _id: 'python', workspaceId: 'other-school' }, { _id: 'cpp', workspaceId: 'own-school' }],
+        allowed: ['python', 'cpp'], memberships: [{ domainId: 'python', join: true }, { domainId: 'cpp', join: true }] });
+    const result = await dispatchRoot(f, { workspaceAllowed: false });
+    assert.equal(result.response.redirect, '/d/cpp/');
+    assert.equal(result.response.status, 200);
+    assert.equal(result.permissionChecks, 0);
+    assert.equal(result.homeRuns, 0);
+});
+
+it('HTTP root gate leaves an already authorized homepage under normal handler dispatch', async () => {
+    const f = rootFixture({ currentDomain: 'python', allowed: ['python', 'cpp'], memberships: [
+        { domainId: 'python', join: true }, { domainId: 'cpp', join: true },
+    ] });
+    const result = await dispatchRoot(f);
+    assert.equal(result.response.redirect, undefined);
+    assert.equal(result.permissionChecks, 1);
+    assert.equal(result.checkerRuns, 1);
+    assert.equal(result.homeRuns, 1);
+    assert.equal(result.errorCalls, 0);
+    assert.equal(result.response.template, 'home.html');
+});
+
+it('HTTP gate retains explicit-domain permission checks instead of moving a denied deep link to C++', async () => {
+    const f = rootFixture({ currentDomain: 'python', originalPath: '/d/python/p/1000', requestPath: '/p/1000' });
+    const result = await dispatchRoot(f);
+    assert.notEqual(result.response.redirect, '/d/cpp/');
+    assert.equal(result.permissionChecks, 1);
+    assert.equal(result.homeRuns, 0);
+    assert.ok(result.events.indexOf('root-redirect-check') < result.events.indexOf('permission-check'));
 });
