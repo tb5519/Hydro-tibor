@@ -1,5 +1,6 @@
+import { STATUS } from '@hydrooj/common';
 import {
-  ContestModel, Context, DocumentModel, DomainModel, Handler, PERM, PRIV, UserModel,
+  ContestModel, Context, DocumentModel, DomainModel, Handler, ObjectId, PERM, PRIV, RecordModel, UserModel,
 } from 'hydrooj';
 import type { Tdoc } from 'hydrooj/src/interface';
 import { canViewContestLevel } from 'hydrooj/src/lib/contest_access';
@@ -9,7 +10,7 @@ import { ActiveContestTimer, ContestTimerSnapshot, getContestTimerWindow } from 
 
 type TimerContest = Pick<Tdoc,
   'docId' | 'domainId' | 'title' | 'rule' | 'beginAt' | 'endAt' | 'duration'
-  | 'allDomains' | 'owner' | 'assign' | 'maintainer' | 'targetStudentLevels'>;
+  | 'allDomains' | 'owner' | 'assign' | 'maintainer' | 'targetStudentLevels' | 'pids' | 'keepScoreboardHidden'>;
 
 export async function getActiveContestTimers(that: Handler): Promise<ContestTimerSnapshot> {
   const empty = () => ({ serverNow: Date.now(), contests: [] });
@@ -36,7 +37,7 @@ export async function getActiveContestTimers(that: Handler): Promise<ContestTime
     rule: { $ne: 'homework' }, beginAt: { $lte: new Date(now) }, endAt: { $gt: new Date(now) },
   }).project<TimerContest>({
     docId: 1, domainId: 1, title: 1, rule: 1, beginAt: 1, endAt: 1, duration: 1, allDomains: 1, owner: 1, assign: 1,
-    maintainer: 1, targetStudentLevels: 1,
+    maintainer: 1, targetStudentLevels: 1, pids: 1, keepScoreboardHidden: 1,
   }).toArray();
   const statusMap = new Map(statuses.map((status) => [`${status.domainId}/${status.docId}`, status]));
   const users = new Map<string, ReturnType<typeof UserModel.getById>>();
@@ -58,6 +59,15 @@ export async function getActiveContestTimers(that: Handler): Promise<ContestTime
     if (contest.assign?.length && !sourceUser.own(contest) && !sourceUser.hasPerm(PERM.PERM_VIEW_HIDDEN_CONTEST)) {
       const groups = await UserModel.listGroup(contest.domainId, that.user._id);
       if (!groups.some((group) => contest.assign.includes(group.name))) return null;
+    }
+    if (contest.pids?.length && ContestModel.canShowSelfRecord.call({ user: sourceUser }, contest as Tdoc)) {
+      // Some rules combine partial scores across attempts. AK requires a real accepted submission for each problem.
+      const accepted = await RecordModel.coll.distinct('pid', {
+        domainId: contest.domainId, contest: contest.docId, uid: that.user._id, status: STATUS.STATUS_ACCEPTED,
+        pid: { $in: contest.pids }, practiceContest: null,
+        _id: { $gte: ObjectId.createFromTime(Math.floor(window.beginAt / 1000)) },
+      });
+      if (contest.pids.every((pid) => accepted.includes(pid))) return null;
     }
     return {
       id: `${contest.domainId}/${contest.docId}`,

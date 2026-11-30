@@ -1,4 +1,4 @@
-import { ActiveContestTimer, ContestTimerSnapshot, formatContestCountdown } from 'vj/common/contest-timer';
+import { ActiveContestTimer, CONTEST_RESULT_EVENT, ContestTimerSnapshot, formatContestCountdown } from 'vj/common/contest-timer';
 import { AutoloadPage } from 'vj/misc/Page';
 
 export default new AutoloadPage('activeContestTimer', () => {
@@ -11,6 +11,8 @@ export default new AutoloadPage('activeContestTimer', () => {
   let syncedAt = performance.now();
   let lastRefresh = -Infinity;
   let fetching = false;
+  let resultRefreshPending = false;
+  let resultRefreshTimer: number;
   let position: { x: number, y: number } | null = null;
   try {
     const saved = JSON.parse(localStorage.getItem(storageKey) || 'null');
@@ -117,8 +119,9 @@ export default new AutoloadPage('activeContestTimer', () => {
   useSnapshot(UiContext.activeContestTimers, navigation?.responseStart ? Math.max(0, performance.now() - navigation.responseStart) : 0);
 
   async function refresh() {
-    if (fetching || document.hidden || performance.now() - lastRefresh < 5000) return;
+    if (fetching || document.hidden || (!resultRefreshPending && performance.now() - lastRefresh < 5000)) return;
     fetching = true;
+    resultRefreshPending = false;
     lastRefresh = performance.now();
     const start = performance.now();
     const controller = new AbortController();
@@ -134,6 +137,7 @@ export default new AutoloadPage('activeContestTimer', () => {
     } catch { /* Keep the last authoritative deadline through brief disconnects. */ } finally {
       clearTimeout(timeout);
       fetching = false;
+      if (resultRefreshPending) void refresh();
     }
   }
 
@@ -219,6 +223,15 @@ export default new AutoloadPage('activeContestTimer', () => {
     refresh();
   });
   window.addEventListener('online', refresh);
+  window.addEventListener(CONTEST_RESULT_EVENT, () => {
+    // Verdict delivery can precede the contest standings update. Coalesce
+    // duplicate notifications and recheck even if a poll was already running.
+    window.clearTimeout(resultRefreshTimer);
+    resultRefreshTimer = window.setTimeout(() => {
+      resultRefreshPending = true;
+      void refresh();
+    }, 500);
+  });
   window.setInterval(render, 1000);
   window.setInterval(refresh, 30000);
 });

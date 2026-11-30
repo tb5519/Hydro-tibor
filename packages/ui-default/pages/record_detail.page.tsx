@@ -6,6 +6,7 @@ import { InfoDialog } from 'vj/components/dialog';
 import Notification from 'vj/components/notification';
 import { NamedPage } from 'vj/misc/Page';
 import { i18n, request, tpl, withTransitionCallback } from 'vj/utils';
+import { CONTEST_RESULT_EVENT } from '../common/contest-timer';
 import { createAchievementClient } from '../components/achievement_effect';
 import { createBadgeAcThemePlayer } from '../components/badge_ac_effect';
 import { createContestPracticeFeedback, isContestPracticeResultReady } from '../components/contest_practice_result';
@@ -126,8 +127,13 @@ export default new NamedPage('record_detail', async () => {
 
   const sock = new WebSocket(UiContext.ws_prefix + UiContext.socketUrl, false, true);
   const dd = new DiffDOM();
+  let lastStatus = UiContext.recordStatus;
   sock.onmessage = (_, data) => {
     const msg = JSON.parse(data);
+    if (UiContext.ownContestRecord && msg.status !== lastStatus && NORMAL_STATUS.includes(msg.status)) {
+      window.dispatchEvent(new Event(CONTEST_RESULT_EVENT));
+    }
+    lastStatus = msg.status;
     maybePlayRecordEffects(msg.status);
     if (typeof msg.status === 'number' && window.parent) window.parent.postMessage({ status: msg.status });
     withTransitionCallback(() => {

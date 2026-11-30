@@ -9,6 +9,9 @@
   badgeAcTheme: badgeAcTheme,
   badgeAcFirstEligible: badgeAcFirstEligible
 }) }}
+{% if tdoc and rdoc.contest and rdoc.uid == handler.user._id and tdoc.rule != 'homework' and not rev %}
+  {{ set(UiContext, 'ownContestRecord', true) }}
+{% endif %}
 {% if typeof(rdoc['status']) === 'number' and not rev %}
   {{ set(UiContext, 'socketUrl', "d/" + UiContext.domainId + "/record-detail-conn?rid=" + rdoc._id + "&tid=" + handler.contestEntryContext.contest.docId if handler.contestEntryContext else "record-detail-conn?domainId=" + rdoc.domainId + "&rid=" + rdoc._id) }}
 {% endif %}

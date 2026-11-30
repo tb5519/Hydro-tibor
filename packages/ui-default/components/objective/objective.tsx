@@ -8,6 +8,7 @@ import Notification from 'vj/components/notification';
 import { STATUS_CODES, STATUS_TEXTS } from 'vj/constant/record';
 import { delay, i18n, request, tpl } from 'vj/utils';
 import { openDB } from 'vj/utils/db';
+import { CONTEST_RESULT_EVENT } from '../../common/contest-timer';
 import { mergedResultLabel } from '../../common/objective-merged-review';
 import { createAchievementClient } from '../achievement_effect';
 import type { DailyQuizRedirectDetail } from '../daily_quiz_gate';
@@ -500,6 +501,9 @@ export async function loadObjective() {
       if (!readOnly && !replayResultActive) rememberRecordReplaySubmission(submittedAnswers, feedback);
       decorateAnswers();
       if (objective.state === 'complete') {
+        if (UiContext.isContestProblem && UiContext.tdoc?.rule !== 'homework' && !readOnly && !replayResultActive) {
+          window.dispatchEvent(new Event(CONTEST_RESULT_EVENT));
+        }
         setBusy(false, silent ? '' : '评测完成，答题情况已更新。');
         if (!silent) {
           if (!readOnly && !loggedOut) await achievements.afterResult(rid);

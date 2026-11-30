@@ -9,6 +9,7 @@ import { NamedPage } from 'vj/misc/Page';
 import {
   delay, loadReactRedux, pjax, request, tpl,
 } from 'vj/utils';
+import { CONTEST_RESULT_EVENT } from '../common/contest-timer';
 import { createAchievementClient } from '../components/achievement_effect';
 import { createBadgeAcThemePlayer } from '../components/badge_ac_effect';
 import { ContestPoints } from '../components/contest_points';
@@ -547,6 +548,9 @@ const page = new NamedPage(['problem_detail', 'contest_detail_problem', 'homewor
       let effectPromise = formalSubmitEffectPromises.get(recordId);
       if (!effectPromise) {
         const isAccepted = isFullScoreAccepted(rdoc);
+        if (isAccepted && isContestSubmitFeedbackEnabled() && !isContestPracticeRecord(rdoc) && UiContext.tdoc?.rule !== 'homework') {
+          window.dispatchEvent(new Event(CONTEST_RESULT_EVENT));
+        }
         const shouldPlayBadgeEffect = isAccepted && badgeAcFirstEligible;
         if (isAccepted) badgeAcFirstEligible = false;
         const acFinished = shouldPlayBadgeEffect ? playBadgeThemeAcEffect() : Promise.resolve();

@@ -131,7 +131,10 @@ describe('problem page practice routing integration', () => {
     it('does not add practice ACs or scores to the contest and waits for effects before the result', async (t) => {
         const h = fixture(); t.after(h.close);
         const ac = deferred(); const awards = deferred(); const received = [];
+        let timerUpdates = 0;
+        h.win.addEventListener('hydro:contest-result', () => { timerUpdates++; });
         const context = {
+            window: h.win, Event: h.win.Event, CONTEST_RESULT_EVENT: 'hydro:contest-result',
             UiContext: { isContestProblem: true, tdoc: { scoreToPoints: true, rule: 'oi', pids: [1] } },
             STATUS: { STATUS_ACCEPTED: 1 }, normalStatuses: new Set([1, 2]),
             isContestPracticeRecord: h.api.isContestPracticeRecord,
@@ -176,6 +179,11 @@ describe('problem page practice routing integration', () => {
         assert.equal(context.contestProgressDetails[1].score, 40);
         await context.api.receiveFormalSubmitRecord({ dispatch() {} }, practice);
         assert.equal(received.length, 2);
+        assert.equal(timerUpdates, 0, 'after-contest practice does not update a contest timer');
+        const official = { ...practice, _id: 'formal', practiceContest: undefined, contest: 'contest-1' };
+        await context.api.receiveFormalSubmitRecord({ dispatch() {} }, official);
+        await context.api.receiveFormalSubmitRecord({ dispatch() {} }, official);
+        assert.equal(timerUpdates, 1, 'duplicate delivery of the same official AC invalidates the timer once');
     });
 });
 
@@ -191,6 +199,7 @@ async function recordPage(h, context, effects = {}) {
         'vj/components/notification': { success: nothing, error: nothing },
         'vj/misc/Page': { NamedPage: class { constructor(name, init) { initialize = init; } } },
         'vj/utils': { i18n: (text) => text, request: {}, withTransitionCallback: (callback) => callback() },
+        '../common/contest-timer': { CONTEST_RESULT_EVENT: 'hydro:contest-result' },
         '../components/achievement_effect': {
             createAchievementClient: () => ({ afterResult: (id, ac) => {
                 calls.achievements++;

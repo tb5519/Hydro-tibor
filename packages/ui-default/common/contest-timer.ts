@@ -11,6 +11,8 @@ export interface ContestTimerSnapshot {
   contests: ActiveContestTimer[];
 }
 
+export const CONTEST_RESULT_EVENT = 'hydro:contest-result';
+
 type Timestamp = Date | string | number;
 
 /** Match the judge's deadline, including individual duration and early hand-in. */

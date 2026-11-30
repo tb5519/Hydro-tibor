@@ -2,6 +2,8 @@ global.Hydro ||= { model: {} };
 const assert = require('node:assert/strict');
 const Module = require('node:module');
 const { describe, it } = require('node:test');
+const { STATUS } = require('@hydrooj/common');
+const { ObjectId } = require('mongodb');
 const { formatContestCountdown, getContestTimerWindow } = require('../packages/ui-default/common/contest-timer');
 
 const now = Date.UTC(2026, 8, 8, 12);
@@ -45,6 +47,7 @@ let statuses = [];
 let statusQuery;
 let contestQuery;
 let scopeQuery;
+let submissions = [];
 const userFor = (domainId, uid) => ({
   _id: uid,
   hasPerm: (mask) => domainId !== 'revoked' && (mask & 3) === mask,
@@ -53,8 +56,21 @@ const userFor = (domainId, uid) => ({
 });
 const asCursor = (data) => ({ project() { return this; }, async toArray() { return data; } });
 const backend = {
-  ContestModel: { RULES: { ioi: {}, hidden: { hidden: true } } },
+  ContestModel: { RULES: { ioi: {}, oi: {}, hidden: { hidden: true } }, canShowSelfRecord: (record) => record.rule !== 'oi' },
   Context: class {},
+  ObjectId,
+  RecordModel: {
+    coll: {
+      async distinct(key, query) {
+        assert.equal(key, 'pid');
+        assert.equal(query.status, STATUS.STATUS_ACCEPTED);
+        assert.equal(query.practiceContest, null);
+        return [...new Set(submissions.filter((r) => r.domainId === query.domainId && r.contest === query.contest
+          && r.uid === query.uid && r.status === query.status && !r.practiceContest && query.pid.$in.includes(r.pid)
+          && r._id.toHexString() >= query._id.$gte.toHexString()).map((r) => r.pid))];
+      },
+    },
+  },
   DocumentModel: {
     TYPE_CONTEST: 30,
     getMultiStatusWithoutDomain(type, query) {
@@ -140,5 +156,35 @@ describe('global contest timer access', () => {
     assert.equal(contestQuery.docType, 30);
     assert.deepEqual(contestQuery.domainId, statusQuery.domainId);
     assert.ok(result.serverNow >= current);
+  });
+
+  it('removes only fully solved contests and uses current formal verdicts visible to this participant', async () => {
+    const current = Date.now();
+    records = ['weekly', 'other', 'empty', 'blind'].map((docId) => ({
+      docId, domainId: 'bank-a', title: docId, pids: docId === 'empty' ? [] : [101, 102],
+      rule: docId === 'blind' ? 'oi' : 'ioi', beginAt: new Date(current - hour), endAt: new Date(current + hour),
+    }));
+    statuses = records.map(({ docId, domainId }) => ({ domainId, docId, attend: 1 }));
+    const ac = (pid, extra = {}) => ({
+      _id: new ObjectId(), domainId: 'bank-a', contest: 'weekly', uid: 24, status: STATUS.STATUS_ACCEPTED, pid, ...extra,
+    });
+    submissions = [
+      ac(101), ac(101), ac(999), ac(102, { status: STATUS.STATUS_WRONG_ANSWER, score: 99 }),
+      ac(102, { uid: 25 }), ac(102, { domainId: 'bank-b' }), ac(102, { contest: 'other' }),
+      ac(102, { contest: null }), ac(102, { practiceContest: 'weekly' }),
+      ac(102, { _id: ObjectId.createFromTime(Math.floor((current - 2 * hour) / 1000)) }),
+      ac(101, { contest: 'blind' }), ac(102, { contest: 'blind' }),
+    ];
+    const titles = async () => (await getActiveContestTimers(handler())).contests.map((timer) => timer.title);
+    const all = ['blind', 'empty', 'other', 'weekly'];
+    assert.deepEqual(await titles(), all);
+    const final = ac(102, { status: STATUS.STATUS_JUDGING });
+    submissions.push(final);
+    assert.deepEqual(await titles(), all);
+    final.status = STATUS.STATUS_ACCEPTED;
+    submissions.push(ac(101, { status: STATUS.STATUS_WRONG_ANSWER }));
+    assert.deepEqual(await titles(), ['blind', 'empty', 'other']);
+    final.status = STATUS.STATUS_WRONG_ANSWER;
+    assert.deepEqual(await titles(), all, 'a rejudge which overturns the only AC restores the clock');
   });
 });
