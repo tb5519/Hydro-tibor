@@ -6,18 +6,8 @@
   </div>
   <div class="medium-3 columns"><div data-sticky="large">
     <div class="section side">
-      <ol class="menu">
-        <li class="menu__item">
-          <div class="menu__link expandable">
-            <span class="icon icon-info"></span> {{ _('Properties') }}
-          </div>
-          <ol class="menu collapsed">
-            {%- for item in ui.getNodes('ControlPanel') -%}{% if item.checker(handler) %}
-              {{ sidemenu.render_item(item.icon, item.name) }}
-            {% endif %}{%- endfor -%}
-          </ol>
-        </li>
-      </ol>
+      {% set managementMenu = 'control' %}
+      {% include "partials/management_menu.html" %}
     </div>
   </div></div>
 </div>

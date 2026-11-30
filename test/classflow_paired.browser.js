@@ -164,6 +164,51 @@ async function signIn(page, user, password) {
         && !page.frames().some((f) => f.url().split('?')[0].endsWith('/login')), 'OneByOne session');
 }
 
+async function checkAdminScheduleMenu(page, password) {
+    const domain = hydro + '/d/class-a';
+    await page.setViewportSize({ width: 1440, height: 960 });
+    await page.goto(domain + '/manage/training-dashboard', { waitUntil: 'domcontentloaded' });
+    const panel = await formFrame(page, '#menu-item-manage_classflow a');
+    await panel.locator('#menu-item-manage_classflow a').click();
+    const shell = await formFrame(page, '.classflow-schedule__sidebar');
+    const sidebar = shell.locator('.classflow-schedule__sidebar');
+    const members = sidebar.locator('#menu-item-manage_user_management a');
+    await members.waitFor({ state: 'visible' });
+    const [menu, calendar] = await Promise.all([sidebar.boundingBox(), shell.locator('.classflow-schedule iframe').boundingBox()]);
+    assert(menu.x + menu.width <= calendar.x + 1, 'the OneByOne Properties menu is to the left of the schedule');
+    const schedule = await activeFrame(page, (f) => f.url().startsWith(embed + '/teacher/dashboard'), 'admin embedded schedule');
+    await schedule.locator('.obo-teacher-nav a[href*="/teacher/settings"]').click();
+    await schedule.waitForURL(/\/teacher\/settings(?:\?|$)/);
+    assert(await members.isVisible(), 'the control panel is still available after switching schedule tabs');
+    await schedule.locator('.obo-teacher-nav a[href*="/teacher/dashboard"]').click();
+    await schedule.locator('[data-onebyone-planner] #statsChart').waitFor();
+    if (process.env.CLASSFLOW_HOME_SCREENSHOT_DIR) {
+        await page.screenshot({ path: path.join(process.env.CLASSFLOW_HOME_SCREENSHOT_DIR, '控制面板属性菜单和课表.png') });
+    }
+    await page.setViewportSize({ width: 390, height: 844 });
+    const toggle = sidebar.locator('details > summary');
+    await toggle.waitFor({ state: 'visible' });
+    await sidebar.locator('details:not([open])').waitFor({ state: 'attached' });
+    await toggle.click();
+    await members.waitFor({ state: 'visible' });
+    assert(await shell.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+    await members.click();
+    const destination = await activeFrame(page, (f) => /\/(?:manage\/users|user\/sudo)(?:\?|$)/.test(f.url())
+        && f.name() === 'onebyone-platform-page', 'student management or its native verification');
+    if (new URL(destination.url()).pathname.endsWith('/sudo')) {
+        await destination.locator('[data-sudo=password] input').fill(password);
+        await destination.locator('input[name=confirm]').click();
+    }
+    const usersPage = await formFrame(page, 'html[data-page=manage_user_management] #menu-item-manage_classflow');
+    await usersPage.locator('#menu-item-manage_classflow a').waitFor({ state: 'attached' });
+    await page.setViewportSize({ width: 1440, height: 960 });
+    await usersPage.locator('#menu-item-manage_classflow a').click();
+    const reopened = await formFrame(page, '.classflow-schedule__sidebar');
+    await reopened.locator('#menu-item-manage_training_dashboard a').click();
+    await activeFrame(page, (f) => /\/manage\/training-dashboard(?:\?|$)/.test(f.url()) && f.name() === 'onebyone-platform-page', 'training dashboard');
+    console.log('PASS native control-panel navigation through the embedded schedule, its tabs, mobile menu, student management and training dashboard');
+}
+
 async function checkCalendarHome(state, date) {
     const domainHome = hydro + '/d/class-a/';
     const screenshotDir = process.env.CLASSFLOW_HOME_SCREENSHOT_DIR;
@@ -238,6 +283,7 @@ async function checkCalendarHome(state, date) {
     await ignored.context().close();
     const preview = await newPage();
     await signIn(preview, state.previewAdmin.uname, state.password);
+    await checkAdminScheduleMenu(preview, state.password);
     const teacherResponse = preview.waitForResponse((r) => r.url().includes('/classflow/my-schedule?')
         && r.frame().name() === 'onebyone-platform-page');
     frame = await visibleHome(preview);
@@ -449,7 +495,7 @@ async function check() {
     assert.deepEqual(sql("SELECT strftime('%H:%M',start_time),strftime('%H:%M',end_time) FROM lessons WHERE student_id="
         + original[0][0] + " AND notes='条件判断讲解'"), [['17:30', '18:30']]);
     await checkCalendarHome(state, date);
-    console.log('PASS teacher timeline opens first, past/current/upcoming colors change with the clock, calendar navigation stays available on desktop and phone; independent ClassFlow retains its own dashboard');
+    console.log('PASS chart filters above the timeline, time-based colors limited to the month grid, and embedded navigation on desktop and phone');
     await existing.goto(hydro + '/d/' + state.oldTeacher.domain + '/manage/training-dashboard?student=' + state.oldTeacher.pupils[0], {waitUntil:'domcontentloaded'});
     const dashboard = await formFrame(existing, '[data-study-period=recent] [data-time=class]');
     assert.equal((await dashboard.locator('[data-study-period=recent] [data-time=class]').innerText()).trim(), '1 小时');

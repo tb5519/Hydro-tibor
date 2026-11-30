@@ -1,7 +1,8 @@
-{% macro render_item(icon_name, page_name, args={}, label=none, menu_item=none) %}
+{% macro render_item(icon_name, page_name, args={}, label=none, menu_item=none, current=false) %}
 {% set target_url = url(page_name, args) if page_name else '#' %}
+{% set active = current or handler.request.path == target_url %}
 <li class="menu__item" id="menu-item-{{ menu_item or page_name }}">
-  <a href="{{ target_url }}" class="menu__link{% if handler.request.path == target_url %} active{% endif %}">
+  <a href="{{ target_url }}" class="menu__link{% if active %} active{% endif %}"{% if active %} aria-current="page"{% endif %}>
   {% if icon_name %}
     <span class="icon icon-{{ icon_name }}"></span>
   {% endif %}

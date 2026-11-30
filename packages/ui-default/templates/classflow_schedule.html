@@ -1,6 +1,23 @@
 {% set page_name = "manage_classflow" %}
 {% extends "layout/basic.html" %}
 {% block content %}
+<div class="classflow-schedule-layout">
+  <nav class="classflow-schedule__sidebar" aria-label="{{ _('Properties') }}">
+    <details open>
+      <summary>{{ _('Properties') }}</summary>
+      <div class="section side">
+        {% set selectedRoute = 'manage_classflow' %}
+        {% if handler.user.hasPriv(PRIV.PRIV_EDIT_SYSTEM) %}
+          {% set managementMenu = 'control' %}
+        {% elif handler.user.hasPerm(perm.PERM_EDIT_DOMAIN) %}
+          {% set managementMenu = 'domain' %}
+        {% else %}
+          {% set managementMenu = 'workspace' %}
+        {% endif %}
+        {% include "partials/management_menu.html" %}
+      </div>
+    </details>
+  </nav>
 <section class="classflow-schedule" aria-labelledby="classflow-schedule-title">
   <header class="classflow-schedule__header">
     <div class="classflow-schedule__location">
@@ -20,9 +37,14 @@
   </header>
   <iframe title="{{ _('manage_classflow') }}" src="{{ classFlowEmbedUrl }}" referrerpolicy="no-referrer"></iframe>
 </section>
+</div>
 <style>
   .page--manage_classflow .main { padding: 1rem 0 .5rem; }
-  .classflow-schedule { box-sizing: border-box; width: min(100%, 1280px); margin: 0 auto; }
+  .classflow-schedule-layout { display: grid; grid-template-columns: clamp(10rem, 16vw, 15rem) minmax(0, 1fr); gap: 1rem; width: min(calc(100% - 2rem), 96rem); margin: 0 auto; }
+  .classflow-schedule__sidebar { align-self: start; position: sticky; top: 3.5rem; }
+  .classflow-schedule__sidebar .section { max-height: calc(100dvh - 5rem); margin: 0; overflow-y: auto; }
+  .classflow-schedule__sidebar summary { display: none; }
+  .classflow-schedule { box-sizing: border-box; min-width: 0; }
   .classflow-schedule__header, .classflow-schedule__location { display: flex; align-items: center; gap: .55rem; }
   .classflow-schedule__header { justify-content: space-between; padding: 0 clamp(.8rem, 2vw, 1.5rem) .75rem; }
   .classflow-schedule__location > .icon { font-size: .7rem; color: #758499; }
@@ -32,5 +54,21 @@
   .classflow-schedule h1 { margin: 0; color: #172b46; font-size: 1.2rem; font-weight: 700; line-height: 1.5; }
   .classflow-schedule__standalone { padding: .3rem .65rem; border: 1px solid #d5dfe9; border-radius: .5rem; background: #fff; }
   .classflow-schedule iframe { display: block; width: 100%; height: calc(100vh - 116px); height: calc(100dvh - 116px); min-height: 280px; border: 0; background: #edf0f2; }
+  @media (max-width: 44rem) {
+    .classflow-schedule-layout { grid-template-columns: minmax(0, 1fr); gap: .625rem; width: calc(100% - 1rem); }
+    .classflow-schedule__sidebar { position: static; }
+    .classflow-schedule__sidebar summary { display: list-item; padding: .6rem 1rem; border: 1px solid #d5dfe9; border-radius: .5rem; background: #fff; color: #364b61; font-weight: 600; cursor: pointer; }
+    .classflow-schedule__sidebar .section { max-height: 50dvh; }
+    .classflow-schedule iframe { height: calc(100dvh - 10rem); }
+  }
 </style>
+<script>
+(() => {
+  const menu = document.querySelector('.classflow-schedule__sidebar details');
+  const narrow = window.matchMedia('(max-width: 44rem)');
+  const fitMenu = () => { menu.open = !narrow.matches; };
+  fitMenu();
+  narrow.addEventListener('change', fitMenu);
+})();
+</script>
 {% endblock %}

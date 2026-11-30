@@ -113,6 +113,8 @@ async function run() {
     const page = status(await browser.get('/manage/classflow'), 200);
     assert(page.text.includes(`${new URL(callback).origin}/onebyone/start?expected_sub=${teacher}`));
     assert(page.text.includes(`${embed}/onebyone/start?surface=embed&amp;expected_sub=${teacher}`));
+    assert(page.text.includes('id="menu-item-classflow_student_management"'));
+    assert(!page.text.includes('id="menu-item-manage_user_management"'), 'workspace teachers get only their own roster link');
     const newWorkspace = status(await browser.get('/workspace/schedule'), 200);
     assert(!newWorkspace.text.includes('data-classflow-onboarding'));
     const modernManagement = status(await browser.get('/classflow/student-management?workspaceCode=other'), 302);
@@ -172,6 +174,10 @@ async function run() {
     const domainPage = status(await localTeacher.get('/d/classic/domain/dashboard'), 200);
     assert(domainPage.text.includes('id="menu-item-manage_classflow"'));
     assert(domainPage.text.includes('data-classflow-onboarding'));
+    const menuIds = (page) => [...page.text.matchAll(/id="menu-item-([^"]+)"/g)].map((match) => match[1]);
+    const domainSchedule = status(await localTeacher.get('/d/classic/manage/classflow'), 200);
+    assert.deepEqual(menuIds(domainSchedule), menuIds(domainPage), 'this teacher keeps the classroom management menu');
+    assert(!menuIds(domainSchedule).includes('manage_user_management'));
     const domainManagement = status(await localTeacher.get('/classflow/student-management'), 302);
     assert.equal(domainManagement.headers.location, '/d/classic/domain/add-student');
     status(await localTeacher.get(domainManagement.headers.location), 200);
@@ -181,6 +187,9 @@ async function run() {
     const adminPanel = status(await classicAdmin.get(dashboard.headers.location), 200);
     assert(adminPanel.text.includes('id="menu-item-manage_classflow"'));
     assert(adminPanel.text.includes('data-classflow-onboarding'));
+    const adminSchedule = status(await classicAdmin.get('/manage/classflow'), 200);
+    assert.deepEqual(menuIds(adminSchedule), menuIds(adminPanel), 'the schedule has the same authorized entries as the control panel');
+    assert(menuIds(adminSchedule).includes('manage_user_management') && menuIds(adminSchedule).includes('manage_training_dashboard'));
     const legacyManagement = status(await classicAdmin.get('/classflow/student-management'), 302);
     assert.equal(legacyManagement.headers.location, '/manage/users');
     status(await classicAdmin.get(legacyManagement.headers.location), 200);

@@ -56,7 +56,11 @@ class ClassFlowBrowserHandler extends Handler {
 class SchedulePage extends ClassFlowBrowserHandler {
     async get() {
         const config = requireClassFlowConfig();
-        if (!isClassFlowSession(this) || !await classFlowTeacherStatus(this.user._id, config)) throw new AccessDeniedError();
+        if (!isClassFlowSession(this)) throw new AccessDeniedError();
+        const teacher = await classFlowTeacherStatus(this.user._id, config);
+        if (!teacher) throw new AccessDeniedError();
+        this.UiContext.classFlowTeacher = true;
+        this.UiContext.classFlowNeedsOnboarding = teacher.needsOnboarding;
         const entry = new URL('/onebyone/start', config.embedOrigin);
         entry.searchParams.set('surface', 'embed');
         entry.searchParams.set('expected_sub', String(this.user._id));
@@ -275,6 +279,7 @@ export function apply(ctx: Context) {
         (h: Handler) => h.UiContext.classFlowTeacher === true);
     ctx.on('handler/after', async (h: Handler) => {
         if (h.request.method !== 'get' && h.request.method !== 'GET') return;
+        if (h.response.template === 'classflow_schedule.html') return;
         const onWorkspace = h.response.template === 'workspace_dashboard.html' && h.response.body?.showClassFlow;
         const onDomain = h.request.path.startsWith('/domain/') && h.user.hasPerm(PERM.PERM_EDIT_DOMAIN);
         const onManage = h.request.path.startsWith('/manage') && h.user.hasPriv(PRIV.PRIV_EDIT_SYSTEM);

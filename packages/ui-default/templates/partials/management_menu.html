@@ -1,0 +1,32 @@
+<ol class="menu">
+  {% if managementMenu == 'domain' %}
+    {%- for family, items in ui.getNodes('DomainManage')|groupby('args.family') -%}
+      <li class="menu__item">
+        <div class="menu__link expandable">
+          <span class="icon icon-{{ items[0].args.icon }}"></span> {{ _(family) }}
+        </div>
+        <ol class="menu collapsed">
+          {%- for item in items -%}{% if item.checker(handler) %}
+            {{ sidemenu.render_item(null, item.name, current=(item.name == selectedRoute)) }}
+          {% endif %}{%- endfor -%}
+        </ol>
+      </li>
+    {% endfor %}
+  {% else %}
+    <li class="menu__item">
+      <div class="menu__link expandable">
+        <span class="icon icon-info"></span> {{ _('Properties') }}
+      </div>
+      <ol class="menu collapsed">
+        {% if managementMenu == 'control' %}
+          {%- for item in ui.getNodes('ControlPanel') -%}{% if item.checker(handler) %}
+            {{ sidemenu.render_item(item.icon, item.name, current=(item.name == selectedRoute)) }}
+          {% endif %}{%- endfor -%}
+        {% elif managementMenu == 'workspace' %}
+          {{ sidemenu.render_item(null, 'manage_classflow', current=true) }}
+          {{ sidemenu.render_item(null, 'classflow_student_management', label='manage_user_management') }}
+        {% endif %}
+      </ol>
+    </li>
+  {% endif %}
+</ol>

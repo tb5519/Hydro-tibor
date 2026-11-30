@@ -128,7 +128,6 @@ async function checkStudentPhone(frame, date, screenshotDir) {
 async function checkTeacherNavigation(frame, nav) {
     const top = await frame.evaluate(() => window.scrollY);
     try {
-        await frame.locator('.obo-stats summary').click();
         await frame.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
         const position = await nav.evaluate((el) => ({
             top: el.getBoundingClientRect().top, bottom: el.getBoundingClientRect().bottom,
@@ -137,7 +136,6 @@ async function checkTeacherNavigation(frame, nav) {
         assert(position.scrolled > 10 && position.top >= -1 && position.bottom <= position.height + 1,
             'teacher can use navigation after scrolling down');
     } finally {
-        await frame.locator('.obo-stats summary').click();
         await frame.evaluate((y) => window.scrollTo(0, y), top);
     }
 }
@@ -151,20 +149,19 @@ async function checkTeacherTimeColors(frame, date, screenshotDir) {
         const style = getComputedStyle(el);
         return [style.color, style.backgroundColor, style.backgroundImage];
     });
-    const elapsed = () => track.evaluate((el) => parseFloat(getComputedStyle(el).getPropertyValue('--obo-elapsed')));
     // Start just before the real fixture lesson. Only the browser clock changes.
     await page.clock.install({ time: new Date(date + 'T17:29:30+08:00') });
     try {
         await frame.goto(frame.url(), { waitUntil: 'domcontentloaded' });
         await lesson.waitFor();
         assert.equal(await selected.getAttribute('data-date'), date);
-        assert.equal(await lesson.getAttribute('data-phase'), 'upcoming');
-        const upcoming = await colors(lesson);
-        const upcomingRange = await colors(selected.locator('.obo-date-range').first());
-        assert(await elapsed() > 0 && await elapsed() < 100, 'today is partially shaded');
+        const monthlyLesson = selected.locator('.obo-date-range').first();
+        const timelineColors = [await colors(track), await colors(lesson)];
+        const upcomingRange = await colors(monthlyLesson);
+        assert.equal(await monthlyLesson.getAttribute('data-phase'), 'upcoming');
         await page.clock.fastForward(65000);
-        assert.equal(await lesson.getAttribute('data-phase'), 'current', 'course starts while calendar stays open');
-        const current = await colors(lesson);
+        assert.equal(await monthlyLesson.getAttribute('data-phase'), 'current', 'course starts while calendar stays open');
+        assert.deepEqual([await colors(track), await colors(lesson)], timelineColors);
         if (screenshotDir) {
             for (let view = frame; view; view = view.parentFrame()) {
                 await view.evaluate(() => window.scrollTo(0, 0));
@@ -173,22 +170,17 @@ async function checkTeacherTimeColors(frame, date, screenshotDir) {
             await page.screenshot({ path: path.join(screenshotDir, '老师课表-今天的时间线.png') });
         }
         await page.clock.fastForward(3600000);
-        assert.equal(await lesson.getAttribute('data-phase'), 'past', 'course ends while calendar stays open');
-        const past = await colors(lesson);
-        assert.notDeepEqual(past, upcoming, 'past and upcoming lessons have visibly different styles');
-        assert.notDeepEqual(past, current, 'past and ongoing lessons have visibly different styles');
-        assert.notDeepEqual(await colors(selected.locator('.obo-date-range').first()), upcomingRange,
-            'the monthly course also changes colors when the lesson ends');
+        assert.equal(await monthlyLesson.getAttribute('data-phase'), 'past', 'course ends while calendar stays open');
+        assert.deepEqual([await colors(track), await colors(lesson)], timelineColors, 'timeline colors stay stable');
+        assert.notDeepEqual(await colors(monthlyLesson), upcomingRange, 'only the monthly course changes color when it ends');
         await lesson.click();
         await frame.locator('#lessonActionModal').waitFor({ state: 'visible' });
         await frame.locator('#closeLessonAction').click();
         await selected.press('ArrowLeft');
-        await frame.waitForFunction(() => parseFloat(getComputedStyle(document.querySelector('#dayTimelineTrack'))
-            .getPropertyValue('--obo-elapsed')) === 100);
+        assert(await selected.evaluate((el) => el.classList.contains('is-past')), 'past calendar date is marked');
         await frame.locator('#calToday').click();
         await selected.press('ArrowRight');
-        await frame.waitForFunction(() => parseFloat(getComputedStyle(document.querySelector('#dayTimelineTrack'))
-            .getPropertyValue('--obo-elapsed')) === 0);
+        assert.equal(await selected.evaluate((el) => el.classList.contains('is-past')), false);
         await selected.press('ArrowRight');
         const manualDay = await selected.getAttribute('data-date');
         // A manually chosen date stays selected across midnight.
@@ -219,9 +211,14 @@ async function checkTeacherPlanner(frame, studentId, date, screenshotDir) {
     await nav.waitFor({ state: 'visible' });
     assert(await nav.getByRole('link').count() >= 4);
     await track.waitFor({ state: 'visible' });
-    const [board, month, rail] = await Promise.all([timeline, grid, nav].map((el) => el.boundingBox()));
+    const chart = planner.locator('#statsChart');
+    await frame.waitForFunction(() => window.Chart?.getChart('statsChart')?.data.labels.length > 0);
+    const [board, month, rail, graph] = await Promise.all([timeline, grid, nav, chart].map((el) => el.boundingBox()));
     assert(board.y + board.height <= month.y + 1, 'timeline opens above the calendar');
-    assert(rail.x + rail.width <= board.x + 1, 'navigation sits left of the calendar');
+    assert(rail.y + rail.height <= graph.y + 1 && graph.y + graph.height <= board.y + 1,
+        'schedule tabs and the visible chart precede the timeline');
+    await planner.locator('.seg--range [data-days="7"]').click();
+    await frame.waitForFunction(() => window.Chart.getChart('statsChart')?.data.labels.length === 7);
     await timeline.locator('summary').click();
     await track.waitFor({ state: 'hidden' });
     await timeline.locator('summary').click();
