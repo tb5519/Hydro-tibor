@@ -169,13 +169,24 @@ async function checkAdminScheduleMenu(page, password) {
     await page.setViewportSize({ width: 1440, height: 960 });
     await page.goto(domain + '/manage/training-dashboard', { waitUntil: 'domcontentloaded' });
     const panel = await formFrame(page, '#menu-item-manage_classflow a');
+    const [nativeMain, nativeMenu] = await Promise.all([
+        panel.locator('[data-training-dashboard]').boundingBox(),
+        panel.locator('.medium-3.columns .section.side').boundingBox(),
+    ]);
     await panel.locator('#menu-item-manage_classflow a').click();
     const shell = await formFrame(page, '.classflow-schedule__sidebar');
     const sidebar = shell.locator('.classflow-schedule__sidebar');
     const members = sidebar.locator('#menu-item-manage_user_management a');
     await members.waitFor({ state: 'visible' });
     const [menu, calendar] = await Promise.all([sidebar.boundingBox(), shell.locator('.classflow-schedule iframe').boundingBox()]);
-    assert(menu.x + menu.width <= calendar.x + 1, 'the OneByOne Properties menu is to the left of the schedule');
+    assert(calendar.x + calendar.width <= menu.x, 'the OneByOne Properties menu is to the right of the schedule');
+    for (const [name, actual, reference] of [['schedule', calendar, nativeMain], ['menu', menu, nativeMenu]]) {
+        for (const key of ['x', 'width']) {
+            assert(Math.abs(actual[key] - reference[key]) <= 8,
+                `${name} ${key} should match the control panel (actual ${actual[key]}, expected ${reference[key]})`);
+        }
+    }
+    console.log(`PASS desktop widths match the native control panel: schedule ${calendar.width}px, right menu ${menu.width}px`);
     const schedule = await activeFrame(page, (f) => f.url().startsWith(embed + '/teacher/dashboard'), 'admin embedded schedule');
     await schedule.locator('.obo-teacher-nav a[href*="/teacher/settings"]').click();
     await schedule.waitForURL(/\/teacher\/settings(?:\?|$)/);
@@ -189,9 +200,12 @@ async function checkAdminScheduleMenu(page, password) {
     const toggle = sidebar.locator('details > summary');
     await toggle.waitFor({ state: 'visible' });
     await sidebar.locator('details:not([open])').waitFor({ state: 'attached' });
+    const [toggleBox, mobileSchedule] = await Promise.all([toggle.boundingBox(), shell.locator('.classflow-schedule iframe').boundingBox()]);
+    assert(Math.abs(toggleBox.x + toggleBox.width - mobileSchedule.x - mobileSchedule.width) <= 2, 'the mobile Properties toggle is right-aligned');
     await toggle.click();
     await members.waitFor({ state: 'visible' });
     assert(await shell.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+    assert(await schedule.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'the embedded schedule fits the mobile viewport');
     await members.click();
     const destination = await activeFrame(page, (f) => /\/(?:manage\/users|user\/sudo)(?:\?|$)/.test(f.url())
         && f.name() === 'onebyone-platform-page', 'student management or its native verification');

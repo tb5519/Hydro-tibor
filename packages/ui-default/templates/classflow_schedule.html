@@ -1,47 +1,49 @@
 {% set page_name = "manage_classflow" %}
 {% extends "layout/basic.html" %}
 {% block content %}
-<div class="classflow-schedule-layout">
-  <nav class="classflow-schedule__sidebar" aria-label="{{ _('Properties') }}">
-    <details open>
-      <summary>{{ _('Properties') }}</summary>
-      <div class="section side">
-        {% set selectedRoute = 'manage_classflow' %}
-        {% if handler.user.hasPriv(PRIV.PRIV_EDIT_SYSTEM) %}
-          {% set managementMenu = 'control' %}
-        {% elif handler.user.hasPerm(perm.PERM_EDIT_DOMAIN) %}
-          {% set managementMenu = 'domain' %}
-        {% else %}
-          {% set managementMenu = 'workspace' %}
+<div class="row classflow-schedule-layout">
+  <div class="medium-9 columns">
+    <section class="classflow-schedule" aria-labelledby="classflow-schedule-title">
+      <header class="classflow-schedule__header">
+        <div class="classflow-schedule__location">
+          {% if handler.user.hasPriv(PRIV.PRIV_EDIT_SYSTEM) %}
+            <a href="{{ url('manage_training_dashboard') }}">{{ _('manage_dashboard') }}</a>
+          {% elif handler.user.hasPerm(perm.PERM_EDIT_DOMAIN) %}
+            <a href="{{ url('domain_dashboard') }}">{{ _('domain_dashboard') }}</a>
+          {% else %}
+            <a href="{{ url('homepage') }}">{{ _('homepage') }}</a>
+          {% endif %}
+          <span class="icon icon-chevron_right" aria-hidden="true"></span>
+          <h1 id="classflow-schedule-title">{{ _('manage_classflow') }}</h1>
+        </div>
+        {% if classFlowStandaloneUrl %}
+          <a class="classflow-schedule__standalone" href="{{ classFlowStandaloneUrl }}" target="_blank" rel="noopener noreferrer" title="{{ _('Open ClassFlow in a new tab') }}">ClassFlow <span aria-hidden="true">↗</span></a>
         {% endif %}
-        {% include "partials/management_menu.html" %}
-      </div>
-    </details>
-  </nav>
-<section class="classflow-schedule" aria-labelledby="classflow-schedule-title">
-  <header class="classflow-schedule__header">
-    <div class="classflow-schedule__location">
-      {% if handler.user.hasPriv(PRIV.PRIV_EDIT_SYSTEM) %}
-        <a href="{{ url('manage_training_dashboard') }}">{{ _('manage_dashboard') }}</a>
-      {% elif handler.user.hasPerm(perm.PERM_EDIT_DOMAIN) %}
-        <a href="{{ url('domain_dashboard') }}">{{ _('domain_dashboard') }}</a>
-      {% else %}
-        <a href="{{ url('homepage') }}">{{ _('homepage') }}</a>
-      {% endif %}
-      <span class="icon icon-chevron_right" aria-hidden="true"></span>
-      <h1 id="classflow-schedule-title">{{ _('manage_classflow') }}</h1>
-    </div>
-    {% if classFlowStandaloneUrl %}
-      <a class="classflow-schedule__standalone" href="{{ classFlowStandaloneUrl }}" target="_blank" rel="noopener noreferrer" title="{{ _('Open ClassFlow in a new tab') }}">ClassFlow <span aria-hidden="true">↗</span></a>
-    {% endif %}
-  </header>
-  <iframe title="{{ _('manage_classflow') }}" src="{{ classFlowEmbedUrl }}" referrerpolicy="no-referrer"></iframe>
-</section>
+      </header>
+      <iframe title="{{ _('manage_classflow') }}" src="{{ classFlowEmbedUrl }}" referrerpolicy="no-referrer"></iframe>
+    </section>
+  </div>
+  <div class="medium-3 columns classflow-schedule__menu-column">
+    <nav class="classflow-schedule__sidebar" aria-label="{{ _('Properties') }}">
+      <details open>
+        <summary>{{ _('Properties') }}</summary>
+        <div class="section side">
+          {% set selectedRoute = 'manage_classflow' %}
+          {% if handler.user.hasPriv(PRIV.PRIV_EDIT_SYSTEM) %}
+            {% set managementMenu = 'control' %}
+          {% elif handler.user.hasPerm(perm.PERM_EDIT_DOMAIN) %}
+            {% set managementMenu = 'domain' %}
+          {% else %}
+            {% set managementMenu = 'workspace' %}
+          {% endif %}
+          {% include "partials/management_menu.html" %}
+        </div>
+      </details>
+    </nav>
+  </div>
 </div>
 <style>
-  .page--manage_classflow .main { padding: 1rem 0 .5rem; }
-  .classflow-schedule-layout { display: grid; grid-template-columns: clamp(10rem, 16vw, 15rem) minmax(0, 1fr); gap: 1rem; width: min(calc(100% - 2rem), 96rem); margin: 0 auto; }
-  .classflow-schedule__sidebar { align-self: start; position: sticky; top: 3.5rem; }
+  .classflow-schedule__menu-column { position: sticky; top: 3.5rem; }
   .classflow-schedule__sidebar .section { max-height: calc(100dvh - 5rem); margin: 0; overflow-y: auto; }
   .classflow-schedule__sidebar summary { display: none; }
   .classflow-schedule { box-sizing: border-box; min-width: 0; }
@@ -55,9 +57,11 @@
   .classflow-schedule__standalone { padding: .3rem .65rem; border: 1px solid #d5dfe9; border-radius: .5rem; background: #fff; }
   .classflow-schedule iframe { display: block; width: 100%; height: calc(100vh - 116px); height: calc(100dvh - 116px); min-height: 280px; border: 0; background: #edf0f2; }
   @media (max-width: 44rem) {
-    .classflow-schedule-layout { grid-template-columns: minmax(0, 1fr); gap: .625rem; width: calc(100% - 1rem); }
-    .classflow-schedule__sidebar { position: static; }
-    .classflow-schedule__sidebar summary { display: list-item; padding: .6rem 1rem; border: 1px solid #d5dfe9; border-radius: .5rem; background: #fff; color: #364b61; font-weight: 600; cursor: pointer; }
+    .classflow-schedule-layout { display: flex; flex-direction: column; gap: .625rem; }
+    .classflow-schedule-layout::before, .classflow-schedule-layout::after { display: none; }
+    .classflow-schedule-layout > .columns { width: 100%; }
+    .classflow-schedule__menu-column { order: -1; position: static; }
+    .classflow-schedule__sidebar summary { display: list-item; width: fit-content; margin-left: auto; padding: .6rem 1rem; border: 1px solid #d5dfe9; border-radius: .5rem; background: #fff; color: #364b61; font-weight: 600; cursor: pointer; }
     .classflow-schedule__sidebar .section { max-height: 50dvh; }
     .classflow-schedule iframe { height: calc(100dvh - 10rem); }
   }
