@@ -157,6 +157,7 @@ function fixture(t, options = {}) {
             if (name === './device_recovery') return recoveryModule.exports;
             if (name === './screen') return screenModule.exports;
             if (name === './screen_view') return screenViewModule.exports;
+            if (name === './direct') return { createLessonDirect: options.directFactory };
             if (name === './trtc') return { createLessonTrtc() { throw new Error('TRTC factory must be injected in a cloud classroom test'); } };
             throw new Error(`Unexpected import: ${name}`);
         },
@@ -957,6 +958,93 @@ async function connectCloudFixture(f, ticket) {
 }
 const ticket = { sdkAppId: 123456, userId: 'learner', peerUserId: 'teacher', userSig: 'short-ticket',
     privateMapKey: 'private-room-ticket', strRoomId: 'lesson_123', expiresAt: Date.now() + 600000 };
+
+function fixtureWithDirect(t, uid) {
+    const peers = [];
+    const f = fixture(t, { trtc: true, uid, manualClock: true, directFactory(callbacks) {
+        const peer = { callbacks, disposed: false,
+            setPeer(id) { this.id = id; }, setCamera(track) { this.camera = track; },
+            setAudio(track) { this.audio = track; }, receive(signal) { this.signal = signal; },
+            dispose() { this.disposed = true; },
+        };
+        peers.push(peer); return peer;
+    } });
+    return { f, peers };
+}
+const directSettings = { avTransport: 'direct', ownStreamId: 'local-tab', iceServers: [] };
+async function connectDirect(f) {
+    await f.media.start(lesson);
+    f.media.configureTransport('trtc', ticket, directSettings); f.media.setConnected(true);
+    const teacher = !!f.root.querySelector('[data-lesson-participant="teacher"] [data-lesson-local-video]');
+    f.media.receive({ type: 'peer', online: true, streamId: teacher ? 'student-screen-tab' : 'teacher-screen-tab', screenModes: true, screenSnapshots: true });
+    await tick();
+}
+
+it('keeps a direct classroom out of Tencent until both endpoints have the cloud decision, then preserves the route on reconnect', async t => {
+    const { f, peers } = fixtureWithDirect(t, lesson.teacherUid);
+    await connectDirect(f);
+    const peer = peers[0];
+    assert.equal(peer.id, 'student-screen-tab'); assert.equal(peer.audio, f.audio.inputTrack);
+    assert.equal(peer.camera, f.streams[0].track); assert.equal(f.rtcInstances.length, 0);
+    f.media.configureTransport('trtc', { ...ticket, userSig: 'renew' });
+    assert.equal(f.rtcInstances.length, 0);
+    peer.callbacks.onFallback('quality');
+    assert(f.sent.some(m => m.type === 'av-fallback' && m.targetStreamId === peer.id && m.reason === 'quality'));
+    assert.equal(f.rtcInstances.length, 0);
+    const lock = { type: 'av-transport', avTransport: 'trtc', lessonId: lesson._id };
+    f.media.receive(lock);
+    const cloud = f.rtcInstances[0];
+    assert.equal(cloud.last('setAudio')[1], peer.audio); assert.equal(cloud.last('setCamera')[1], peer.camera);
+    cloud.callbacks.onConnection('connected'); assert(peer.disposed);
+    f.media.setConnected(false); f.media.configureTransport('trtc', ticket, directSettings); f.media.setConnected(true);
+    f.media.receive(lock); assert.equal(peers.length, 1); assert.equal(f.rtcInstances.length, 1);
+    f.media.stop(); await connectDirect(f);
+    assert.equal(peers.length, 2); assert.equal(f.rtcInstances.length, 1);
+});
+
+it('retains direct camera and speech when the learner sends a Tencent detail screen and leaves the screen room on redock', async t => {
+    const { f, peers } = fixtureWithDirect(t, lesson.studentUid);
+    await connectDirect(f);
+    const camera = peers[0].camera; const microphone = peers[0].audio;
+    f.media.receive(screenMessage('screen-view', { watching: true, mode: 'preview', snapshots: true }));
+    f.root.querySelector('[data-lesson-screen-share]').click(); await tick(); f.advance(5000);
+    assert(f.sent.some(m => m.type === 'screen-snapshot')); assert.equal(f.rtcInstances.length, 0);
+    f.media.receive(screenMessage('screen-view', { watching: true, mode: 'detail' })); await tick();
+    let screenOnly = f.rtcInstances[0];
+    assert.equal(screenOnly.last('setRemoteAudioMuted')[1], true);
+    assert.equal(screenOnly.last('setRemoteView')[2], null);
+    assert.equal(screenOnly.last('setScreen')[1], f.screenStreams[0].track);
+    assert.equal(screenOnly.last('setCamera'), undefined); assert.equal(screenOnly.last('setAudio'), undefined);
+    screenOnly.callbacks.onError(new Error('screen room interrupted'));
+    f.root.querySelector('[data-lesson-device-retry]').click(); await tick();
+    assert(screenOnly.last('dispose')); screenOnly = f.rtcInstances[1];
+    assert.equal(screenOnly.last('setScreen')[1], f.screenStreams[0].track);
+    f.media.receive(screenMessage('screen-view', { watching: true, mode: 'preview', snapshots: true })); await tick();
+    assert(screenOnly.last('dispose')); assert.equal(peers[0].camera, camera); assert.equal(peers[0].audio, microphone);
+    assert.equal(f.screenStreams[0].track.stopped, 0); assert.equal(peers[0].disposed, false);
+});
+
+it('subscribes the teacher only to an expanded cloud screen while the direct call stays active', async t => {
+    const { f, peers } = fixtureWithDirect(t, lesson.teacherUid);
+    await connectDirect(f);
+    f.root.querySelector('[data-lesson-screen-toggle]').click();
+    f.media.receive(screenMessage('screen-state', { state: 'sharing', snapshots: true }, lesson.studentUid));
+    assert.equal(f.rtcInstances.length, 0);
+    const screenHost = f.root.querySelector('.lesson-screen-view__stream');
+    f.root.querySelector('[data-lesson-screen-float]').click(); await tick();
+    const cloud = f.rtcInstances[0];
+    cloud.callbacks.onConnection('connected'); cloud.callbacks.onRemoteVideo('screen', true); await tick();
+    assert.equal(peers[0].disposed, false);
+    assert.equal(cloud.last('setRemoteView')[2], screenHost);
+    assert.equal(cloud.last('setRemoteAudioMuted')[1], true);
+    assert(!cloud.calls.some(([method, kind, view]) => method === 'setRemoteView' && kind === 'camera' && view));
+    cloud.callbacks.onAutoplayBlocked(true);
+    const resume = f.root.querySelector('[data-lesson-resume-sound]');
+    assert.equal(resume.hidden, false); resume.click(); await tick();
+    assert(cloud.last('resumePlayback'));
+    f.root.querySelector('[data-lesson-screen-toggle]').click();
+    assert(cloud.last('dispose')); assert.equal(peers[0].disposed, false);
+});
 
 it('publishes classroom devices as separate native tracks and changes only the stream controlled by each button', async t => {
     const f = fixture(t, { trtc: true, uid: lesson.studentUid, manualClock: true });

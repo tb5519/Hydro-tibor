@@ -17,10 +17,13 @@ export interface Lesson {
     status: 'scheduled' | 'active' | 'ended' | 'cancelled';
     // Active rooms predating this field used the original transport.
     mediaProvider?: 'legacy' | 'trtc'; trtcSdkAppId?: number;
+    // Only rooms activated with hybrid support start direct. Existing active
+    // Tencent rooms stay on their original transport across a rolling update.
+    avTransport?: 'direct' | 'trtc';
 }
 export interface LessonMember {
     _id: number; lessonId: string; tabId: string; joinedAt: Date; expiresAt: Date;
-    connectionId?: string; serverId?: string; connected?: boolean; ownerVersion?: number;
+    connectionId?: string; serverId?: string; connected?: boolean; ownerVersion?: number; p2p?: boolean;
     signalSince?: Date; lastSignalAt?: Date;
     retiredPeers?: Record<string, AttendanceSignal>;
 }
@@ -178,9 +181,9 @@ export async function notify(room: Lesson, emit: Emit, now = Date.now()) {
     for (const uid of room.participantUids) emit({ uid, lessonId: room._id, message: { type: 'lesson', lesson } });
 }
 
-function mediaForNewLesson(): Pick<Lesson, 'mediaProvider' | 'trtcSdkAppId'> {
+function mediaForNewLesson(): Pick<Lesson, 'mediaProvider' | 'trtcSdkAppId' | 'avTransport'> {
     const config = readLessonMediaConfig();
-    return config.provider === 'trtc' ? { mediaProvider: 'trtc', trtcSdkAppId: config.sdkAppId } : { mediaProvider: 'legacy' };
+    return config.provider === 'trtc' ? { mediaProvider: 'trtc', trtcSdkAppId: config.sdkAppId, avTransport: 'direct' } : { mediaProvider: 'legacy' };
 }
 
 export async function create(teacherUid: number, domainId: string, value: any, emit: Emit, now = Date.now()) {
@@ -388,7 +391,7 @@ export async function finish(uid: number, domainId: string, id: unknown, status:
 }
 
 export async function bind(uid: number, domainId: string, id: string, tabId: string, connectionId: string, serverId: string, now = Date.now(),
-    checkMedia?: (room: Lesson) => void) {
+    checkMedia?: (room: Lesson) => void, p2p = false) {
     const room = await authorize(uid, domainId, id, now);
     if (uid === room.studentUid && +room.startAt > now) throw new LessonError('TOO_EARLY', '还没到上课时间。');
     const intent = await resumptions.findOne({ _id: uid, lessonId: id, accepted: true });
@@ -397,10 +400,31 @@ export async function bind(uid: number, domainId: string, id: string, tabId: str
     checkMedia?.(room);
     await checkpointAttendance(room, uid);
     const peer = await members.findOneAndUpdate({ _id: uid, lessonId: id, tabId, ownerVersion: intent.version, expiresAt: { $gt: new Date(now) } },
-        { $set: { connectionId, serverId, connected: true, signalSince: new Date(now), lastSignalAt: new Date(now),
+        { $set: { connectionId, serverId, connected: true, p2p, signalSince: new Date(now), lastSignalAt: new Date(now),
             expiresAt: new Date(now + LESSON_LEASE_MS) }, $unset: { retiredPeers: '' } }, { returnDocument: 'after' });
     if (!peer) throw new LessonError('JOIN_REQUIRED', '请先点击上课按钮进入课堂。');
     return { room, peer };
+}
+
+export async function currentAvPair(room: Lesson, peer: LessonMember, remoteConnectionId: string) {
+    const otherUid = peer._id === room.teacherUid ? room.studentUid : room.teacherUid;
+    const count = await members.countDocuments({ lessonId: room._id, connected: true, p2p: true, serverId: peer.serverId,
+        expiresAt: { $gt: new Date() }, $or: [
+            { _id: peer._id, connectionId: peer.connectionId, ownerVersion: peer.ownerVersion },
+            { _id: otherUid, connectionId: remoteConnectionId },
+        ] });
+    return count === 2;
+}
+
+/** This compare-and-set is the only route transition in a lesson. Reconnects
+ * read the durable room field even if both processes missed the notification. */
+export async function switchAvToTrtc(room: Lesson, emit: Emit) {
+    const result = await rooms.updateOne({ _id: room._id, domainId: room.domainId, workspaceId: room.workspaceId,
+        status: 'active', mediaProvider: 'trtc', avTransport: 'direct' }, { $set: { avTransport: 'trtc' } });
+    if (result.modifiedCount) {
+        for (const uid of room.participantUids) emit({ uid, lessonId: room._id,
+            message: { type: 'av-transport', lessonId: room._id, avTransport: 'trtc' } });
+    }
 }
 
 export async function pulse(peer: LessonMember, domainId: string, now = Date.now(), lastClientSignal = now) {

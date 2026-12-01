@@ -815,7 +815,7 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
       socket = connection;
       const valid = () => !disposed && socket === connection && active?._id === lessonId;
       handshakeTimer = window.setTimeout(() => { if (valid() && !socketReady) reconnect(); }, 15000);
-      connection.onopen = () => { if (valid()) connection.send(JSON.stringify({ type: 'join', lessonId, tabId, trtc: true })); };
+      connection.onopen = () => { if (valid()) connection.send(JSON.stringify({ type: 'join', lessonId, tabId, trtc: true, p2p: true })); };
       connection.onmessage = event => {
         if (!valid()) return;
         if (event.data === 'ping') {
@@ -835,7 +835,9 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
           lastPulseAttempt = now(); unansweredPulseSince = undefined;
           supportsDisplayStats = message.displayStats === true;
           socketReady = true; peerOnline = !!message.peerOnline; reconnectAttempt = 0;
-          media.configureTransport?.(message.mediaProvider || 'legacy', message.trtc);
+          media.configureTransport?.(message.mediaProvider || 'legacy', message.trtc, {
+            avTransport: message.avTransport || 'trtc', ownStreamId: message.ownStreamId, iceServers: message.iceServers,
+          });
           media.setConnected(true); media.receive({ type: 'peer', online: peerOnline, streamId: message.peerStreamId,
             cameraFlow: message.cameraFlow === true, screenFlow: message.screenFlow === true, screenModes: message.screenModes === true,
             screenTiles: message.screenTiles === true, screenVp8: message.screenVp8 === true,

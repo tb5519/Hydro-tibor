@@ -1,11 +1,25 @@
 import { createHash, createHmac } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { isIP } from 'node:net';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { LessonError } from './lesson';
 
-export type LessonMediaConfig = { provider: 'legacy' } | { provider: 'trtc'; sdkAppId: number; secretKey: string };
+export type LessonMediaConfig = { provider: 'legacy' } | { provider: 'trtc'; sdkAppId: number; secretKey: string; stunUrls?: string[] };
+
+function validStunUrl(value: unknown): value is string {
+    if (typeof value !== 'string' || value.length > 264) return false;
+    const address = /^stun:(\[[0-9a-f:]+\]|[a-z0-9.-]+)(?::(\d{1,5}))?$/i.exec(value);
+    if (!address || address[2] && (+address[2] < 1 || +address[2] > 65535)) return false;
+    if (address[1].startsWith('[')) return isIP(address[1].slice(1, -1)) === 6;
+    return address[1].split('.').every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label));
+}
+
+export function lessonIceServers(config: LessonMediaConfig) {
+    const urls = config.provider === 'trtc' && config.stunUrls?.length ? config.stunUrls : ['stun:stun.cloudflare.com:3478'];
+    return urls.map(url => ({ urls: url }));
+}
 
 function configError() {
     return new LessonError('TRTC_CONFIG', '课堂实时音视频配置不完整，请联系管理员检查腾讯云应用和密钥。');
@@ -14,7 +28,7 @@ function configError() {
 // Read from Hydro's existing private persistent volume so activation needs no image rebuild.
 export function readLessonMediaConfig(env = process.env, file = join(homedir(), '.hydro', 'trtc.json'), pinnedAppId?: number): LessonMediaConfig {
     if (pinnedAppId === undefined && env.ONEBYONE_LESSON_MEDIA_PROVIDER === 'legacy') return { provider: 'legacy' };
-    let settings: { provider?: string; sdkAppId?: number; secretKey?: string } = {};
+    let settings: { provider?: string; sdkAppId?: number; secretKey?: string; stunUrls?: unknown } = {};
     try {
         settings = JSON.parse(readFileSync(file, 'utf8'));
         if (!settings || typeof settings !== 'object' || Array.isArray(settings)) throw configError();
@@ -28,7 +42,9 @@ export function readLessonMediaConfig(env = process.env, file = join(homedir(), 
     if (provider !== 'trtc' || !Number.isSafeInteger(sdkAppId) || sdkAppId <= 0 || sdkAppId > 0xffffffff
         || (pinnedAppId !== undefined && pinnedAppId !== sdkAppId)
         || typeof secretKey !== 'string' || !secretKey.trim() || secretKey.trim() !== secretKey) throw configError();
-    return { provider, sdkAppId, secretKey };
+    const candidates = env.ONEBYONE_LESSON_STUN_URLS?.split(/[\s,]+/) ?? settings.stunUrls;
+    const stunUrls = Array.isArray(candidates) ? [...new Set(candidates.filter(validStunUrl))].slice(0, 4) : [];
+    return { provider, sdkAppId, secretKey, stunUrls };
 }
 
 const ticketSeconds = 10 * 60;

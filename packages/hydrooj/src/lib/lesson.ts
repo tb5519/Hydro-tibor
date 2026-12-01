@@ -129,11 +129,31 @@ function validTileImage(tile: any, image: { width: number; height: number }, sha
     return tile.extras === undefined && tile.x + image.width <= tile.width && tile.y + image.height <= tile.height;
 }
 
+function validAvSignal(value: any) {
+    if (typeof value.attempt !== 'string' || !/^[a-zA-Z0-9_-]{1,96}$/.test(value.attempt)) return false;
+    if (value.kind === 'offer' || value.kind === 'answer') {
+        return typeof value.sdp === 'string' && /^v=0\r?\n/.test(value.sdp) && value.sdp.length <= 65536
+            && !('candidate' in value || 'audio' in value || 'video' in value);
+    }
+    if (value.kind === 'media') return typeof value.audio === 'boolean' && typeof value.video === 'boolean'
+        && !('candidate' in value || 'sdp' in value);
+    const c = value.candidate;
+    return value.kind === 'ice' && !('sdp' in value || 'audio' in value || 'video' in value)
+        && c && typeof c === 'object' && !Array.isArray(c)
+        && Object.keys(c).every(k => ['candidate', 'sdpMLineIndex', 'sdpMid', 'usernameFragment'].includes(k))
+        && typeof c.candidate === 'string' && c.candidate.length <= 2048
+        && (c.sdpMid == null || typeof c.sdpMid === 'string' && c.sdpMid.length <= 128)
+        && (c.sdpMLineIndex == null || Number.isInteger(c.sdpMLineIndex) && c.sdpMLineIndex >= 0 && c.sdpMLineIndex <= 65535)
+        && (c.usernameFragment == null || typeof c.usernameFragment === 'string' && c.usernameFragment.length <= 256);
+}
+
 export function validateLessonMessage(value: any) {
     const invalid = () => { throw new LessonError('INVALID_MESSAGE', '课堂消息格式不正确。'); };
     if (!value || typeof value !== 'object' || Array.isArray(value)) invalid();
     const fields: Record<string, string[]> = {
-        join: ['type', 'lessonId', 'tabId', 'trtc'], pulse: ['type', 'display'],
+        join: ['type', 'lessonId', 'tabId', 'trtc', 'p2p'], pulse: ['type', 'display'],
+        'av-signal': ['type', 'lessonId', 'targetStreamId', 'attempt', 'kind', 'sdp', 'candidate', 'audio', 'video'],
+        'av-fallback': ['type', 'lessonId', 'targetStreamId', 'reason'],
         video: ['type', 'lessonId', 'seq', 'data', 'ticket', 'codec', 'key', 'frame'],
         'camera-window': ['type', 'lessonId', 'seq', 'level', 'seen', 'codec', 'key'], audio: ['type', 'lessonId', 'seq', 'data', 'ticket'],
         'screen-window': ['type', 'lessonId', 'seq', 'level', 'seen', 'codec', 'key', 'repair'],
@@ -151,7 +171,12 @@ export function validateLessonMessage(value: any) {
             || d.frames > d.duration / 4 || d.stalls > d.duration / 250 + 1) invalid();
     }
     if (value.type === 'join' && (!lessonId(value.lessonId) || !lessonId(value.tabId)
-        || (value.trtc !== undefined && typeof value.trtc !== 'boolean'))) invalid();
+        || (value.trtc !== undefined && typeof value.trtc !== 'boolean')
+        || (value.p2p !== undefined && typeof value.p2p !== 'boolean') || (value.p2p && !value.trtc))) invalid();
+    if (['av-signal', 'av-fallback'].includes(value.type) && (!lessonId(value.lessonId) || !lessonId(value.targetStreamId))) invalid();
+    if (value.type === 'av-signal' && !validAvSignal(value)) invalid();
+    if (value.type === 'av-fallback' && value.reason !== undefined
+        && (typeof value.reason !== 'string' || value.reason.length > 128)) invalid();
     if (['camera-window', 'screen-window'].includes(value.type) && (!lessonId(value.lessonId) || !Number.isSafeInteger(value.seq) || value.seq <= 0
         || !Number.isInteger(value.level) || value.level < 0 || value.level > 3
         || (value.seen !== undefined && (!Number.isSafeInteger(value.seen) || value.seen < 0)))) invalid();
@@ -219,7 +244,15 @@ export class LessonRateLimit {
     private lastWindow = { 'camera-window': -Infinity, 'screen-window': -Infinity };
     private lastSnapshot = -Infinity;
     private controls: number[] = [];
+    private signals: { at: number; length: number }[] = [];
     accept(type: string, length = 0, now = Date.now(), detailedScreen = false) {
+        if (type === 'av-signal') {
+            this.signals = this.signals.filter(signal => now - signal.at < 10000);
+            // Trickle ICE delivers a burst of candidates on multihomed devices.
+            if (this.signals.length >= 96 || this.signals.reduce((sum, signal) => sum + signal.length, length) > 256 * 1024) return false;
+            this.signals.push({ at: now, length });
+            return true;
+        }
         if (type === 'screen-snapshot') {
             // The sender captures every five seconds. Allow small network/timer variations.
             if (now - this.lastSnapshot < 4500) return false;

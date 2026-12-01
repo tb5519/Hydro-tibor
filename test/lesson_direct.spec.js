@@ -1,0 +1,233 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const { webcrypto } = require('node:crypto');
+const esbuild = require('esbuild');
+
+const source = path.join(__dirname, '../packages/ui-default/components/lesson/direct.ts');
+const { code } = esbuild.transformSync(fs.readFileSync(source, 'utf8'), { loader: 'ts', format: 'cjs' });
+const turn = () => new Promise((resolve) => setImmediate(resolve));
+function microphone(kind = 'audio') {
+    const listeners = new Map();
+    return { kind, readyState: 'live', enabled: true, muted: false,
+        addEventListener(event, fn) { listeners.set(event, fn); }, removeEventListener(event) { listeners.delete(event); },
+        pause(value) { this.muted = value; listeners.get(value ? 'mute' : 'unmute')?.(); },
+        stop() { throw new Error('The caller owns this track'); } };
+}
+const row = (kind, counters) => ({ id: kind, type: 'inbound-rtp', kind, ...counters });
+
+function endpoint(teacher = true, supported = true, options = {}) {
+    const peers = [];
+    const messages = [];
+    const fallback = [];
+    const states = [];
+    const tracks = [];
+    const timers = new Set();
+    const document = { visibilityState: 'visible' };
+    let now = 0;
+    class Peer {
+        constructor(config) {
+            this.config = config;
+            this.transceivers = [];
+            this.ice = [];
+            this.connectionState = 'new';
+            this.iceConnectionState = 'new';
+            this.rows = [];
+            peers.push(this);
+        }
+        close() { this.closed = true; }
+        addTransceiver(kind) {
+            const sender = { track: null, async replaceTrack(value) { this.track = value; } };
+            const transceiver = { sender, receiver: { track: microphone(kind) } };
+            this.transceivers.push(transceiver);
+            return transceiver;
+        }
+        getTransceivers() { return this.transceivers; }
+        async createOffer() { return { type: 'offer', sdp: 'offer-sdp' }; }
+        async createAnswer() { return { type: 'answer', sdp: 'answer-sdp' }; }
+        async setLocalDescription(description) { this.localDescription = description; }
+        async setRemoteDescription(description) {
+            this.remoteDescription = description;
+            if (description.type === 'offer') ['audio', 'video'].forEach((kind) => this.addTransceiver(kind));
+            this.transceivers.forEach(({ receiver }) => this.ontrack({ track: receiver.track }));
+        }
+        async addIceCandidate(candidate) {
+            assert.ok(this.remoteDescription, 'ICE before SDP');
+            this.ice.push(candidate);
+        }
+        async getStats() { return this.rows; }
+        state(value) {
+            this.iceConnectionState = value;
+            this.connectionState = value;
+            this.oniceconnectionstatechange?.();
+            this.onconnectionstatechange?.();
+        }
+    }
+    const module = { exports: {} };
+    vm.runInNewContext(code, { module, exports: module.exports, performance: { now: () => now },
+        RTCPeerConnection: supported ? Peer : undefined, crypto: webcrypto, document,
+        setInterval(callback) { timers.add(callback); return callback; }, clearInterval: (callback) => timers.delete(callback) });
+    const endpoint = module.exports.createLessonDirect({ ...options, teacher, iceServers: [{ urls: ['stun:direct.test', 'turn:relay.test'],
+        username: 'private' }, { urls: 'turns:relay.test' }], send: (message) => { messages.push(message); return true; },
+    onFallback: (why) => fallback.push(why), onConnection: (state) => states.push(state),
+    onRemoteTrack: (kind, track) => tracks.push([kind, track]) });
+    const receive = (message, streamId = 'p1', attempt = messages[0]?.attempt || 'first') => endpoint.receive({ streamId, attempt, ...message });
+    const tick = async (ms) => {
+        now += ms;
+        for (const callback of timers) callback();
+        await turn();
+    };
+    const connected = async (audio, video) => {
+        endpoint.setPeer('p1'); await turn();
+        receive({ kind: teacher ? 'answer' : 'offer', sdp: 'sdp' });
+        receive({ kind: 'media', audio, video });
+        await turn();
+        peers[0].state('connected'); await turn();
+        return peers[0];
+    };
+    return { endpoint, peers, tracks, fallback, states, messages, receive, tick, connected, document, timers };
+}
+
+test('only teacher offers; student binds the offer transceivers, filters all relay paths, and handles ICE before SDP', async () => {
+    const h = endpoint(false);
+    const audio = microphone(); const camera = microphone('video');
+    await h.endpoint.setAudio(audio); await h.endpoint.setCamera(camera);
+    h.endpoint.setPeer('p1'); await turn();
+    const [p] = h.peers;
+    assert.deepEqual(JSON.parse(JSON.stringify(p.config.iceServers)), [{ urls: ['stun:direct.test'] }]);
+    assert.equal(h.messages.length, 0);
+    const cand = { candidate: 'candidate:1 1 UDP 1 127.0.0.1 10 typ host', sdpMid: '0' };
+    const relay = { ...cand, candidate: cand.candidate.replace('typ host', 'typ relay') };
+    h.receive({ kind: 'ice', candidate: cand }); h.receive({ kind: 'ice', candidate: cand });
+    h.receive({ kind: 'ice', candidate: relay });
+    h.receive({ kind: 'media', audio: true, video: false });
+    h.receive({ kind: 'offer', sdp: 'valid\r\na=' + relay.candidate + '\r\n' });
+    await turn();
+    assert.equal(p.ice.length, 1); assert.equal(p.ice[0].candidate, cand.candidate);
+    assert.equal(p.remoteDescription.sdp, 'valid\r\n');
+    assert.deepEqual(h.messages.map((m) => m.kind), ['answer', 'media']);
+    assert.ok(h.messages[1].audio && h.messages[1].video);
+    assert.equal(p.transceivers[0].sender.track, audio); assert.equal(p.transceivers[1].sender.track, camera);
+    assert.deepEqual(h.tracks.map(([kind]) => kind), ['audio']);
+    camera.pause(true); assert.equal(h.messages.at(-1).video, false);
+    camera.pause(false); assert.equal(h.messages.at(-1).video, true);
+    h.receive({ kind: 'media', audio: false, video: true }); await turn();
+    assert.equal(h.tracks.at(-2)[1], null); assert.equal(h.tracks.at(-1)[1], p.transceivers[1].receiver.track);
+    await h.endpoint.setCamera(null); assert.equal(p.transceivers[1].sender.track, null);
+    assert.equal(h.messages.at(-1).video, false);
+    h.endpoint.dispose(); assert.equal(h.timers.size, 0);
+});
+
+test('missed first offer is retried, stale generations and previous peer leases cannot alter the connection', async () => {
+    const h = endpoint();
+    h.endpoint.setPeer('p1'); await turn();
+    const first = h.messages[0];
+    const p = h.peers[0];
+    p.onicecandidate({ candidate: { toJSON: () => ({ candidate: 'candidate:2 1 udp 1 host 3000 typ host' }) } });
+    await h.tick(2500);
+    assert.equal(h.messages.filter((m) => m.kind === 'offer').length, 2);
+    assert.equal(h.messages.filter((m) => m.kind === 'ice').length, 2);
+    h.receive({ kind: 'answer', sdp: 'wrong room' }, 'p0');
+    h.receive({ kind: 'answer', sdp: 'old answer' }, 'p1', 'other-attempt');
+    await turn(); assert.equal(p.remoteDescription, undefined);
+    h.receive({ kind: 'answer', sdp: 'correct' });
+    await turn(); assert.equal(p.remoteDescription.sdp, 'correct');
+    h.endpoint.setPeer(null); h.endpoint.setPeer('p2'); await turn();
+    assert.equal(p.closed, true); assert.equal(h.peers.length, 2);
+    const second = h.messages.filter((m) => m.kind === 'offer').at(-1);
+    assert.notEqual(second.attempt, first.attempt); assert.equal(second.targetStreamId, 'p2');
+    h.receive({ kind: 'answer', sdp: 'replay' }, 'p1', first.attempt);
+    await turn(); assert.equal(h.peers[1].remoteDescription, undefined);
+    h.endpoint.setPeer('p2'); assert.equal(h.peers.length, 2);
+    h.endpoint.dispose(); assert.equal(h.timers.size, 0);
+});
+
+test('waiting for peer is free, short interruptions recover and prolonged loss requests cloud once', async () => {
+    const h = endpoint(); await h.tick(30000); assert.deepEqual(h.fallback, []);
+    const p = await h.connected(false, false);
+    p.state('disconnected'); await h.tick(4900); p.state('connected'); await h.tick(4000);
+    assert.deepEqual(h.fallback, []); assert.deepEqual(h.states.slice(-2), ['disconnected', 'connected']);
+    p.state('disconnected'); await h.tick(5500); p.state('failed'); await h.tick(20000);
+    assert.deepEqual(h.fallback, ['timeout']);
+    h.endpoint.setPeer('p2'); assert.equal(h.peers.length, 1);
+    h.endpoint.dispose();
+});
+
+test('unsupported WebRTC, initial timeout and terminal ICE/DTLS failure each request fallback', async () => {
+    const unsupported = endpoint(true, false);
+    unsupported.endpoint.setPeer('p1'); assert.deepEqual(unsupported.fallback, ['unsupported']); unsupported.endpoint.dispose();
+    const listen = endpoint(false);
+    listen.endpoint.setPeer('p1'); await listen.tick(11999); assert.deepEqual(listen.fallback, []);
+    await listen.tick(1); assert.deepEqual(listen.fallback, ['timeout']); listen.endpoint.dispose();
+    const connected = endpoint();
+    const pc = await connected.connected(false, false);
+    pc.state('failed'); assert.deepEqual(connected.fallback, ['failed']); connected.endpoint.dispose();
+});
+
+test('only sustained real video impairment switches; muted and background Safari tracks do not', async () => {
+    const h = endpoint(); const p = await h.connected(false, true);
+    const sample = async (frames) => {
+        p.rows = [row('video', { packetsReceived: frames * 2, packetsLost: 0, framesDecoded: frames })];
+        await h.tick(2000);
+    };
+    await sample(10); await sample(10); await sample(10); await sample(68);
+    assert.deepEqual(h.fallback, []);
+    h.document.visibilityState = 'hidden';
+    for (let i = 0; i < 6; i++) await sample(68);
+    h.document.visibilityState = 'visible'; await sample(68);
+    h.receive({ kind: 'media', audio: false, video: false }); await turn();
+    for (let i = 0; i < 6; i++) await sample(68);
+    assert.deepEqual(h.fallback, []);
+    h.receive({ kind: 'media', audio: false, video: true }); await turn();
+    await sample(90); await sample(90); await sample(90);
+    assert.deepEqual(h.fallback, []);
+    await sample(90); assert.deepEqual(h.fallback, ['quality']); h.endpoint.dispose();
+});
+
+test('a long sleep with missing stats does not count as a freeze; a connected peer with no advertised camera packets falls back', async () => {
+    const h = endpoint(); await h.connected(false, true);
+    await h.tick(180000);
+    for (let i = 0; i < 4; i++) await h.tick(2000);
+    assert.deepEqual(h.fallback, []);
+    await h.tick(2000); assert.deepEqual(h.fallback, ['quality']); h.endpoint.dispose();
+});
+
+test('voice-only lesson ignores quiet Opus but switches after sustained concealed speech or packet loss', async () => {
+    for (const cause of ['concealment', 'loss']) {
+        const h = endpoint(); const p = await h.connected(true, false);
+        const sample = async (n, lost = 0, concealed = 0) => {
+            p.rows = [row('audio', { totalSamplesReceived: n * 1000, concealedSamples: concealed, packetsLost: lost, packetsReceived: n })];
+            await h.tick(2000);
+        };
+        for (let i = 0; i < 7; i++) await sample(1);
+        await sample(100); await sample(200, 0, 0); assert.deepEqual(h.fallback, []);
+        for (let i = 1; i <= 3; i++) await sample(200 + i*100, cause === 'loss' ? 30*i : 0, cause === 'concealment' ? 25000*i : 0);
+        assert.deepEqual(h.fallback, ['quality']); h.endpoint.dispose();
+    }
+});
+
+test('a replaced camera SSRC does not switch a healthy call; a sustained 1.5 fps visible camera does', async () => {
+    const h = endpoint(); const p = await h.connected(false, true);
+    let frames = 0;
+    const sample = async (advance) => {
+        frames += advance;
+        p.rows = [
+            row('video', { id: 'retired', packetsReceived: 100, framesDecoded: 50 }),
+            row('video', { id: 'current', packetsReceived: 40 + frames * 4, framesDecoded: frames }),
+        ];
+        await h.tick(2000);
+    };
+    for (let i = 0; i < 6; i++) await sample(50);
+    assert.deepEqual(h.fallback, []);
+    for (let i = 0; i < 3; i++) await sample(3);
+    assert.deepEqual(h.fallback, ['quality']); h.endpoint.dispose();
+});
+
+test('quality is measured when a picture-in-picture camera is visible over a background tab', async () => {
+    const h = endpoint(true, true, { isCameraVisible: () => true });
+    h.document.visibilityState = 'hidden'; await h.connected(false, true);
+    for (let i = 0; i < 6; i++) await h.tick(2000);
+    assert.deepEqual(h.fallback, ['quality']); h.endpoint.dispose();
+});

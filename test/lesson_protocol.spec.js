@@ -26,6 +26,24 @@ function jpeg(width = 320, height = 240, padding = 0) {
 }
 const tab = (uid) => `lesson-tab-${uid}-testing`;
 describe('lesson media protocol', () => {
+    it('validates bounded, socket-addressed classroom signaling and leaves capacity for ordinary controls', () => {
+        const base = { type: 'av-signal', kind: 'offer', lessonId: 'lesson-testing', targetStreamId: 'student-socket', attempt: 'rtc1' };
+        protocol.validateLessonMessage({ ...base, sdp: 'v=0\r\na=test\r\n' });
+        protocol.validateLessonMessage({ ...base, kind: 'ice', candidate: { candidate: '', usernameFragment: null, sdpMLineIndex: 0, sdpMid: '0' } });
+        protocol.validateLessonMessage({ ...base, kind: 'media', video: true, audio: false });
+        for (const change of [{ sdp: 'v=0\n' + 'x'.repeat(65536) }, { sdp: 'not SDP' }, { type: 'rollback' },
+            { kind: 'ice', candidate: { candidate: 'x'.repeat(2049) } }, { kind: 'media', audio: false },
+            { kind: 'ice', candidate: { candidate: 'x', data: 'unused' } }, { targetStreamId: '' },
+            { streamId: 'spoofed-socket' }, { uid: 123 }]) {
+            assert.throws(() => protocol.validateLessonMessage({ ...base, ...change }), code('INVALID_MESSAGE'));
+        }
+        assert.throws(() => protocol.validateLessonMessage({ type: 'join', lessonId: 'lesson-testing', tabId: tab(2), p2p: true }), code('INVALID_MESSAGE'));
+        const limiter = new protocol.LessonRateLimit();
+        for (let i = 0; i < 96; i++) assert(limiter.accept('av-signal', 0, 1000));
+        assert.equal(limiter.accept('av-signal', 0, 1000), false);
+        assert(limiter.accept('pulse', 0, 1000));
+        assert(limiter.accept('av-signal', 0, 11000));
+    });
     it('allows only bounded JPEG snapshots on a separate five-second budget', () => {
         const frame = { type: 'screen-snapshot', lessonId: 'lesson-testing', seq: 1, data: jpeg(640, 400) };
         protocol.validateLessonMessage(frame);

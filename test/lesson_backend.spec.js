@@ -113,7 +113,7 @@ function connection(uid, options = {}) {
 }
 async function connect(fixture, uid, lessonId, tabId = tab(uid), trtc = false) {
     await fixture.instance.prepare();
-    await fixture.instance.message({ type: 'join', lessonId, tabId, ...(trtc && { trtc }) });
+    await fixture.instance.message({ type: 'join', lessonId, tabId, ...(trtc && { trtc: true }), ...(trtc === 'hybrid' && { p2p: true }) });
     await settle();
 }
 async function activePair(trtc = false) {
@@ -467,6 +467,14 @@ describe('lesson live media authorization', () => {
             assert.equal(trtc.readLessonMediaConfig({}, configFile).sdkAppId, 1400000001);
             assert.equal(trtc.readLessonMediaConfig({ ONEBYONE_LESSON_MEDIA_PROVIDER: 'legacy' }, configFile, 1400000001).provider, 'trtc');
             assert.throws(() => trtc.readLessonMediaConfig({}, configFile, 1400000002), code('TRTC_CONFIG'));
+            const urls = env => Array.from(trtc.lessonIceServers(trtc.readLessonMediaConfig(env, configFile)), s => s.urls);
+            assert.deepEqual(urls({}), ['stun:stun.cloudflare.com:3478']);
+            const settings = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+            fs.writeFileSync(configFile, JSON.stringify({ ...settings, stunUrls: ['stun:school.test:3478',
+                'stun:[::1]:3478', 'stun:school.test:3478', 'turn:relay.test', 'https://test/', 'stun:bad.test:99999'] }));
+            assert.deepEqual(urls({}), ['stun:school.test:3478', 'stun:[::1]:3478']);
+            assert.deepEqual(urls({ ONEBYONE_LESSON_STUN_URLS: 'stun:a.test, stun:b.test' }), ['stun:a.test', 'stun:b.test']);
+            assert.deepEqual(urls({ ONEBYONE_LESSON_STUN_URLS: 'turn:somewhere.test' }), ['stun:stun.cloudflare.com:3478']);
             fs.writeFileSync(configFile, '{');
             assert.throws(() => trtc.readLessonMediaConfig({}, configFile), code('TRTC_CONFIG'));
             assert.equal(trtc.readLessonMediaConfig({ ONEBYONE_LESSON_MEDIA_PROVIDER: 'legacy' }, configFile).provider, 'legacy');
@@ -751,6 +759,80 @@ function resumeHttp(uid, body = { tabId: tab(uid) }, currentDomain = 'class-b') 
 async function runResumeHttp(fixture) {
     await fixture.instance.prepare(); await fixture.instance.post(); return fixture.instance.response.body;
 }
+
+describe('direct classroom audio and video', () => {
+    before(setupDatabase);
+    beforeEach(() => { mediaConfig = () => ({ provider: 'trtc', sdkAppId: 1400000001, secretKey: 'a'.repeat(64) }); });
+    const ready = side => side.sent.find(m => m.type === 'ready');
+    const signals = side => side.sent.filter(m => m.type === 'av-signal');
+    const offer = (room, side) => ({ type: 'av-signal', kind: 'offer', sdp: 'v=0\r\na=test\r\n', attempt: 'try1',
+        lessonId: room._id, targetStreamId: ready(side).ownStreamId });
+    it('routes SDP, trickle ICE and mute state to the currently admitted peer and fences stale sockets', async () => {
+        const { room, teacher, student } = await activePair('hybrid');
+        assert.equal(ready(teacher).avTransport, 'direct'); assert.equal(ready(student).avTransport, 'direct');
+        assert(ready(teacher).trtc && ready(student).trtc, 'detail screen can join its separate cloud stream');
+        assert(ready(teacher).iceServers.some(server => server.urls.startsWith('stun:')));
+        const sdp = offer(room, student);
+        await teacher.instance.message(sdp);
+        const { sdp: _sdp, ...base } = sdp;
+        await teacher.instance.message({ ...base, kind: 'ice', candidate: { candidate: 'candidate:testing', sdpMid: '0' } });
+        await teacher.instance.message({ ...base, kind: 'media', audio: true, video: false });
+        await student.instance.message({ ...offer(room, teacher), kind: 'answer' });
+        await student.instance.message(offer(room, teacher));
+        await teacher.instance.message({ ...sdp, targetStreamId: 'other-connection' });
+        await teacher.instance.message({ ...sdp, lessonId: 'other-lesson' });
+        await settle();
+        assert.deepEqual(signals(student).map(m => m.kind), ['offer', 'ice', 'media']);
+        assert.deepEqual(signals(teacher).map(m => m.kind), ['answer']);
+        assert.equal(signals(student)[0].streamId, ready(teacher).ownStreamId);
+        const replacement = connection(10); await connect(replacement, 10, room._id, tab(10), 'hybrid');
+        assert.equal(ready(replacement).avTransport, 'direct');
+        await teacher.instance.message(sdp);
+        await teacher.instance.message({ type: 'av-fallback', lessonId: room._id, targetStreamId: ready(student).ownStreamId });
+        await settle();
+        assert.equal((await model.rooms.findOne({ _id: room._id })).avTransport, 'direct');
+        assert.equal(signals(replacement).length, 0);
+        await teacher.instance.message(offer(room, replacement)); await settle();
+        assert.equal(signals(replacement).length, 1);
+    });
+    it('commits simultaneous fallback once for both roles, keeps it through reconnect, then starts the next class direct', async () => {
+        const { room, teacher, student } = await activePair('hybrid');
+        const fallback = side => ({ type: 'av-fallback', lessonId: room._id, targetStreamId: ready(side).ownStreamId, reason: 'stalled' });
+        await Promise.all([teacher.instance.message(fallback(student)), student.instance.message(fallback(teacher))]); await settle();
+        assert.equal((await model.rooms.findOne({ _id: room._id })).avTransport, 'trtc');
+        assert.equal(busCalls.filter(call => call.event.message.type === 'av-transport').length, 2);
+        for (const side of [teacher, student]) assert(side.sent.some(m => m.type === 'av-transport' && m.avTransport === 'trtc'));
+        const replacement = connection(2); await connect(replacement, 2, room._id, tab(2), 'hybrid');
+        assert.equal(ready(replacement).avTransport, 'trtc');
+        await replacement.instance.message(offer(room, student)); await settle();
+        assert.equal(signals(student).length, 0);
+        await model.finish(2, 'class-a', room._id, 'ended', handlers.emitLesson);
+        const next = await model.create(2, 'class-a', { studentUid: 10, tabId: tab(2) }, quiet);
+        assert.equal((await model.rooms.findOne({ _id: next._id })).avTransport, 'direct');
+    });
+    it('an older Tencent-only browser latches cloud and older active rooms retain their original provider', async () => {
+        const room = await model.create(2, 'class-a', { studentUid: 10, tabId: tab(2) }, quiet);
+        await model.join(10, 'class-a', room._id, tab(10), quiet);
+        const teacher = connection(2); await connect(teacher, 2, room._id, tab(2), 'hybrid');
+        assert.equal(ready(teacher).avTransport, 'direct');
+        const student = connection(10); await connect(student, 10, room._id, tab(10), true);
+        assert(ready(student).trtc);
+        assert(teacher.sent.some(m => m.type === 'av-transport' && m.avTransport === 'trtc'));
+        await model.rooms.updateOne({ _id: room._id }, { $unset: { avTransport: '' } }); // Pre-upgrade room.
+        const fresh = connection(10); await connect(fresh, 10, room._id, tab(10), 'hybrid');
+        assert.equal(ready(fresh).avTransport, 'trtc');
+    });
+    it('reconciles a lost fallback announcement without restarting either browser', async () => {
+        const { room, teacher, student } = await activePair('hybrid');
+        const stored = await model.rooms.findOne({ _id: room._id });
+        await model.switchAvToTrtc(stored, quiet); // Simulate a missed cross-process notification.
+        assert(!teacher.sent.some(m => m.type === 'av-transport'));
+        await Promise.all([teacher.instance.message({ type: 'pulse' }), student.instance.message({ type: 'pulse' })]);
+        for (const side of [teacher, student]) assert(side.sent.some(m => m.type === 'av-transport' && m.avTransport === 'trtc'));
+        await teacher.instance.message(offer(room, student)); await settle();
+        assert.equal(signals(student).length, 0);
+    });
+});
 
 describe('learner whole-screen media authorization', () => {
     before(setupDatabase);

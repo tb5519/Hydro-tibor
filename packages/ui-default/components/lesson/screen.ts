@@ -36,6 +36,7 @@ export interface LessonScreenSnapshot {
 }
 interface ScreenOptions {
   remoteVideoHost?: HTMLElement;
+  onCloudRoomNeeded?(needed: boolean): void;
   send(message: any): boolean;
   openGuide(options: { onConfirm(): void; onSkip(): void; previewLessonDevices: boolean }): { close(): void };
   canSendPicture?(): boolean;
@@ -219,7 +220,9 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
     }
     const track = sharing && mode === 'detail' ? stream?.getVideoTracks()[0] || null : null;
     const host = options.remoteVideoHost;
-    const subscribe = !!(host && available() && teacher() && watching && expanded && peerSharing && trtcRemote);
+    const wantsRemote = !!(host && available() && teacher() && watching && expanded && peerSharing);
+    options.onCloudRoomNeeded?.(!!track || wantsRemote);
+    const subscribe = wantsRemote && trtcRemote;
     if (host) host.hidden = !subscribe;
     // A revoked track or view is detached immediately, including during retry.
     if (publishedTrack !== track
