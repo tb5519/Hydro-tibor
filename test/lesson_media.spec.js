@@ -17,6 +17,7 @@ const tick = () => new Promise((resolve) => setImmediate(resolve));
 
 const guideCode = buildSync({ entryPoints: [path.join(path.dirname(source), '../voice_call/permission_guide.ts')], bundle: true, write: false, format: 'cjs' }).outputFiles[0].text;
 const screenViewCode = buildSync({ entryPoints: [path.join(path.dirname(source), 'screen_view.ts')], bundle: true, write: false, format: 'cjs' }).outputFiles[0].text;
+const consentCode = buildSync({ entryPoints: [path.join(path.dirname(source), 'screen_consent.ts')], bundle: true, write: false, format: 'cjs' }).outputFiles[0].text;
 const screenCode = buildSync({ entryPoints: [path.join(path.dirname(source), 'screen.ts')], bundle: true, write: false, format: 'cjs' }).outputFiles[0].text;
 
 function fixture(t, options = {}) {
@@ -155,6 +156,7 @@ function fixture(t, options = {}) {
             if (name === './camera_flow') return flowModule.exports;
             if (name === './camera_codec') return codecModule.exports;
             if (name === './device_recovery') return recoveryModule.exports;
+            if (name === './screen_consent') { const child = { exports: {} }; vm.runInNewContext(consentCode, { module: child, exports: child.exports }); return child.exports; }
             if (name === './screen') return screenModule.exports;
             if (name === './screen_view') return screenViewModule.exports;
             if (name === './direct') return { createLessonDirect: options.directFactory };
@@ -1009,7 +1011,7 @@ it('retains direct camera and speech when the learner sends a Tencent detail scr
     await connectDirect(f);
     const camera = peers[0].camera; const microphone = peers[0].audio;
     f.media.receive(screenMessage('screen-view', { watching: true, mode: 'preview', snapshots: true }));
-    f.root.querySelector('[data-lesson-screen-share]').click(); await tick(); f.advance(5000);
+    f.document.querySelector('[data-lesson-screen-share]').click(); await tick(); f.advance(5000);
     assert(f.sent.some(m => m.type === 'screen-snapshot')); assert.equal(f.rtcInstances.length, 0);
     f.media.receive(screenMessage('screen-view', { watching: true, mode: 'detail' })); await tick();
     let screenOnly = f.rtcInstances[0];
@@ -1063,7 +1065,7 @@ it('publishes classroom devices as separate native tracks and changes only the s
     micButton.click(); assert.equal(cloud.last('setAudio')[1], mic); assert.equal(mic.enabled, true);
     f.media.receive(screenMessage('screen-view', { watching: true, mode: 'preview', snapshots: true }));
     assert.equal(f.screenCaptures.length, 0);
-    f.root.querySelector('[data-lesson-screen-share]').click(); await tick();
+    f.document.querySelector('[data-lesson-screen-share]').click(); await tick();
     const display = f.screenStreams[0].track;
     f.advance(5000);
     assert(f.sent.some(m => m.type === 'screen-snapshot'));
@@ -1156,9 +1158,9 @@ it('the teacher requests the learner desktop from its camera tile without openin
 it('a learner screen request waits for its explicit click and can be declined with no capture', async t => {
     const f = fixture(t, { uid: lesson.studentUid, manualClock: true }); await connectScreenFixture(f);
     f.media.receive(screenMessage('screen-view', { watching: true }));
-    const consent = f.root.querySelector('[data-lesson-screen-consent]');
+    const consent = f.document.querySelector('[data-lesson-screen-consent]');
     assert(consent && !consent.hidden); assert.equal(f.screenCaptures.length, 0);
-    f.root.querySelector('[data-lesson-screen-decline]').click();
+    f.document.querySelector('[data-lesson-screen-decline]').click();
     assert.equal(consent.hidden, true); assert.equal(f.screenCaptures.length, 0);
     assert(f.sent.some(message => message.type === 'screen-state' && message.state === 'declined'));
     assert.equal(f.streams[0].track.stopped, 0);
@@ -1167,7 +1169,7 @@ it('a learner screen request waits for its explicit click and can be declined wi
 it('learner whole-desktop sharing starts only from consent and its stop icon closes screen tracks independently', async t => {
     const f = fixture(t, { uid: lesson.studentUid, manualClock: true }); await connectScreenFixture(f);
     f.media.receive(screenMessage('screen-view', { watching: true }));
-    f.root.querySelector('[data-lesson-screen-share]').click();
+    f.document.querySelector('[data-lesson-screen-share]').click();
     assert.equal(f.screenCaptures.length, 1, 'the display picker starts synchronously in the learner click');
     assert.equal(f.screenCaptures[0].audio, false); assert.equal(f.screenCaptures[0].video.displaySurface, 'monitor');
     await tick(); f.advance(150);
@@ -1197,7 +1199,7 @@ it('entry starts camera and voice immediately and both stay active during a late
     const f = fixture(t, { uid: lesson.studentUid, delayedScreen: true }); await connectScreenFixture(f);
     assert.equal(f.screenCaptures.length, 0); assert.equal(f.audioStarts, 1); assert.equal(f.captures.length, 1);
     f.media.receive(screenMessage('screen-view', { watching: true }));
-    f.root.querySelector('[data-lesson-screen-share]').click();
+    f.document.querySelector('[data-lesson-screen-share]').click();
     assert.equal(f.screenCaptures.length, 1);
     f.media.receive(screenMessage('audio', { seq: 1, data: 'teacher' }));
     assert.deepEqual(f.audioFrames, [[1, 'teacher']]); assert.equal(f.streams[0].track.stopped, 0);
@@ -1206,7 +1208,7 @@ it('entry starts camera and voice immediately and both stay active during a late
 
 it('a screen picker resolving after class exit cannot revive capture or retain its track', async t => {
     const f = fixture(t, { uid: lesson.studentUid, manualClock: true, delayedScreen: true }); await connectScreenFixture(f);
-    f.media.receive(screenMessage('screen-view', { watching: true })); f.root.querySelector('[data-lesson-screen-share]').click();
+    f.media.receive(screenMessage('screen-view', { watching: true })); f.document.querySelector('[data-lesson-screen-share]').click();
     assert.equal(f.screenCaptures.length, 1); f.media.stop(); f.resolveScreen(); await tick(); f.advance(1000);
     assert(f.screenStreams[0].track.stopped > 0); assert.equal(f.sent.filter(message => message.type === 'screen').length, 0);
     assert.equal(f.root.hidden, true);
@@ -1214,7 +1216,7 @@ it('a screen picker resolving after class exit cannot revive capture or retain i
 
 it('window-only screen selection is rejected without affecting classroom camera or microphone', async t => {
     const f = fixture(t, { uid: lesson.studentUid, manualClock: true, screenSurface: 'window' }); await connectScreenFixture(f);
-    f.media.receive(screenMessage('screen-view', { watching: true })); f.root.querySelector('[data-lesson-screen-share]').click();
+    f.media.receive(screenMessage('screen-view', { watching: true })); f.document.querySelector('[data-lesson-screen-share]').click();
     await tick(); f.advance(500);
     assert(f.screenStreams[0].track.stopped > 0); assert.equal(f.sent.filter(message => message.type === 'screen').length, 0);
     assert.match(f.root.textContent, /整个屏幕/); assert.equal(f.streams[0].track.stopped, 0); assert.equal(f.audio.ready, true);
@@ -1222,7 +1224,7 @@ it('window-only screen selection is rejected without affecting classroom camera 
 
 it('cancelling browser screen consent leaves the learner camera and microphone running', async t => {
     const f = fixture(t, { uid: lesson.studentUid, manualClock: true, screenDenied: true }); await connectScreenFixture(f);
-    f.media.receive(screenMessage('screen-view', { watching: true })); f.root.querySelector('[data-lesson-screen-share]').click();
+    f.media.receive(screenMessage('screen-view', { watching: true })); f.document.querySelector('[data-lesson-screen-share]').click();
     await tick(); f.advance(500);
     assert.equal(f.screenCaptures.length, 1); assert.equal(f.screenStreams.length, 0);
     assert(f.sent.some(message => message.type === 'screen-state' && message.state === 'declined'));
@@ -1238,7 +1240,7 @@ for (const [browser, ua] of [['Safari', 'Version/18.4 Safari/605.1.15'], ['Chrom
         const help = f.root.querySelector('details.lesson-media__screen-consent');
         assert.equal(help.hidden, true);
         f.media.receive(screenMessage('screen-view', { watching: true }));
-        const share = f.root.querySelector('[data-lesson-screen-share]');
+        const share = f.document.querySelector('[data-lesson-screen-share]');
         share.click(); await tick();
         assert.equal(help.hidden, false); assert.equal(help.open, false);
         help.querySelector('summary').click();

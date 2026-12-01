@@ -24,8 +24,8 @@ it('a new view request cannot overwrite a failed camera-return reset', t => {
     const before = f.sent.length;
     f.screen.toggleView();
     assert.equal(f.sent.length, before);
-    assert.equal(f.screen.snapshot().watching, false);
-    f.block(false); f.screen.toggleView();
+    assert.equal(f.screen.snapshot().watching, true);
+    f.block(false); f.advance(2100); f.screen.capture();
     assert.deepEqual(f.sent.slice(-2).map(message => message.watching), [false, true]);
     assert.equal(f.screen.snapshot().watching, true);
 });
@@ -254,6 +254,43 @@ it('a floating window without its own picker retains the request for the main pa
     assert.equal(f.captures.length, 0);
     await f.screen.startSharing();
     assert.equal(f.screen.snapshot().sharing, true);
+});
+
+it('retries a congested first request and cancels it if the teacher withdraws before delivery', t => {
+    const f = fixture(t, { teacher: true });
+    f.block(true); f.screen.toggleView(); f.advance(2100); f.screen.capture();
+    assert(f.screen.snapshot().watching); assert.equal(f.sent.length, 0);
+    f.block(false); f.advance(2100); f.screen.capture(); assert.equal(f.sent.at(-1).watching, true);
+    f.screen.receive(state('requested', { requestId: 21 })); assert.match(f.screen.snapshot().statusText, /已收到/);
+    f.block(true); f.screen.toggleView(); f.screen.toggleView(); f.screen.toggleView();
+    f.block(false); f.advance(2100); f.screen.capture(); assert.equal(f.sent.at(-1).watching, false);
+    assert.equal(f.sent.filter(message => message.watching).length, 1);
+});
+
+it('acknowledges only numbered requests and distinguishes a new click even if the intervening withdrawal was dropped', async t => {
+    const f = fixture(t);
+    f.screen.receive(request()); assert.equal(f.sent.filter(m => m.state === 'requested').length, 0, 'compatible with older servers');
+    f.screen.receive(request(true, { requestId: 1 })); assert.equal(f.sent.at(-1).state, 'requested');
+    assert.equal(f.sent.at(-1).requestId, 1); assert.equal(f.captures.length, 0);
+    f.screen.declineSharing();
+    f.screen.receive(request(true, { requestId: 1 })); assert.equal(f.sent.at(-1).state, 'declined');
+    assert.equal(f.screen.snapshot().requested, false);
+    f.screen.receive(request(true, { requestId: 3 })); assert.equal(f.screen.snapshot().requested, true);
+    assert.equal(f.sent.at(-1).requestId, 3); assert.equal(f.captures.length, 0);
+    await f.screen.startSharing(); assert.equal(f.sent.at(-1).state, 'sharing'); assert.equal(f.sent.at(-1).requestId, 3);
+});
+
+it('keeps a PiP policy denial available for a learner click in the main classroom page', async t => {
+    for (const name of ['NotAllowedError', 'SecurityError']) {
+        const f = fixture(t); f.screen.receive(request());
+        const popout = { isSecureContext: true, navigator: { mediaDevices: { getDisplayMedia: async () => {
+            throw new DOMException('PiP capture is restricted', name);
+        } } } };
+        await f.screen.startSharing(popout);
+        assert(f.screen.snapshot().needsPageAuthorization); assert(f.screen.snapshot().requested);
+        assert.equal(f.sent.filter(m => m.state === 'declined').length, 0);
+        await f.screen.startSharing(); assert(f.screen.snapshot().sharing);
+    }
 });
 
 it('a refused learner is not prompted again by repeated teacher viewing heartbeats', async t => {

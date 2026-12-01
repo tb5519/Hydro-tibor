@@ -44,7 +44,7 @@ interface ScreenTrtc {
   setScreen(track: MediaStreamTrack | null): Promise<void>;
   setRemoteView(kind: 'screen', host: HTMLElement | null): Promise<void>;
 }
-type ScreenState = 'sharing' | 'stopped' | 'declined';
+type ScreenState = 'requested' | 'sharing' | 'stopped' | 'declined';
 
 const DETAIL_FPS = 30;
 // Poll twice per frame so browser timer jitter cannot turn a 30 Hz deadline
@@ -122,7 +122,10 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
   let permissionHelp = false;
   let watching = false;
   let expanded = false;
-  let pendingView = false;
+  let pendingStop = false;
+  let requestId: number | undefined;
+  let requestOwner = '';
+  let peerReceivedRequest = false;
   let remoteWatching = false;
   let dismissed = false;
   let peerSharing = false;
@@ -398,7 +401,7 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
   }
   function report(state: ScreenState) {
     pendingState = state;
-    if (send({ type: 'screen-state', state })) {
+    if (send({ type: 'screen-state', state, ...(requestId !== undefined && { requestId }) })) {
       pendingState = null; lastControl = Date.now(); return true;
     }
     return false;
@@ -406,9 +409,13 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
   function announce() {
     if (!available()) return;
     if (teacher()) {
-      if ((watching || pendingView) && send({ type: 'screen-view', watching })) {
-        pendingView = false; lastControl = Date.now();
+      lastControl = Date.now();
+      // Flush withdrawals first, including when a new click arrived under backpressure.
+      if (pendingStop) {
+        if (!send({ type: 'screen-view', watching: false })) return;
+        pendingStop = false;
       }
+      if (watching) send({ type: 'screen-view', watching: true });
     } else if (learner()) {
       if (pendingState) report(pendingState);
       else if (stream) report('sharing');
@@ -429,7 +436,7 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
   }
   function reset() {
     generation++; starting = false; detachStream();
-    watching = false; expanded = false; pendingView = false; remoteWatching = false; dismissed = false; peerSharing = false;
+    watching = false; expanded = false; pendingStop = false; requestId = undefined; peerReceivedRequest = false; remoteWatching = false; dismissed = false; peerSharing = false;
     error = ''; needsPageAuthorization = false; permissionHelp = false; pendingState = null;
     clearRemote(); peerStream = ''; retiredStreams.clear();
     connected = false; peerOnline = false; serverFlow = false; supportsModes = false; supportsTiles = false; supportsScreenVp8 = false; supportsSharp = false; useTiles = false; sharpSending = false; selectMode('legacy'); lastControl = -Infinity;
@@ -449,10 +456,10 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
     return true;
   }
   function viewCamera(message = '') {
-    const hadView = watching || !!remoteSource || pendingView;
-    watching = false; expanded = false; peerSharing = false; selectMode(viewMode()); clearRemote();
+    const hadView = watching || !!remoteSource || pendingStop;
+    watching = false; expanded = false; peerSharing = false; peerReceivedRequest = false; selectMode(viewMode()); clearRemote();
     error = message; needsPageAuthorization = false;
-    if (teacher() && hadView) { pendingView = true; announce(); }
+    if (teacher() && hadView) { pendingStop = true; announce(); }
     notify();
   }
   function statusText() {
@@ -472,7 +479,8 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
       }
       if (!trtc && supportsSharp && mode === 'detail' && peerSharing && !peerSharp) return '学员正在使用旧版共享。学员下次刷新课堂页面后可全程高清查看。';
       if (remoteSource || trtcVisible) return '正在查看学员的整个电脑屏幕。';
-      return peerSharing ? '正在接收学员屏幕…' : '已请求学员共享整个屏幕，等待学员授权。';
+      if (peerSharing) return '正在接收学员屏幕…';
+      return peerReceivedRequest ? '学员已收到请求，等待选择屏幕。' : '已请求学员共享整个屏幕，等待回应。';
     }
     if (starting) return '请在系统选择器中选择整个屏幕，或点「取消」继续上课。';
     if (stream) return connected && peerOnline && remoteWatching
@@ -517,7 +525,8 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
       if (!trtc) void video.play().catch(() => {});
     } catch (cause: any) {
       if (disposed || attempt !== generation) return;
-      needsPageAuthorization = cause?.name === 'InvalidStateError';
+      needsPageAuthorization = cause?.name === 'InvalidStateError' || (source !== window
+        && ['NotAllowedError', 'PermissionDeniedError', 'SecurityError'].includes(cause?.name));
       permissionHelp = cause?.name === 'NotAllowedError' || cause?.name === 'PermissionDeniedError';
       error = needsPageAuthorization ? '请回到课堂页面，点击「选择整个屏幕」授权共享。'
         : permissionHelp
@@ -563,7 +572,7 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
         cancelTeacherRequest();
         // The controller fences the departed socket. Bind the replacement peer
         // from the next authenticated ready/peer message, including reused tabs.
-        peerStream = ''; retiredStreams.clear();
+        peerStream = ''; retiredStreams.clear(); peerReceivedRequest = false;
         peerOnline = false; remoteWatching = false; peerSharing = false; selectMode(viewMode()); clearRemote();
       } else announce();
       notify();
@@ -583,6 +592,7 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
       const changed = !!nextStream && !!peerStream && nextStream !== peerStream;
       if (changed) {
         cancelTeacherRequest();
+        requestId = undefined; peerReceivedRequest = false;
         retiredStreams.add(peerStream); clearRemote(); peerSharing = false; remoteWatching = false; selectMode(viewMode()); dismissed = false;
       }
       // This method is fed only authoritative ready/peer bindings, never media
@@ -593,7 +603,7 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
       peerOnline = !!value && connected;
       if (!peerOnline) {
         cancelTeacherRequest();
-        remoteWatching = false; peerSharing = false; selectMode(viewMode()); clearRemote();
+        remoteWatching = false; peerSharing = false; peerReceivedRequest = false; selectMode(viewMode()); clearRemote();
       }
       if (peerOnline && (!wasOnline || changed)) announce();
       notify();
@@ -611,16 +621,7 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
       error = ''; needsPageAuthorization = false;
       if (watching) { viewCamera(); return; }
       if (!available()) { error = '请等待学员连接后再查看屏幕。'; notify(); return; }
-      // A declined request is reset by false -> true. Preserve that order even
-      // when the previous return-to-camera control met transport backpressure.
-      if (pendingView) {
-        announce();
-        if (pendingView) { error = '连接正在恢复，请稍后重试。'; notify(); return; }
-      }
-      if (!send({ type: 'screen-view', watching: true })) {
-        error = '连接正在恢复，请稍后重试。'; notify(); return;
-      }
-      watching = true; pendingView = false; peerSharing = false; clearRemote(); lastControl = Date.now(); notify();
+      watching = true; peerReceivedRequest = false; peerSharing = false; clearRemote(); announce(); notify();
     },
     startSharing(source: Window = window) { return authorize(source); },
     isSendingDetail() { return learner() && available() && !!stream && remoteWatching && mode === 'detail'; },
@@ -640,12 +641,17 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
       if (trtc && message.type !== 'screen-view' && message.type !== 'screen-state') return;
       if (learner() && message.type === 'screen-view' && typeof message.watching === 'boolean') {
         if (!message.watching) {
-          remoteWatching = false; dismissed = false; selectMode(viewMode());
+          remoteWatching = false; dismissed = false; pendingState = null; requestId = undefined; selectMode(viewMode());
           clearRemote();
           cancelTeacherRequest();
           error = ''; needsPageAuthorization = false; notify(); return;
         }
-        if (dismissed) { if (pendingState) report(pendingState); return; }
+        if (Number.isSafeInteger(message.requestId) && message.requestId > 0 && (message.requestId !== requestId || message.streamId !== requestOwner)) {
+          // A withdrawal may have been lost. A new teacher click can invite the
+          // learner again, but never reuse a selection still pending for the old one.
+          cancelTeacherRequest(); requestId = message.requestId; requestOwner = message.streamId; dismissed = false; pendingState = null;
+        }
+        if (dismissed) { if (requestId || pendingState) report(pendingState || 'declined'); return; }
         if (!remoteWatching) { error = ''; needsPageAuthorization = false; }
         remoteWatching = true; peerSnapshots = message.snapshots === true; peerFlow = serverFlow && message.flow === true;
         const tiled = peerFlow && supportsTiles && message.tiles === true && message.mode === 'detail';
@@ -656,6 +662,7 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
         }
         selectMode(message.mode === 'preview' || message.mode === 'detail' ? message.mode : 'legacy');
         if (stream) report('sharing');
+        else if (requestId) report('requested');
         notify(); return;
       }
       if (message.type === 'screen-window') {
@@ -670,6 +677,10 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
         return;
       }
       if (!teacher()) return;
+      if (message.type === 'screen-state' && message.state === 'requested') {
+        if (watching && !peerReceivedRequest) { peerReceivedRequest = true; notify(); }
+        return;
+      }
       if (message.type === 'screen-state' && ['sharing', 'stopped', 'declined'].includes(message.state)) {
         if (message.state !== 'sharing') {
           viewCamera(message.state === 'declined' ? '学员暂未同意共享屏幕，可再次点击请求。' : '学员已停止共享屏幕。'); return;
@@ -748,7 +759,7 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
         if (peerFlow) { remoteSource = null; lastBaseline = null; remoteAt = 0; detailReceiver.clear(); notify(); }
         else viewCamera('学员屏幕画面已暂停，请重新请求查看。');
       }
-      if (available() && now - lastControl >= HEARTBEAT_MS && (teacher() ? watching || pendingView : !!stream || !!pendingState)) announce();
+      if (available() && now - lastControl >= HEARTBEAT_MS && (teacher() ? watching || pendingStop : !!stream || !!pendingState)) announce();
       requestScreenWindow();
       if (!learner() || !available() || !remoteWatching || !stream || starting || video.readyState < 2) return;
       // Safari may present the next desktop frame just after a timer tick.

@@ -342,12 +342,14 @@ it('the real desktop window keeps the student camera and a docked preview while 
     const cameraPicture = desktopPage.locator('[data-lesson-remote-video]');
     await cameraPicture.waitFor();
     const originalPicture = await cameraPicture.evaluate(studentPictureSize);
+    const desktop = desktopPage.locator('[data-lesson-media]');
+    const originalDesktop = await desktopPage.evaluate(() => ({ height: innerHeight, width: innerWidth }));
+    await desktopPage.locator('[data-lesson-screen-toggle]').click();
     const toggled = await page.evaluate(() => {
         const doc = documentPictureInPicture.window.document; const camera = doc.querySelector('[data-lesson-local-video]');
         window.originalCamera = camera.srcObject; window.originalCameraTrack = camera.srcObject.getVideoTracks()[0];
         const toggle = doc.querySelector('[data-lesson-screen-toggle]');
         const tile = toggle.closest('[data-lesson-participant]').dataset.lessonParticipant;
-        toggle.click();
         return { tile, request: sent.find(message => message.type === 'screen-view' && message.watching), displayRequests: screenRequests.length };
     });
     assert.equal(toggled.tile, 'student'); assert(toggled.request); assert.equal(toggled.displayRequests, 0);
@@ -358,6 +360,10 @@ it('the real desktop window keeps the student camera and a docked preview while 
         return image && !image.hidden && image.complete && image.naturalWidth === 1280 && camera && !camera.hidden;
     });
     assertSameCameraPicture(await cameraPicture.evaluate(studentPictureSize), originalPicture, 'desktop docked');
+    const fitted = await desktop.evaluate(panelGeometry);
+    assert(Math.abs(fitted.remainingScroll) <= 1, 'the teacher sees the complete dock without internal scrolling');
+    assert.equal(await desktopPage.evaluate(() => innerWidth), originalDesktop.width);
+    assert(fitted.panel.height >= originalDesktop.height);
     const separate = await page.evaluate(() => {
         const pip = documentPictureInPicture.window;
         const doc = pip.document; const student = doc.querySelector('[data-lesson-participant=student]');
@@ -395,13 +401,26 @@ it('the real desktop window keeps the student camera and a docked preview while 
     await page.mouse.up();
     await desktopInput.detach();
     assertSameCameraPicture(await cameraPicture.evaluate(studentPictureSize), originalPicture, 'desktop redocked');
+    const previousHeight = await desktopPage.evaluate(() => {
+        const resize = document.createElement('button');
+        resize.id = 'test-manual-resize';
+        resize.textContent = '改变悬浮窗大小';
+        resize.style.cssText = 'position:fixed;top:0;left:0;z-index:999';
+        resize.onclick = () => { window.resizeBy(0, -46); resize.remove(); };
+        document.body.append(resize);
+        return innerHeight;
+    });
+    await desktopPage.locator('#test-manual-resize').click();
+    await desktopPage.waitForFunction(height => innerHeight < height - 5, previousHeight);
+    const manualHeight = await desktopPage.evaluate(() => innerHeight);
+    await desktopPage.locator('[data-lesson-screen-toggle]').click();
+    assert.equal(await desktopPage.evaluate(() => innerHeight), manualHeight, 'closing the preview respects the manual resize');
     const received = await page.evaluate(() => {
         clearInterval(window.desktopFrames);
         const pip = documentPictureInPicture.window; const doc = pip.document;
         const image = doc.querySelector('[data-lesson-remote-screen]');
         const style = pip.getComputedStyle(image);
         const fit = style.objectFit; const transform = style.transform;
-        doc.querySelector('[data-lesson-screen-toggle]').click();
         return { fit, transform, hidden: image.hidden, src: image.getAttribute('src'),
             sameCamera: doc.querySelector('[data-lesson-local-video]').srcObject === originalCamera,
             cameraState: originalCameraTrack.readyState, watchingFalse: sent.filter(message => message.type === 'screen-view').at(-1)?.watching === false };
@@ -422,20 +441,62 @@ it('a learner authorizes a synthetic whole-screen stream from PiP and ending cla
     await page.waitForFunction(() => documentPictureInPicture.window?.document.querySelector('[data-lesson-local-video]')?.srcObject);
     await page.evaluate(() => media.receive({ type: 'screen-view', lessonId: room._id, uid: 2, streamId: 'teacher-desktop', watching: true }));
     assert.equal(await page.evaluate(() => screenRequests.length), 0);
-    const requested = await page.evaluate(() => {
-        const doc = documentPictureInPicture.window.document;
-        const consent = doc.querySelector('[data-lesson-screen-consent]');
-        doc.defaultView.navigator.mediaDevices.getDisplayMedia = navigator.mediaDevices.getDisplayMedia;
-        const visible = !consent.hidden; doc.querySelector('[data-lesson-screen-share]').click();
-        return { visible, calls: screenRequests.length, surface: screenRequests[0]?.video?.displaySurface };
+    const desktopPage = page.context().pages().find(other => other !== page);
+    const permission = '[data-lesson-screen-consent]:modal';
+    for (const target of [page, desktopPage]) {
+        const button = target.locator(permission).locator('[data-lesson-screen-share]');
+        assert(await button.isVisible());
+        assert(await button.evaluate(el => {
+            const r = el.getBoundingClientRect();
+            return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === el;
+        }), 'the learner can reach the request above both cameras without scrolling');
+    }
+    await desktopPage.locator('[data-lesson-screen-decline]').click();
+    await page.waitForFunction(() => sent.some(message => message.type === 'screen-state' && message.state === 'declined'));
+    assert.equal(await page.locator(permission).count(), 0);
+    assert.equal(await desktopPage.locator(permission).count(), 0);
+    await page.evaluate(() => {
+        const msg = { type: 'screen-view', lessonId: room._id, uid: 2, streamId: 'teacher-desktop' };
+        media.receive({ ...msg, watching: false }); media.receive({ ...msg, watching: true });
+        const pip = documentPictureInPicture.window;
+        pip.navigator.mediaDevices.getDisplayMedia = constraints => {
+            window.trustedPipPicker = pip.navigator.userActivation.isActive;
+            return navigator.mediaDevices.getDisplayMedia(constraints);
+        };
     });
-    assert.deepEqual(requested, { visible: true, calls: 1, surface: 'monitor' });
+    await desktopPage.locator('[data-lesson-screen-share]').click();
+    assert.deepEqual(await page.evaluate(() => ({
+        active: trustedPipPicker, calls: screenRequests.length, surface: screenRequests[0]?.video?.displaySurface,
+    })), { active: true, calls: 1, surface: 'monitor' });
+    await page.waitForFunction(() => !document.querySelector('[data-lesson-screen-consent]:modal'));
     await page.waitForFunction(() => sent.some(message => message.type === 'screen'));
     const frames = await page.evaluate(() => sent.filter(message => message.type === 'screen').map(message => message.data.length));
     assert(frames.every(length => length <= 262144));
     assert.equal(await page.evaluate(() => screenTrack.readyState), 'live');
     await page.evaluate(() => { const doc = documentPictureInPicture.window.document; doc.querySelector('[data-lesson-media-leave]').click(); doc.querySelector('[data-lesson-exit-confirm]').click(); });
     assert.equal(await page.evaluate(() => screenTrack.readyState), 'ended');
+    assert.deepEqual(errors, []);
+});
+
+it('a learner sees a request in video-only PiP and can answer it above the active classroom page', async t => {
+    const { page, errors } = await fixture(t, { uid: 5, noDocumentPip: true, fakeScreen: true });
+    await page.evaluate(() => {
+        const original = CanvasRenderingContext2D.prototype.fillText;
+        window.promptFrames = 0;
+        CanvasRenderingContext2D.prototype.fillText = function (text, ...args) {
+            if (text === '老师请求查看你的屏幕') window.promptFrames++;
+            return original.call(this, text, ...args);
+        };
+    });
+    await page.locator('#join').click(); await page.evaluate(() => joined);
+    await page.waitForFunction(() => !!document.pictureInPictureElement);
+    assert.equal(await page.evaluate(() => promptFrames), 0);
+    await page.evaluate(() => media.receive({ type: 'screen-view', lessonId: room._id, uid: 2, streamId: 'teacher', watching: true }));
+    await page.waitForFunction(() => promptFrames > 0);
+    assert.equal(await page.evaluate(() => screenRequests.length), 0);
+    await page.locator('[data-lesson-screen-consent]:modal [data-lesson-screen-decline]').click();
+    assert.equal(await page.locator('[data-lesson-screen-consent]:modal').count(), 0);
+    assert.equal(await page.evaluate(() => !!document.pictureInPictureElement), true);
     assert.deepEqual(errors, []);
 });
 
@@ -526,16 +587,24 @@ it('fits one or two cameras against the real Document PiP edges at compact, tall
         assertPanelFits(both, horizontal);
         assert(Math.abs(both.tiles[0].height - both.tiles[1].height) <= 1);
         if (width === 540) assert(horizontal, 'the landscape PiP lays out both cameras side by side');
-        const slots = await panel.evaluate(root => {
-            const toggle = root.querySelector('[data-lesson-screen-toggle]');
-            const cameraTile = root.querySelector('[data-lesson-participant=student]');
-            const before = cameraTile.getBoundingClientRect().toJSON();
-            toggle.click();
-            const camera = cameraTile.getBoundingClientRect().toJSON();
-            const screen = root.querySelector('[data-lesson-screen-dock]').getBoundingClientRect().toJSON();
-            toggle.click();
-            return { before, camera, screen };
+        const desktopPage = page.context().pages().find(other => other !== page);
+        const learner = desktopPage.locator('[data-lesson-participant=student]');
+        const before = await learner.boundingBox();
+        await desktopPage.locator('[data-lesson-screen-toggle]').click();
+        await desktopPage.waitForFunction(original => {
+            const camera = document.querySelector('[data-lesson-participant=student]').getBoundingClientRect();
+            const content = document.querySelector('.lesson-media__content');
+            return Math.abs(camera.height - original.height) <= 1 && content.scrollHeight <= content.clientHeight + 1;
+        }, before, { timeout: 3000 }).catch(async error => {
+            assert.fail(JSON.stringify({ width, height, before, actual: await panel.evaluate(panelGeometry), error: error.message }));
         });
+        const slots = await panel.evaluate(root => {
+            const camera = root.querySelector('[data-lesson-participant=student]').getBoundingClientRect().toJSON();
+            const screen = root.querySelector('[data-lesson-screen-dock]').getBoundingClientRect().toJSON();
+            return { camera, screen };
+        });
+        slots.before = before;
+        await desktopPage.locator('[data-lesson-screen-toggle]').click();
         assert(Math.abs(slots.before.width - slots.camera.width) <= 1 && Math.abs(slots.before.height - slots.camera.height) <= 1,
             `the ${width}×${height} desktop window preserves the learner camera size: ${JSON.stringify(slots)}`);
         assert(Math.abs(slots.screen.top - slots.camera.bottom) <= 2 && Math.abs(slots.screen.left - slots.camera.left) <= 1

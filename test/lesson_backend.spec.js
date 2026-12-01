@@ -920,6 +920,37 @@ describe('learner whole-screen media authorization', () => {
         await teacher.instance.message({ type: 'screen-view', lessonId: room._id, watching: true, flow: true }); await settle();
         await teacher.instance.message(request(4)); await settle(); assert.equal(received(student).length, 1);
     });
+    it('keeps a request identity through retries, accepts a learner receipt without granting capture, and discards a late refusal', async () => {
+        const pair = await activePair('hybrid');
+        const view = watching => pair.teacher.instance.message({ type: 'screen-view', lessonId: pair.room._id, watching });
+        const reply = (state, requestId) => pair.student.instance.message({ type: 'screen-state', lessonId: pair.room._id, state, requestId });
+        await view(true); await settle();
+        const first = pair.student.sent.findLast(m => m.type === 'screen-view').requestId;
+        assert(Number.isSafeInteger(first) && first > 0);
+        await view(true); await settle(); assert.equal(pair.student.sent.at(-1).requestId, first);
+        await reply('requested', first); await settle();
+        assert.equal(pair.teacher.sent.at(-1).state, 'requested'); assert.equal(pair.teacher.sent.at(-1).requestId, first);
+        assert.equal(pair.teacher.instance.otherScreenSharing, false);
+        await view(false); await view(true); await settle();
+        const next = pair.student.sent.findLast(m => m.type === 'screen-view').requestId;
+        assert(next > first);
+        await reply('declined', first); await settle();
+        assert.equal(pair.teacher.sent.filter(m => m.state === 'declined').length, 0);
+        await reply('sharing', next); await settle();
+        assert.equal(pair.teacher.sent.at(-1).state, 'sharing'); assert.equal(pair.teacher.sent.at(-1).requestId, next);
+    });
+    it('delivers a delayed fresh screen request without accepting a superseded control after withdrawal', async () => {
+        const pair = await activePair();
+        await pair.teacher.instance.message({ type: 'screen-view', lessonId: pair.room._id, watching: true }); await settle();
+        const envelope = busCalls.findLast(call => call.event.message.type === 'screen-view').event;
+        const delayed = { ...envelope, sentAt: Date.now() - 950, message: { ...envelope.message, controlVersion: envelope.message.controlVersion + 1 } };
+        const before = pair.student.sent.filter(m => m.type === 'screen-view').length;
+        await pair.student.instance.onLessonEvent(delayed);
+        assert.equal(pair.student.sent.filter(m => m.type === 'screen-view').length, before + 1);
+        await pair.student.instance.onLessonEvent({ ...delayed, message: { ...delayed.message, controlVersion: delayed.message.controlVersion + 1, watching: false } });
+        await pair.student.instance.onLessonEvent(delayed);
+        assert.equal(pair.student.sent.at(-1).watching, false);
+    });
     it('requires both the teacher view request and learner sharing state before sending only to that teacher', async () => {
         const pair = await activePair();
         const teacherMember = await model.members.findOne({ _id: 2 });

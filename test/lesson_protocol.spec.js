@@ -98,6 +98,8 @@ describe('lesson media protocol', () => {
         for (const state of ['sharing', 'stopped', 'declined']) {
             protocol.validateLessonMessage({ type: 'screen-state', lessonId: 'lesson-testing', state });
         }
+        const receipt = { type: 'screen-state', lessonId: 'lesson-testing', state: 'requested', requestId: 1 };
+        protocol.validateLessonMessage(receipt);
         protocol.validateLessonMessage({ type: 'screen', lessonId: 'lesson-testing', seq: 0, data: jpeg(1280, 720) });
         const request = { type: 'screen-window', lessonId: 'lesson-testing', seq: 1, level: 3, seen: 0 };
         protocol.validateLessonMessage(request);
@@ -112,6 +114,9 @@ describe('lesson media protocol', () => {
             { type: 'screen-view', lessonId: 'lesson-testing', watching: 1 },
             { type: 'screen-view', lessonId: 'lesson-testing' },
             { type: 'screen-view', lessonId: 'lesson-testing', watching: true, uid: 10 },
+            { type: 'screen-view', lessonId: 'lesson-testing', watching: true, requestId: 1 },
+            ...[undefined, null, 0, -1, 1.5, '1', Number.MAX_SAFE_INTEGER + 1].map((requestId) => ({ ...receipt, requestId })),
+            { ...receipt, snapshots: true },
             { type: 'screen-state', lessonId: 'lesson-testing', state: 'granted' },
             { type: 'screen-state', lessonId: 'lesson-testing', state: 'sharing', to: 2 },
             { type: 'screen', lessonId: 'lesson-testing', seq: -1, data: jpeg() },

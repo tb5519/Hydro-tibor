@@ -173,9 +173,18 @@ for (const engine of engines) {
         const share = page.locator('[data-lesson-screen-share]');
         assert.equal(await share.isVisible(), false);
         assert.equal((await requested(page)).includes('screen'), false);
+        await page.evaluate(() => {
+            const overlay = document.createElement('dialog');
+            overlay.id = 'test-workspace-dialog'; overlay.textContent = '学员正在查看题目';
+            document.body.append(overlay); overlay.showModal();
+        });
         await page.evaluate(() => watchScreen());
         await share.waitFor();
         assert.equal((await requested(page)).includes('screen'), false);
+        assert(await share.evaluate(el => {
+            const bounds = el.getBoundingClientRect();
+            return el.closest('dialog').matches(':modal') && document.elementFromPoint(bounds.x + 5, bounds.y + 5) === el;
+        }), 'the request appears above the active workspace dialog');
         await share.focus(); await page.keyboard.press('Enter');
         await waitForDevice(page, 'screen');
         const request = await page.evaluate(() => mediaRequests.find(item => item.name === 'screen'));
@@ -184,6 +193,8 @@ for (const engine of engines) {
         assert.equal(request.constraints.audio, false); assert.equal(request.constraints.video.displaySurface, 'monitor');
         assert.equal(await page.locator(classroomGuides).count(), 0);
         await settle(page, 'screen', 'allow');
+        assert.equal(await page.locator('[data-lesson-screen-consent]:modal').count(), 0);
+        await page.evaluate(() => document.getElementById('test-workspace-dialog').close());
         const stop = page.locator('[data-lesson-screen-stop]');
         await stop.waitFor(); await stop.click();
         await page.waitForFunction(() => tracks.find(item => item.name === 'screen').stream.getTracks()[0].readyState === 'ended');

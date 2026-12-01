@@ -348,6 +348,9 @@ export class LessonConnectionHandler extends ConnectionHandler {
     private incomingCamera = 0;
     private outgoingCamera = 0;
     private otherScreenSharing = false;
+    // Stable for one explicit viewing request, including its heartbeat messages.
+    private screenRequestId = 0;
+    private otherScreenRequestId = 0;
     private screenControlVersion = 0;
     private otherScreenControlVersion = -1;
     private queue = Promise.resolve();
@@ -551,7 +554,7 @@ export class LessonConnectionHandler extends ConnectionHandler {
     }
 
     private resetScreen() {
-        this.screenWatching = false; this.screenSharing = false;
+        this.screenWatching = false; this.screenSharing = false; this.screenRequestId = 0; this.otherScreenRequestId = 0;
         this.localSnapshotVersion = null; this.remoteSnapshotVersion = null;
         this.lastReceivedSnapshot = -1;
         this.otherScreenWatching = false; this.otherScreenDetail = false; this.otherScreenSharing = false;
@@ -571,12 +574,15 @@ export class LessonConnectionHandler extends ConnectionHandler {
             throw new LessonError('INVALID_MESSAGE', '课堂屏幕操作身份不正确。');
         }
         if (this.closing || Date.now() - this.lastAuthorization > 6500 || Date.now() - this.lastLoginCheck > 6500) return;
+        if (!teacher && payload.requestId !== undefined && payload.requestId !== this.otherScreenRequestId) return;
         this.lastActivity = Math.max(this.lastActivity, receivedAt);
         this.localSharp = payload.sharp === true;
         // Keep the same consent epoch across repeated two-second heartbeats.
         // Leaving preview or revoking the grant starts a new epoch on re-entry.
         this.localSnapshotVersion = payload.snapshots ? this.localSnapshotVersion ?? (this.screenControlVersion + 1) : null;
         if (payload.type === 'screen-view') {
+            if (payload.watching && !this.screenWatching) this.screenRequestId = this.screenControlVersion + 1;
+            if (!payload.watching) this.screenRequestId = 0;
             this.screenWatching = payload.watching;
             this.screenTiles = payload.watching && payload.mode === 'detail' && payload.tiles === true;
             if (!this.screenTiles) this.localScreenVp8 = false;
@@ -585,6 +591,7 @@ export class LessonConnectionHandler extends ConnectionHandler {
         if (!this.other || this.other.serverId !== serverId) return;
         emitLesson({ uid: this.other._id, lessonId: this.room._id, connectionId: this.other.connectionId,
             sentAt: Date.now(), message: { ...payload, uid: this.user._id, streamId: this.connectionId,
+                ...(teacher && this.screenRequestId && { requestId: this.screenRequestId }),
                 ...(this.localSnapshotVersion !== null && { snapshotVersion: this.localSnapshotVersion }),
                 controlVersion: ++this.screenControlVersion } });
     }
@@ -669,8 +676,10 @@ export class LessonConnectionHandler extends ConnectionHandler {
             return;
         }
         if (['screen-view', 'screen-state'].includes(message.type)) {
+            // Consent is a versioned control. An IPC delay that makes a video frame
+            // obsolete must not discard a fresh request to show the learner a choice.
             if (event.connectionId !== this.connectionId || !event.sentAt
-                || Date.now() - event.sentAt > LESSON_MEDIA_MAX_AGE_MS || event.sentAt > Date.now() + 1000
+                || Date.now() - event.sentAt > 10000 || event.sentAt > Date.now() + 1000
                 || Date.now() - this.lastAuthorization > 6500 || Date.now() - this.lastLoginCheck > 6500
                 || !this.other || message.lessonId !== this.room._id
                 || !Number.isSafeInteger(message.controlVersion) || message.controlVersion < 0
@@ -680,11 +689,13 @@ export class LessonConnectionHandler extends ConnectionHandler {
             if (message.type === 'screen-view') {
                 if (teacher || typeof message.watching !== 'boolean' || message.uid !== this.room.teacherUid) return;
                 this.otherScreenWatching = message.watching;
+                this.otherScreenRequestId = message.watching ? message.requestId || 0 : 0;
                 this.otherScreenDetail = message.watching && message.mode === 'detail';
                 this.otherScreenTiles = this.otherScreenDetail && message.tiles === true;
                 if (!this.otherScreenTiles) this.remoteScreenVp8 = false;
             } else {
-                if (!teacher || !['sharing', 'stopped', 'declined'].includes(message.state) || message.uid !== this.room.studentUid) return;
+                if (!teacher || !['requested', 'sharing', 'stopped', 'declined'].includes(message.state) || message.uid !== this.room.studentUid
+                    || (message.requestId !== undefined && message.requestId !== this.screenRequestId)) return;
                 this.otherScreenSharing = message.state === 'sharing';
             }
             this.otherScreenControlVersion = message.controlVersion;

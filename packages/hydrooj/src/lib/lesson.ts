@@ -160,7 +160,7 @@ export function validateLessonMessage(value: any) {
         screen: ['type', 'lessonId', 'seq', 'data', 'ticket', 'tile', 'codec', 'key', 'frame', 'sharp'],
         'screen-snapshot': ['type', 'lessonId', 'seq', 'data'],
         'screen-view': ['type', 'lessonId', 'watching', 'flow', 'mode', 'tiles', 'sharp', 'snapshots'],
-        'screen-state': ['type', 'lessonId', 'state', 'flow', 'sharp', 'snapshots'],
+        'screen-state': ['type', 'lessonId', 'state', 'flow', 'sharp', 'snapshots', 'requestId'],
     };
     if (!Object.hasOwn(fields, value.type) || Object.keys(value).some((key) => !fields[value.type].includes(key))) invalid();
     if (value.display !== undefined) {
@@ -185,7 +185,9 @@ export function validateLessonMessage(value: any) {
     if (['screen-view', 'screen-state'].includes(value.type) && !lessonId(value.lessonId)) invalid();
     if (value.mode !== undefined && (value.type !== 'screen-view' || value.watching !== true || !['preview', 'detail'].includes(value.mode))) invalid();
     if (value.type === 'screen-view' && typeof value.watching !== 'boolean') invalid();
-    if (value.type === 'screen-state' && !['sharing', 'stopped', 'declined'].includes(value.state)) invalid();
+    if (value.type === 'screen-state' && (!['requested', 'sharing', 'stopped', 'declined'].includes(value.state)
+        || (value.state === 'requested' && value.requestId === undefined)
+        || (value.requestId !== undefined && (!Number.isSafeInteger(value.requestId) || value.requestId < 1)))) invalid();
     if (value.snapshots !== undefined && (value.snapshots !== true || (value.type === 'screen-view'
         ? !value.watching || value.mode !== 'preview' : value.state !== 'sharing'))) invalid();
     if (['video', 'audio', 'screen', 'screen-snapshot'].includes(value.type) && (!lessonId(value.lessonId) || !Number.isSafeInteger(value.seq)

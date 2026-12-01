@@ -5,6 +5,13 @@ const css = `
 .lesson-screen-view *{box-sizing:border-box}
 .lesson-screen-view[hidden],.lesson-screen-dock[hidden],.lesson-screen-view [hidden],.lesson-screen-dock [hidden]{display:none!important}
 .lesson-screen-view.is-expanded{position:fixed;z-index:2147483006;border-radius:12px;box-shadow:0 10px 40px #0a17294d}
+.lesson-media.is-viewing-screen .lesson-media__content{overflow:clip}
+.lesson-media.is-viewing-screen [data-lesson-participant=teacher]{height:var(--watch-teacher-height,auto)}
+.lesson-media.is-viewing-screen [data-lesson-participant=student],.lesson-media.is-viewing-screen .lesson-screen-dock{height:var(--watch-learner-height,auto)}
+.lesson-screen-dock>.lesson-media__screen-status{position:absolute;bottom:0;left:0;right:0;z-index:2;padding:3px 6px;margin:0;color:white;background:#172437db;pointer-events:none;text-align:center}
+.lesson-screen-dock:has(.lesson-screen-view__picture>span:not([hidden]))>.lesson-media__screen-status{inset:31px 0 0;display:grid;place-items:center;background:#111b2d}
+.lesson-screen-dock:has(.lesson-screen-dock__recall:not([hidden]))>.lesson-media__screen-status{display:none}
+.lesson-screen-dock:has(.lesson-screen-view__picture>span[hidden]):not(:hover):not(:focus-within)>.lesson-media__screen-status{opacity:0}
 .lesson-screen-dock .lesson-screen-view{position:absolute;inset:0;border:0;border-radius:0}
 .lesson-screen-dock .lesson-screen-view__bar{position:absolute;top:0;left:0;right:0;z-index:1;background:linear-gradient(#132035cf,transparent)}
 .lesson-screen-dock .lesson-screen-view__picture{height:100%;aspect-ratio:auto}

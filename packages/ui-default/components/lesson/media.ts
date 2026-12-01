@@ -6,6 +6,7 @@ import { CAMERA_TARGET_FPS, LessonCameraFlow, LessonDisplayStats } from './camer
 import { createLessonCameraCodec } from './camera_codec';
 import { mountLessonScreen, SCREEN_INTERVAL } from './screen';
 import { mountLessonScreenView } from './screen_view';
+import { createScreenConsent } from './screen_consent';
 import { createLessonDirect } from './direct';
 import { createLessonTrtc, type TrtcTicket } from './trtc';
 
@@ -70,7 +71,9 @@ const PIP_STYLE = `
 .lesson-media__controls button,.lesson-media__exit-actions button{border:1px solid #475569;background:#263449;color:#f8fafc;font:inherit;border-radius:6px;padding:6px 8px;cursor:pointer;font-size:11px}.lesson-media .is-danger{background:#b91c1c;border-color:#dc2626}.lesson-media button:focus-visible{outline:2px solid #a5b4fc;outline-offset:2px}
 .lesson-media__exit{position:absolute;inset:0;z-index:20;display:grid;place-items:center;padding:14px;background:#0f172aeb}.lesson-media__exit-card{width:100%;padding:16px 12px;border:1px solid #64748b;border-radius:12px;background:#1e293b}.lesson-media__exit-card strong{font-size:16px}.lesson-media__exit-card p{font-size:12px;line-height:1.7;color:#cbd5e1;margin:12px 0 18px}.lesson-media__exit-actions{display:flex;gap:8px;justify-content:flex-end}
 .lesson-media__tile.is-compact{height:40px;aspect-ratio:auto}.is-compact .lesson-media__name,.is-compact .lesson-media__placeholder{position:absolute;left:6px;right:var(--controls-space,6px);max-width:none;padding:0;line-height:14px;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.is-compact .lesson-media__name{top:4px;bottom:auto;background:transparent}.is-compact .lesson-media__placeholder{bottom:4px;font-size:10px}
-@media(min-aspect-ratio:3/2) and (min-width:320px){.lesson-media__grid.has-two-pictures{grid-template-columns:repeat(2,minmax(0,1fr))}.lesson-media__grid.has-two-pictures>.lesson-screen-dock{grid-column:2}}
+@media(min-aspect-ratio:3/2) and (min-width:320px){.lesson-media:not(.is-viewing-screen) .lesson-media__grid.has-two-pictures{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(min-width:320px){.is-viewing-screen.is-wide-screen .lesson-media__grid.has-two-pictures{grid-template-columns:repeat(2,minmax(0,1fr))}.is-wide-screen .lesson-media__grid.has-two-pictures>.lesson-screen-dock{grid-column:2}}
+.lesson-media.is-viewing-screen .lesson-media__controls{flex:0 0 auto;padding-block:4px}
 [hidden]{display:none!important}.lesson-media__pip-composite{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
 `;
 
@@ -165,15 +168,6 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
   const screenStop = el('button', 'lesson-media__icon'); screenStop.type = 'button'; screenStop.dataset.lessonScreenStop = '';
   screenStop.title = '停止共享整个屏幕'; screenStop.setAttribute('aria-label', '停止共享整个屏幕');
   icon(screenStop, 'M3 4h18v13H3zM12 17v4m-4 0h8M4 3l16 18'); tileControls.append(screenStop);
-  const screenConsent = el('div', 'lesson-media__screen-consent'); screenConsent.dataset.lessonScreenConsent = ''; screenConsent.hidden = true;
-  screenConsent.setAttribute('role', 'group'); screenConsent.setAttribute('aria-label', '学员屏幕共享授权');
-  const screenHeading = el('strong', '', '老师请求查看你的整个屏幕');
-  screenConsent.append(screenHeading, el('p', '', '点击后请选择“整个屏幕”。你可以随时停止共享。'));
-  const screenActions = el('div', 'lesson-media__screen-actions');
-  const shareScreen = el('button', '', '选择整个屏幕'); shareScreen.type = 'button'; shareScreen.dataset.lessonScreenShare = '';
-  const declineScreen = el('button', '', '暂不共享'); declineScreen.type = 'button'; declineScreen.dataset.lessonScreenDecline = '';
-  const screenPage = el('button', '', '回页面授权'); screenPage.type = 'button'; screenPage.dataset.lessonScreenOpenPage = ''; screenPage.hidden = true;
-  screenActions.append(shareScreen, declineScreen, screenPage); screenConsent.append(screenActions);
   const screenStatus = el('p', 'lesson-media__screen-status'); screenStatus.dataset.lessonScreenStatus = ''; screenStatus.setAttribute('role', 'status'); screenStatus.hidden = true;
   const desktop = control('重新打开悬浮窗', 'data-lesson-desktop'); desktop.hidden = true;
   const retry = control('重试设备', 'data-lesson-device-retry'); retry.hidden = true;
@@ -187,7 +181,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
   const exitCancel = el('button', '', '继续上课'); exitCancel.type = 'button'; exitCancel.dataset.lessonExitCancel = '';
   const exitConfirm = el('button', 'is-danger', '确认退出'); exitConfirm.type = 'button'; exitConfirm.dataset.lessonExitConfirm = '';
   exitActions.append(exitCancel, exitConfirm); exitCard.append(exitTitle, exitDetail, exitActions); exitOverlay.append(exitCard);
-  const content = el('div', 'lesson-media__content'); content.append(grid, screenConsent, screenStatus, status);
+  const content = el('div', 'lesson-media__content'); content.append(grid, screenStatus, status);
   const browser = macBrowser(win.navigator);
   const macScreenHelp = el('details', 'lesson-media__screen-consent');
   if (browser) {
@@ -292,6 +286,9 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
   let drag: { x: number; y: number; left: number; top: number; pointerId: number } | null = null;
   let pip: PictureInPictureWindow | null = null;
   let pipPending = false;
+  let dockResizeFrame = 0;
+  let dockResizeHost: Window | null = null;
+  let screenDesktopSize: { window: Window; oldWidth: number; oldHeight: number; newHeight: number; newWidth: number } | null = null;
   let desktopReservation: LessonDesktopReservation | null = null;
   const reservations = new Set<LessonDesktopReservation>();
   let captureBudget = VIDEO_FRAME_TARGET * 2;
@@ -312,6 +309,12 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
   const captureCanvas = doc.createElement('canvas'); captureCanvas.width = VIDEO_WIDTH; captureCanvas.height = VIDEO_HEIGHT;
   let captureContext: CanvasRenderingContext2D | null = null;
   let screen: ReturnType<typeof mountLessonScreen> | undefined;
+  const approveScreen = (source: Window) => { void screen?.startSharing(source); };
+  const declineScreen = () => screen?.declineSharing();
+  // The main classroom remains actionable even when the camera panel lives in a separate window.
+  const pageConsent = createScreenConsent(doc, approveScreen, declineScreen);
+  let desktopConsent: ReturnType<typeof createScreenConsent> | undefined;
+  let hasScreenRequest = false;
   screen = mountLessonScreen(config, {
     remoteVideoHost: screenView.trtcHost,
     onCloudRoomNeeded(needed) {
@@ -701,6 +704,11 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     rtcCameraHost.hidden = !!direct || !rtc || !remoteReady;
     if (nativeCanvas) nativeCanvas.hidden = !remoteReady;
     remotePlaceholder.hidden = remoteReady;
+    const watching = isTeacher && screenState.watching;
+    if (watching && !root.classList.contains('is-viewing-screen')) {
+      root.classList.toggle('is-wide-screen', !!pip && pip.innerWidth >= 320 && pip.innerWidth / pip.innerHeight >= 1.5);
+    }
+    root.classList.toggle('is-viewing-screen', watching);
     screenView.update(isTeacher && screenState.watching, screenState.peerSharing, showingScreen, screenState.waitingForDetail, screenState.delayedDetail);
     remoteScreen.hidden = !showingScreen || !screenState.remoteSource;
     if (!remoteScreen.hidden) { if (remoteScreen.getAttribute('src') !== screenState.remoteSource) remoteScreen.src = screenState.remoteSource!; }
@@ -714,11 +722,15 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     screenStop.hidden = isTeacher || !screenState.sharing;
     localTile.style.setProperty('--controls-space', isTeacher || screenState.sharing ? '102px' : '70px');
     remoteTile.style.setProperty('--controls-space', isTeacher ? '38px' : '6px');
-    screenConsent.hidden = isTeacher || !screenState.requested;
-    shareScreen.disabled = screenState.starting || !connected || !peerOnline;
-    shareScreen.textContent = screenState.starting ? '正在等待授权…' : '选择整个屏幕';
-    declineScreen.disabled = screenState.starting;
-    screenPage.hidden = !pip || !screenState.needsPageAuthorization;
+    if (hasScreenRequest !== screenState.requested) {
+      hasScreenRequest = screenState.requested;
+      // The browser may throttle the background tab's PiP canvas timer.
+      if (composite) drawComposite();
+    }
+    pageConsent.update(screenState);
+    desktopConsent?.update(screenState);
+    if (watching && screenStatus.parentNode !== screenView.dock) screenView.dock.append(screenStatus);
+    else if (!watching && screenStatus.parentNode === screenView.dock) grid.after(screenStatus);
     screenStatus.textContent = screenState.statusText || screenState.error;
     screenStatus.hidden = !screenStatus.textContent;
     if (browser) {
@@ -743,6 +755,34 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
       : direct && peerOnline && directState !== 'connected' ? '正在建立师生直连…' : rtc && avTransport === 'trtc' && rtcState !== 'connected' && !rtcFailure ? '正在连接腾讯课堂音视频…' : '';
     status.textContent = [base, connectionStatus, rtcFailure, cameraFailure, audioFailure, inputStatus, desktopFailure, beautyFailure].filter(Boolean).join(' ');
     status.hidden = !status.textContent;
+  }
+  // Give the new desktop row its own space. If the OS limits the window, use
+  // any spare teacher-tile height before scaling the two learner views together.
+  function screenLayout(measureOnly = false) {
+    if (screenView.dock.hidden || root.hidden || !root.isConnected) return 0;
+    const host = root.ownerDocument.defaultView!;
+    const width = grid.clientWidth;
+    if (!width) return 0;
+    const wide = !!pip && root.classList.contains('is-wide-screen') && grid.classList.contains('has-two-pictures') && width >= 320;
+    const teacher = localTile.classList.contains('is-compact') ? 40 : (wide ? (width - 1) / 2 : width) * 9 / 16;
+    const learner = remoteTile.classList.contains('is-compact') ? 40 : (wide ? (width - 1) / 2 : width) * 9 / 16;
+    const maximum = pip ? pip.innerHeight : parseFloat(host.getComputedStyle(root).maxHeight);
+    if (!Number.isFinite(maximum) || maximum <= 0) return 0;
+    let remaining = maximum - header.offsetHeight - controls.offsetHeight - (root.offsetHeight - root.clientHeight);
+    for (const row of Array.from(content.children) as HTMLElement[]) {
+      if (row === grid || row.hidden) continue;
+      const style = host.getComputedStyle(row);
+      remaining -= row.getBoundingClientRect().height + parseFloat(style.marginTop || '0') + parseFloat(style.marginBottom || '0');
+    }
+    if (!beautyControls.hidden) remaining -= beautyControls.offsetHeight + 1;
+    remaining -= wide ? 1 : 2;
+    const desired = wide ? 2 * learner : teacher + 2 * learner;
+    if (measureOnly) return Math.max(0, Math.ceil(desired - remaining));
+    const self = wide ? 0 : Math.min(teacher, Math.max(Math.min(32, teacher), remaining - learner * 2));
+    const view = Math.max(1, Math.min(learner, (remaining - self) / 2));
+    grid.style.setProperty('--watch-teacher-height', (wide ? view : self) + 'px');
+    grid.style.setProperty('--watch-learner-height', view + 'px');
+    return 0;
   }
   function clearRemote() {
     displayStats.reset();
@@ -814,8 +854,10 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     composite = null;
   }
   function restorePanel() {
+    desktopConsent?.dispose(); desktopConsent = undefined;
     if (root.ownerDocument !== doc && !disposed) doc.body.append(root);
-    beautyDesktopSize = null; beautyExpanded = false;
+    dockResizeHost?.cancelAnimationFrame(dockResizeFrame); dockResizeFrame = 0; dockResizeHost = null;
+    screenDesktopSize = null; beautyDesktopSize = null; beautyExpanded = false;
     pip = null; root.classList.remove('is-desktop'); startCaptureClock(win); render();
     if (position) place(position);
   }
@@ -867,6 +909,12 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
       context.fillStyle = '#111827cc'; context.fillRect(5, top + 154, Math.min(310, context.measureText(label).width + 12), 21);
       context.fillStyle = '#f8fafc'; context.fillText(label, 11, top + 169, 298);
     });
+    if (hasScreenRequest) {
+      context.fillStyle = '#12283a'; context.fillRect(0, 0, 320, 53);
+      context.fillStyle = '#fff'; context.font = 'bold 16px sans-serif';
+      context.fillText('老师请求查看你的屏幕', 12, 22);
+      context.font = '13px sans-serif'; context.fillText('请返回课堂网页，选择共享或暂不共享。', 12, 43);
+    }
   }
   function cancelDesktop(reservation?: LessonDesktopReservation) {
     if (!reservation || reservation.cancelled) return;
@@ -926,6 +974,9 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
         cancelDesktop(reservation); return;
       }
       pip = next; next.document.body.replaceChildren(root); root.classList.add('is-desktop'); startCaptureClock(next);
+      desktopConsent = createScreenConsent(next.document, approveScreen, declineScreen, () => {
+        closeDesktop(); win.focus(); pageConsent.focus();
+      });
     } catch (cause: any) {
       if (attempt === generation && current && !disposed) {
         desktopFailure = cause?.name === 'NotAllowedError'
@@ -1043,11 +1094,41 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     if (!current || config.uid !== current.teacherUid) return;
     beautyExpanded = !beautyExpanded; render(); resizeBeautyDesktop(beautyExpanded);
   });
-  screenToggle.addEventListener('click', () => screen?.toggleView());
-  shareScreen.addEventListener('click', () => { void screen?.startSharing(shareScreen.ownerDocument.defaultView || win); });
-  declineScreen.addEventListener('click', () => screen?.declineSharing());
+  screenToggle.addEventListener('click', () => {
+    screen?.toggleView();
+    if (screenView.dock.hidden) {
+      const saved = screenDesktopSize; screenDesktopSize = null;
+      // A user-resized window keeps its new dimensions when the preview closes.
+      if (saved && pip === saved.window && Math.abs(pip.outerWidth - saved.newWidth) <= 2 && Math.abs(pip.outerHeight - saved.newHeight) <= 2) {
+        try { pip.resizeTo(saved.oldWidth, saved.oldHeight); } catch { /* The browser controls the desktop window. */ }
+      }
+    } else if (pip) {
+      // Chromium scales *both* dimensions if the requested window exceeds
+      // one quarter of the display. Bound the height to keep the camera width.
+      const display = pip.screen;
+      const maxHeight = (width: number) => Math.floor(Math.min(display.height * .8, display.width * display.height / (4 * width)));
+      const oldWidth = pip.outerWidth; const oldHeight = pip.outerHeight;
+      let newWidth = oldWidth;
+      let newHeight = oldHeight + screenLayout(true);
+      if (newHeight > maxHeight(oldWidth) && root.classList.contains('is-wide-screen') && grid.classList.contains('has-two-pictures')) {
+        // A short, wide desktop fits a taller single column at the original
+        // camera width even when the OS disallows adding a second full row.
+        newWidth = Math.ceil(remoteTile.clientWidth + oldWidth - pip.innerWidth);
+        newHeight += Math.ceil(remoteTile.clientWidth * 9 / 16) + 1;
+      }
+      newHeight = Math.min(newHeight, maxHeight(newWidth));
+      if (newHeight > oldHeight && newWidth > 0) {
+        try {
+          pip.resizeTo(newWidth, newHeight);
+          if (newWidth !== oldWidth) root.classList.remove('is-wide-screen');
+          screenDesktopSize = { window: pip, oldWidth, oldHeight, newWidth, newHeight };
+        } catch { /* A constrained window uses the fitted rows below. */ }
+      }
+    }
+    screenLayout();
+    if (position && !pip) place(position);
+  });
   screenStop.addEventListener('click', () => screen?.stopSharing());
-  screenPage.addEventListener('click', () => { closeDesktop(); win.focus(); shareScreen.focus(); });
   beautyControls.addEventListener('keydown', event => {
     if (event.key === 'Escape') { event.preventDefault(); beautyExpanded = false; render(); resizeBeautyDesktop(false); beautyToggle.focus(); }
   });
@@ -1089,6 +1170,16 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
   });
   const resize = () => { if (position && !pip) place(position); };
   win.addEventListener('resize', resize);
+  const dockObserver = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => {
+    const host = root.ownerDocument.defaultView;
+    if (!host || dockResizeFrame || screenView.dock.hidden) return;
+    dockResizeHost = host;
+    dockResizeFrame = host.requestAnimationFrame(() => {
+      dockResizeFrame = 0; dockResizeHost = null; screenLayout();
+      if (position && !pip && !screenView.dock.hidden) place(position);
+    });
+  });
+  for (const node of [root, grid, header, controls, screenStatus, status, beautyControls]) dockObserver?.observe(node);
   function captureFrame() {
     const tick = win.performance.now();
     if (captureTimerWindow.document.hidden && tick - lastCameraTick < VIDEO_INTERVAL - 3) return;
@@ -1376,8 +1467,8 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
       doc.removeEventListener('visibilitychange', checkDevices);
       win.removeEventListener('pageshow', checkDevices); win.removeEventListener('focus', checkDevices);
       win.navigator.mediaDevices?.removeEventListener?.('devicechange', checkDevices);
-      screen?.dispose();
-      screenView.dispose(); nativeCamera.dispose();
+      pageConsent.dispose(); desktopConsent?.dispose(); screen?.dispose();
+      dockObserver?.disconnect(); screenView.dispose(); nativeCamera.dispose();
       stopCaptureClocks();
       win.clearInterval(staleTimer);
       win.removeEventListener('resize', resize); root.remove();
