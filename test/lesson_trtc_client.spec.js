@@ -45,11 +45,11 @@ test('vendored SDK matches the fixed official standalone release', () => {
         'ea70df9a87bcbb9a0659f16878974416c8d06a5d3ba02acf8a321608518cc921');
 });
 
-test('camera and screen publish independently, profile switches reuse the granted track and exit releases only clones', async () => {
+test('camera and high-detail screen publish independently, and stopping a screen releases only its clone', async () => {
     const { clients, sdk } = fakeSdk();
     const rtc = createLessonTrtc({}, async () => sdk);
     const [audio, camera, screen] = [track(), track(), track()];
-    await rtc.setAudio(audio); await rtc.setCamera(camera); await rtc.setScreen(screen, 'preview'); await rtc.join(ticket);
+    await rtc.setAudio(audio); await rtc.setCamera(camera); await rtc.setScreen(screen); await rtc.join(ticket);
     const [c] = clients;
     const config = (key) => c.calls.find(([action]) => action === key)[1];
     assert.equal(config('enterRoom').privateMapKey, ticket.privateMapKey);
@@ -57,13 +57,12 @@ test('camera and screen publish independently, profile switches reuse the grante
     assert.equal(config('startLocalAudio').option.audioTrack, audio.copy);
     assert.equal(config('startLocalVideo').option.profile.frameRate, 30);
     assert.equal(config('startScreenShare').streamType, 'sub');
-    assert.equal(config('startScreenShare').option.profile.frameRate, 3);
-    await rtc.setScreen(screen, 'detail');
-    const detail = config('updateScreenShare').option;
+    const detail = config('startScreenShare').option;
+    await rtc.setScreen(screen); assert.equal(c.count('updateScreenShare'), 0);
     assert.equal(detail.profile.width, 1920); assert.equal(detail.profile.frameRate, 30);
     assert.equal(screen.copy.constraints.width.ideal, 1920); assert.equal(screen.copy.constraints.frameRate.ideal, 30);
     assert.equal(detail.qosPreference, 'clear'); assert.equal(c.count('startScreenShare'), 1);
-    await rtc.setScreen(null, 'preview');
+    await rtc.setScreen(null);
     assert.equal(screen.copy.readyState, 'ended'); assert.equal(screen.readyState, 'live');
     assert.equal(camera.copy.readyState, 'live'); assert.equal(c.count('stopLocalVideo'), 0);
     await rtc.join({ ...ticket, userSig: 'refreshed' });
@@ -168,20 +167,20 @@ test('revoking a medium immediately stops its published and pending clones and p
     await rtc.join(ticket);
     const [client] = clients;
     const camera = track(); const mic = track(); const screen = track(); const replacement = track();
-    await rtc.setCamera(camera); await rtc.setAudio(mic); await rtc.setScreen(screen, 'preview');
+    await rtc.setCamera(camera); await rtc.setAudio(mic); await rtc.setScreen(screen);
     let finish;
     client.updateScreenShare = () => new Promise(resolve => { finish = resolve; });
-    const publishing = rtc.setScreen(replacement, 'detail');
+    const publishing = rtc.setScreen(replacement);
     await tick();
     const oldCopy = screen.copy; const pendingCopy = replacement.copy;
     assert.equal(pendingCopy.readyState, 'live');
-    const withdrawing = rtc.setScreen(null, 'preview');
+    const withdrawing = rtc.setScreen(null);
     assert.equal(oldCopy.readyState, 'ended'); assert.equal(pendingCopy.readyState, 'ended');
     assert.equal(camera.copy.readyState, 'live'); assert.equal(mic.copy.readyState, 'live');
     assert.equal(replacement.readyState, 'live');
     const muted = rtc.setAudio(null); const cameraOff = rtc.setCamera(null);
     assert.equal(mic.copy.readyState, 'ended'); assert.equal(camera.copy.readyState, 'ended');
-    const reopening = rtc.setScreen(replacement, 'detail');
+    const reopening = rtc.setScreen(replacement);
     finish(); await Promise.all([publishing, withdrawing, muted, cameraOff, reopening]);
     assert.notEqual(replacement.copy, pendingCopy); assert.equal(replacement.copy.readyState, 'live');
     assert.equal(client.count('startScreenShare'), 2); assert.equal(client.count('stopScreenShare'), 1);

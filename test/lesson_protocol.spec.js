@@ -26,6 +26,23 @@ function jpeg(width = 320, height = 240, padding = 0) {
 }
 const tab = (uid) => `lesson-tab-${uid}-testing`;
 describe('lesson media protocol', () => {
+    it('allows only bounded JPEG snapshots on a separate five-second budget', () => {
+        const frame = { type: 'screen-snapshot', lessonId: 'lesson-testing', seq: 1, data: jpeg(640, 400) };
+        protocol.validateLessonMessage(frame);
+        for (const change of [{ data: jpeg(641, 400) }, { data: jpeg(640, 401) }, { data: jpeg(640, 400, 65536) },
+            { data: 'data:text/plain;base64,aGk=' }, { ticket: 3 }, { seq: -1 }, { streamId: 'spoof' }]) {
+            assert.throws(() => protocol.validateLessonMessage({ ...frame, ...change }), code('INVALID_MESSAGE'));
+        }
+        const control = { lessonId: frame.lessonId, snapshots: true };
+        for (const change of [{ type: 'screen-view', watching: false }, { type: 'screen-view', watching: true, mode: 'detail' },
+            { type: 'screen-state', state: 'declined' }]) {
+            assert.throws(() => protocol.validateLessonMessage({ ...control, ...change }), code('INVALID_MESSAGE'));
+        }
+        const limiter = new protocol.LessonRateLimit();
+        assert(limiter.accept(frame.type, frame.data.length, 10000));
+        assert(!limiter.accept(frame.type, frame.data.length, 14000));
+        assert(limiter.accept(frame.type, frame.data.length, 15000));
+    });
     it('validates camera receive windows and JPEG tickets while accepting existing untagged frames', () => {
         const window = { type: 'camera-window', lessonId: 'lesson-testing', seq: 1, level: 0 };
         const frame = { type: 'video', lessonId: window.lessonId, seq: 0, data: jpeg() };

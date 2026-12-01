@@ -32,6 +32,7 @@ interface LessonResumption {
 interface BookingSlot { _id: string; lessonId: string; expiresAt: Date }
 export interface LessonEvent {
     uid: number; lessonId: string; connectionId?: string; sentAt?: number;
+    snapshotAgreement?: { view: number; grant: number };
     message: Record<string, any>;
 }
 declare module '../service/db' {

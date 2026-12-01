@@ -5,7 +5,6 @@ export interface TrtcTicket {
 
 type VideoKind = 'camera' | 'screen';
 type TrackKind = VideoKind | 'audio';
-type ScreenMode = 'preview' | 'detail';
 type Connection = 'connecting' | 'connected' | 'disconnected';
 function sdkError(cause?: { code?: number; extraCode?: number }) {
   const code = Number(cause?.extraCode || cause?.code);
@@ -30,20 +29,16 @@ const loadSdk = async () => {
   return sdk;
 };
 
-function screenProfile(track: MediaStreamTrack, mode: ScreenMode) {
+function screenProfile(track: MediaStreamTrack) {
   const { width = 1920, height = 1080 } = track.getSettings();
-  const detail = mode === 'detail';
-  // Current settings can still be the 480 px preview while its constraint
-  // update is in flight. Use them for aspect ratio, not as the detail ceiling.
-  const scale = Math.min((detail ? 1920 : 480) / width, (detail ? 1200 : 320) / height);
+  const scale = Math.min(1920 / width, 1200 / height);
   return { width: Math.max(2, Math.round(width * scale / 2) * 2), height: Math.max(2, Math.round(height * scale / 2) * 2),
-    frameRate: detail ? 30 : 3, bitrate: detail ? Math.max(1600, Math.min(6500, Math.round(width * height * scale * scale / 500))) : 220 };
+    frameRate: 30, bitrate: Math.max(1600, Math.min(6500, Math.round(width * height * scale * scale / 500))) };
 }
 
 export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
   const tracks: Record<TrackKind, MediaStreamTrack | null> = { audio: null, camera: null, screen: null };
   const views: Record<VideoKind, HTMLElement | null> = { camera: null, screen: null };
-  let mode: ScreenMode = 'preview';
   let muted = false;
   let disposed = false;
   let ticket: TrtcTicket | null = null;
@@ -58,7 +53,7 @@ export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
   // UI callbacks receive no credentials or signed URLs, including on SDK errors.
   const failed = (cause?) => options.onError?.(sdkError(cause));
   const streamType = (sdk, kind: VideoKind) => kind === 'camera' ? sdk.TYPE.STREAM_TYPE_MAIN : sdk.TYPE.STREAM_TYPE_SUB;
-  type Published = { source: MediaStreamTrack; owned: MediaStreamTrack; mode: ScreenMode };
+  type Published = { source: MediaStreamTrack; owned: MediaStreamTrack };
   interface Room {
     sdk: any; client: any; ticket: TrtcTicket; joined: boolean; lost: boolean; kicked: boolean;
     published: Partial<Record<TrackKind, Published>>; available: Set<VideoKind>;
@@ -84,12 +79,11 @@ export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
       old = undefined;
     }
     if (!source) return;
-    if (old?.source === source && (kind !== 'screen' || old.mode === mode)) return;
+    if (old?.source === source) return;
     // The SDK may stop its capture on unpublish/exit. The classroom retains
     // ownership of the device grant, the local preview and the original track.
-    const owned = old?.source === source ? old.owned : source.clone();
+    const owned = source.clone();
     r.copies.set(owned, kind);
-    const profileMode = mode;
     try {
       if (kind === 'audio') {
         const config = { option: { audioTrack: owned } };
@@ -100,7 +94,7 @@ export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
         if (old) await r.client.updateLocalVideo(config); else await r.client.startLocalVideo(config);
       } else {
         if ('contentHint' in owned) owned.contentHint = 'detail';
-        const profile = screenProfile(source, profileMode);
+        const profile = screenProfile(source);
         // Clones keep their own capture constraints. Upgrade this encoder's
         // input too when the teacher pulls a preview out into a larger window.
         try {
@@ -109,15 +103,14 @@ export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
         } catch { /* Browsers can restrict capture constraints. Keep the live grant and configure the encoder below. */ }
         if (owned.readyState === 'ended') { r.copies.delete(owned); return; }
         const config = { option: { videoTrack: owned, qosPreference: r.sdk.TYPE.QOS_PREFERENCE_CLEAR, profile } };
-        if (old && old.owned === owned) await r.client.updateScreenShare({ option: { profile: config.option.profile, qosPreference: config.option.qosPreference } });
-        else if (old) await r.client.updateScreenShare(config);
+        if (old) await r.client.updateScreenShare(config);
         else await r.client.startScreenShare({ ...config, streamType: r.sdk.TYPE.STREAM_TYPE_SUB });
       }
-      if (old && old.owned !== owned) { old.owned.stop(); r.copies.delete(old.owned); }
-      r.published[kind] = { source, owned, mode: profileMode };
+      if (old) { old.owned.stop(); r.copies.delete(old.owned); }
+      r.published[kind] = { source, owned };
     } catch (error) {
       const withdrawn = owned.readyState === 'ended' && (disposed || tracks[kind] !== source || !r.copies.has(owned));
-      if (owned !== old?.owned) { owned.stop(); r.copies.delete(owned); }
+      owned.stop(); r.copies.delete(owned);
       if (!withdrawn) throw error;
     }
   };
@@ -264,7 +257,7 @@ export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
     },
     setAudio: (track: MediaStreamTrack | null) => setTrack('audio', track),
     setCamera: (track: MediaStreamTrack | null) => setTrack('camera', track),
-    setScreen(track: MediaStreamTrack | null, next: ScreenMode) { mode = next; return setTrack('screen', track); },
+    setScreen: (track: MediaStreamTrack | null) => setTrack('screen', track),
     setRemoteView(kind: VideoKind, view: HTMLElement | null) { views[kind] = view; return update((r) => syncView(r, kind)); },
     setRemoteAudioMuted(value: boolean) { muted = value; return update(syncAudio); },
     async resumePlayback() {

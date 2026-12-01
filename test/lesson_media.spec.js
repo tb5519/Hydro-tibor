@@ -951,7 +951,7 @@ async function connectCloudFixture(f, ticket) {
     f.media.configureTransport('trtc', ticket);
     f.media.setConnected(true);
     const teacher = !!f.root.querySelector('[data-lesson-participant="teacher"] [data-lesson-local-video]');
-    f.media.receive({ type: 'peer', online: true, screenModes: true, streamId: teacher ? 'student-screen-tab' : 'teacher-screen-tab' });
+    f.media.receive({ type: 'peer', online: true, screenModes: true, screenSnapshots: true, streamId: teacher ? 'student-screen-tab' : 'teacher-screen-tab' });
     await tick();
     return f.rtcInstances.at(-1);
 }
@@ -971,13 +971,15 @@ it('publishes classroom devices as separate native tracks and changes only the s
     const micButton = f.root.querySelector('[data-lesson-microphone]');
     micButton.click(); assert.equal(cloud.last('setAudio')[1], null); assert.equal(mic.enabled, false);
     micButton.click(); assert.equal(cloud.last('setAudio')[1], mic); assert.equal(mic.enabled, true);
-    f.media.receive(screenMessage('screen-view', { watching: true, mode: 'preview' }));
+    f.media.receive(screenMessage('screen-view', { watching: true, mode: 'preview', snapshots: true }));
     assert.equal(f.screenCaptures.length, 0);
     f.root.querySelector('[data-lesson-screen-share]').click(); await tick();
     const display = f.screenStreams[0].track;
-    assert.deepEqual(cloud.last('setScreen').slice(1), [display, 'preview']);
+    f.advance(5000);
+    assert(f.sent.some(m => m.type === 'screen-snapshot'));
+    assert(!cloud.calls.some(([method, track]) => method === 'setScreen' && track));
     f.media.receive(screenMessage('screen-view', { watching: true, mode: 'detail' })); await tick();
-    assert.deepEqual(cloud.last('setScreen').slice(1), [display, 'detail']);
+    assert.equal(cloud.last('setScreen')[1], display);
     const cameraButton = f.root.querySelector('[data-lesson-camera]');
     cameraButton.click(); assert.equal(cloud.last('setCamera')[1], null); assert.equal(camera.stopped, 1);
     assert.equal(display.stopped, 0); assert.equal(cloud.last('setScreen')[1], display);
@@ -1004,7 +1006,12 @@ it('shows the learner camera and authorized screen in separate views and ignores
     const screenHost = f.root.querySelector('.lesson-screen-view__stream');
     assert.equal(cameraHost.hidden, false); assert.equal(screenHost.hidden, true);
     f.root.querySelector('[data-lesson-screen-toggle]').click();
-    f.media.receive(screenMessage('screen-state', { state: 'sharing' }, lesson.studentUid)); await tick();
+    f.media.receive(screenMessage('screen-state', { state: 'sharing', snapshots: true }, lesson.studentUid)); await tick();
+    f.media.receive(screenMessage('screen-snapshot', { seq: 1, data: jpeg }, lesson.studentUid));
+    assert.equal(screenHost.hidden, true); assert.equal(cameraHost.hidden, false);
+    assert.equal(f.root.querySelector('[data-lesson-remote-screen]').getAttribute('src'), jpeg);
+    assert(!cloud.calls.some(([method, kind, view]) => method === 'setRemoteView' && kind === 'screen' && view));
+    f.root.querySelector('[data-lesson-screen-float]').click(); await tick();
     assert.equal(cloud.last('setRemoteView')[2], screenHost);
     assert.equal(screenHost.hidden, false); assert.equal(cameraHost.hidden, false);
     assert.equal(cameraHost.contains(screenHost) || screenHost.contains(cameraHost), false);

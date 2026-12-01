@@ -24,7 +24,7 @@ export function emitLesson(event: lesson.LessonEvent) {
     if (!process.send || !process.connected) throw new LessonError('UNAVAILABLE', '课堂连接暂时不可用。');
     const payload = BSON.EJSON.stringify([event]); const bytes = Buffer.byteLength(payload);
     const video = event.message.type === 'video';
-    const screen = event.message.type === 'screen';
+    const screen = event.message.type === 'screen' || event.message.type === 'screen-snapshot';
     const audio = event.message.type === 'audio';
     // Camera IPC has its own bounded allowance so a large picture does not
     // consume the original microphone and control-message capacity.
@@ -316,11 +316,14 @@ export class LessonConnectionHandler extends ConnectionHandler {
     private attendanceThrough = 0;
     private canTeach = false;
     private authorizationVersion = 0;
-    private sequences = { audio: -1, video: -1, screen: -1, 'camera-window': -1, 'screen-window': -1 };
+    private sequences = { audio: -1, video: -1, screen: -1, 'screen-snapshot': -1, 'camera-window': -1, 'screen-window': -1 };
     // Ephemeral, connection-scoped agreement: requesting a view never grants
     // capture consent, and consent never authorizes an unwanted transmission.
     private screenWatching = false;
     private screenSharing = false;
+    private localSnapshotVersion: number | null = null;
+    private remoteSnapshotVersion: number | null = null;
+    private lastReceivedSnapshot = -1;
     private otherScreenWatching = false;
     private otherScreenDetail = false;
     private otherScreenTiles = false;
@@ -387,6 +390,13 @@ export class LessonConnectionHandler extends ConnectionHandler {
         const receivedAt = Date.now();
         try {
             if (this.mediaConfig?.provider === 'trtc' && ['audio', 'video', 'screen', 'screen-window', 'camera-window'].includes(payload?.type)) return;
+            if (payload?.type === 'screen-snapshot') {
+                if (this.mediaConfig?.provider !== 'trtc' || this.localSnapshotVersion === null || this.remoteSnapshotVersion === null
+                    || this.user._id !== this.room.studentUid || !this.limiter.accept('screen-snapshot', 0, receivedAt)) return;
+                validateLessonMessage(payload);
+                this.relay(payload);
+                return;
+            }
             const size = validateLessonMessage(payload);
             if (this.sampleStart && this.room?._id === payload.lessonId) {
                 if (payload.type === 'video' && payload.codec === 'vp8') this.incomingNative++;
@@ -472,6 +482,7 @@ export class LessonConnectionHandler extends ConnectionHandler {
             || payload.type === 'screen-window' && this.needsScreenKey)) payload = { ...payload, key: true };
         this.sequences[payload.type] = payload.seq;
         emitLesson({ uid: this.other._id, lessonId: this.room._id, connectionId: this.other.connectionId,
+            ...(payload.type === 'screen-snapshot' && { snapshotAgreement: { view: this.remoteSnapshotVersion, grant: this.localSnapshotVersion } }),
             sentAt: Date.now(), message: { ...payload, uid: this.user._id, streamId: this.connectionId } });
     }
 
@@ -495,6 +506,8 @@ export class LessonConnectionHandler extends ConnectionHandler {
 
     private resetScreen() {
         this.screenWatching = false; this.screenSharing = false;
+        this.localSnapshotVersion = null; this.remoteSnapshotVersion = null;
+        this.lastReceivedSnapshot = -1;
         this.otherScreenWatching = false; this.otherScreenDetail = false; this.otherScreenSharing = false;
         this.otherScreenControlVersion = -1;
         this.screenTiles = false; this.otherScreenTiles = false; this.localScreenVp8 = false; this.remoteScreenVp8 = false;
@@ -514,6 +527,9 @@ export class LessonConnectionHandler extends ConnectionHandler {
         if (this.closing || Date.now() - this.lastAuthorization > 6500 || Date.now() - this.lastLoginCheck > 6500) return;
         this.lastActivity = Math.max(this.lastActivity, receivedAt);
         this.localSharp = payload.sharp === true;
+        // Keep the same consent epoch across repeated two-second heartbeats.
+        // Leaving preview or revoking the grant starts a new epoch on re-entry.
+        this.localSnapshotVersion = payload.snapshots ? this.localSnapshotVersion ?? (this.screenControlVersion + 1) : null;
         if (payload.type === 'screen-view') {
             this.screenWatching = payload.watching;
             this.screenTiles = payload.watching && payload.mode === 'detail' && payload.tiles === true;
@@ -523,6 +539,7 @@ export class LessonConnectionHandler extends ConnectionHandler {
         if (!this.other || this.other.serverId !== serverId) return;
         emitLesson({ uid: this.other._id, lessonId: this.room._id, connectionId: this.other.connectionId,
             sentAt: Date.now(), message: { ...payload, uid: this.user._id, streamId: this.connectionId,
+                ...(this.localSnapshotVersion !== null && { snapshotVersion: this.localSnapshotVersion }),
                 controlVersion: ++this.screenControlVersion } });
     }
 
@@ -550,7 +567,7 @@ export class LessonConnectionHandler extends ConnectionHandler {
                 ? createLessonTrtcTicket(this.mediaConfig, room, this.user._id) : null;
             if (trtc) this.ticketExpiresAt = trtc.expiresAt;
             if (announce) {
-                this.send({ type: 'ready', mediaProvider: this.mediaConfig.provider, ...(trtc ? { trtc } : { displayStats: true, cameraFlow: true, cameraVp8: true, screenFlow: true, screenTiles: true, screenVp8: true, screenSharp: true }),
+                this.send({ type: 'ready', mediaProvider: this.mediaConfig.provider, ...(trtc ? { trtc, screenSnapshots: true } : { displayStats: true, cameraFlow: true, cameraVp8: true, screenFlow: true, screenTiles: true, screenVp8: true, screenSharp: true }),
                     screenModes: true, lesson: snapshot, peerOnline: !!other, ...(other ? { peerStreamId: other.connectionId } : {}) });
             } else {
                 if (trtc) this.send({ type: 'trtc-ticket', lessonId: room._id, trtc });
@@ -596,12 +613,18 @@ export class LessonConnectionHandler extends ConnectionHandler {
             }
             this.otherScreenControlVersion = message.controlVersion;
             this.remoteSharp = message.sharp === true;
+            this.remoteSnapshotVersion = message.snapshots === true && Number.isSafeInteger(message.snapshotVersion)
+                && message.snapshotVersion > 0 && message.snapshotVersion <= message.controlVersion ? message.snapshotVersion : null;
             this.send(message); return;
         }
-        if (['video', 'audio', 'screen', 'camera-window', 'screen-window'].includes(message.type)) {
-            if (this.mediaConfig.provider === 'trtc') return;
+        if (['video', 'audio', 'screen', 'screen-snapshot', 'camera-window', 'screen-window'].includes(message.type)) {
+            const snapshot = message.type === 'screen-snapshot';
+            if (snapshot !== (this.mediaConfig.provider === 'trtc')) return;
+            if (snapshot && (this.user._id !== this.room.teacherUid || message.uid !== this.room.studentUid
+                || this.localSnapshotVersion === null || this.remoteSnapshotVersion === null || event.snapshotAgreement?.view !== this.localSnapshotVersion
+                || event.snapshotAgreement?.grant !== this.remoteSnapshotVersion || message.seq <= this.lastReceivedSnapshot)) return;
             // Discard video first on a slow downlink. Old clients still accept their original frame sizes.
-            const bufferLimit = message.type === 'screen' && message.ticket !== undefined ? 4
+            const bufferLimit = snapshot || message.type === 'screen' && message.ticket !== undefined ? 4
                 : message.type === 'video' && message.ticket !== undefined ? 8
                     : ['audio', 'camera-window', 'screen-window'].includes(message.type) ? 16 : 96;
             if (event.connectionId !== this.connectionId || message.lessonId !== this.room._id
@@ -630,6 +653,7 @@ export class LessonConnectionHandler extends ConnectionHandler {
             }
             if (message.type === 'screen-window') this.remoteScreenVp8 = this.otherScreenTiles && message.codec === 'vp8';
             if (message.type === 'camera-window') this.remoteAcceptsVp8 = message.codec === 'vp8';
+            if (snapshot) this.lastReceivedSnapshot = message.seq;
             this.send(message);
             if (message.type === 'video' && this.sampleStart) this.outgoingCamera++;
             return;

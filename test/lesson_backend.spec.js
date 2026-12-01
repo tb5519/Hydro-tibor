@@ -111,16 +111,16 @@ function connection(uid, options = {}) {
     });
     listeners.push(instance); return { instance, sent, closed, timers };
 }
-async function connect(fixture, uid, lessonId, tabId = tab(uid)) {
+async function connect(fixture, uid, lessonId, tabId = tab(uid), trtc = false) {
     await fixture.instance.prepare();
-    await fixture.instance.message({ type: 'join', lessonId, tabId });
+    await fixture.instance.message({ type: 'join', lessonId, tabId, ...(trtc && { trtc }) });
     await settle();
 }
-async function activePair() {
+async function activePair(trtc = false) {
     const room = await model.create(2, 'class-a', { studentUid: 10, tabId: tab(2) }, quiet);
     await model.join(10, 'class-a', room._id, tab(10), quiet);
     const teacher = connection(2); const student = connection(10);
-    await connect(teacher, 2, room._id); await connect(student, 10, room._id);
+    await connect(teacher, 2, room._id, tab(2), trtc); await connect(student, 10, room._id, tab(10), trtc);
     await teacher.instance.message({ type: 'pulse' }); await student.instance.message({ type: 'pulse' }); await settle();
     return { room, teacher, student };
 }
@@ -754,6 +754,51 @@ async function runResumeHttp(fixture) {
 
 describe('learner whole-screen media authorization', () => {
     before(setupDatabase);
+    it('relays only opted-in TRTC preview JPEGs and fences snapshots when either side changes modes or revokes consent', async () => {
+        mediaConfig = () => ({ provider: 'trtc', sdkAppId: 1400000001, secretKey: 'a'.repeat(64) });
+        const { room, teacher, student } = await activePair(true);
+        assert(teacher.sent.find(m => m.type === 'ready').screenSnapshots);
+        const send = (peer, message) => peer.instance.message({ lessonId: room._id, ...message });
+        const shot = seq => ({ type: 'screen-snapshot', seq, data: jpeg(480, 270) });
+        const view = { type: 'screen-view', watching: true, mode: 'preview', snapshots: true };
+        const grant = { type: 'screen-state', state: 'sharing', snapshots: true };
+        const pictures = peer => peer.sent.filter(m => m.type === 'screen-snapshot');
+        await send(student, grant);
+        await send(student, shot(0));
+        await send(teacher, { type: 'screen-view', watching: true, mode: 'preview' }); // Older teacher.
+        await send(student, shot(1));
+        await send(student, { type: 'screen-state', state: 'sharing' }); // Older student.
+        await send(teacher, view);
+        await send(student, shot(2));
+        assert.equal(pictures(teacher).length, 0);
+        await send(student, grant);
+        await send(teacher, shot(0));
+        await send(student, shot(3));
+        await send(student, shot(4));
+        await send(student, { ...shot(5), type: 'screen' });
+        assert.deepEqual(pictures(teacher).map(m => m.seq), [3]);
+        assert.equal(pictures(student).length, 0);
+        assert(!teacher.sent.some(m => m.type === 'screen'));
+        const envelope = busCalls.find(call => call.event.message.type === 'screen-snapshot').event;
+        // A normal control heartbeat must not discard an in-flight screenshot.
+        await send(teacher, view);
+        await send(student, grant);
+        await teacher.instance.onLessonEvent({ ...envelope, message: { ...envelope.message, seq: 4 } });
+        assert.deepEqual(pictures(teacher).map(m => m.seq), [3, 4]);
+        // Simulate an as-yet unseen in-flight frame arriving across a quick mode change.
+        const pending = { ...envelope, message: { ...envelope.message, seq: 6 } };
+        await send(teacher, { type: 'screen-view', watching: true, mode: 'detail' });
+        await teacher.instance.onLessonEvent(pending);
+        await send(teacher, view);
+        await teacher.instance.onLessonEvent(pending);
+        const latestView = student.sent.filter(m => m.type === 'screen-view').at(-1).snapshotVersion;
+        const fresh = { ...pending, snapshotAgreement: { ...pending.snapshotAgreement, view: latestView } };
+        await send(student, { type: 'screen-state', state: 'stopped' });
+        await teacher.instance.onLessonEvent(fresh);
+        await send(student, grant);
+        await teacher.instance.onLessonEvent(fresh);
+        assert.deepEqual(pictures(teacher).map(m => m.seq), [3, 4]);
+    });
     const screens = fixture => fixture.sent.filter(message => message.type === 'screen');
     async function shareScreen(pair) {
         await pair.teacher.instance.message({ type: 'screen-view', lessonId: pair.room._id, watching: true });

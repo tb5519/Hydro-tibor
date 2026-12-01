@@ -40,6 +40,8 @@ ${options.fakeScreen ? `Object.defineProperty(navigator.mediaDevices,'getDisplay
  const context=canvas.getContext('2d');context.fillStyle='#c7d2fe';context.fillRect(0,0,1280,720);
  context.fillStyle='#172554';context.font='48px sans-serif';context.fillText('Synthetic learner desktop',80,120);
  const stream=canvas.captureStream(8);window.screenTrack=stream.getVideoTracks()[0];
+ ${options.movingScreen ? `let sample=0;const timer=setInterval(()=>{if(screenTrack.readyState!=='live'){clearInterval(timer);return}
+ context.fillStyle=sample++%2?'#233d6b':'#407d75';context.fillRect(0,0,140,60);},200);` : ''}
  const settings=screenTrack.getSettings.bind(screenTrack);screenTrack.getSettings=()=>({...settings(),displaySurface:'monitor'});
  return Promise.resolve(stream);
 }});` : ''}
@@ -728,5 +730,79 @@ for (const engine of process.env.LESSON_MAC_BROWSERS === '1' ? ['chromium', 'web
         assert.equal(await panel.getAttribute('data-lesson-screen-view'), 'docked'); assert.equal(await screen.getAttribute('src'), null);
         assert.equal(await camera.isVisible(), true);
         assert.deepEqual(errors, []);
+    });
+
+    it(`${engine}: two classroom tabs exchange a real JPEG preview and start the Tencent screen only between dragging out and redocking`, async t => {
+        const testBrowser = engine === 'webkit' ? await webkit.launch() : browser;
+        if (engine === 'webkit') t.after(() => testBrowser.close());
+        const teacher = await fixture(t, { noDocumentPip: true, browser: testBrowser });
+        const learner = await fixture(t, { uid: 5, noDocumentPip: true, fakeScreen: true, movingScreen: true, browser: testBrowser });
+        for (const [tab, uid] of [[teacher, 2], [learner, 5]]) {
+            await tab.page.evaluate(async id => {
+                media.dispose();
+                Object.defineProperty(navigator, 'permissions', { configurable: true, value: { query: async () => ({ state: 'granted' }) } });
+                navigator.mediaDevices.getUserMedia = async () => { throw new DOMException('No camera or microphone', 'NotFoundError'); };
+                window.sent = []; window.delivered = 0; window.publish = []; window.subscribe = [];
+                const noop = async () => {};
+                const other = id === 2 ? 5 : 2;
+                window.media = LessonMedia.mountLessonMedia({ uid: id }, {
+                    negotiateTransport: true,
+                    send(message) { sent.push({ ...message, uid: id, streamId: 'device-' + id }); return true; },
+                    trtcFactory(events) {
+                        window.cloudEvents = events;
+                        return { join: noop, dispose: noop, setAudio: noop, setCamera: noop, setRemoteAudioMuted: noop,
+                            setScreen: async track => { publish.push(!!track); },
+                            setRemoteView: async (kind, view) => { if (kind === 'screen') subscribe.push(!!view); },
+                        };
+                    },
+                });
+                await media.start(room);
+                media.configureTransport('trtc', { sdkAppId: 1, userId: String(id), peerUserId: String(other), strRoomId: room._id,
+                    userSig: 'local-test', privateMapKey: 'local-test', expiresAt: Date.now() + 60000 });
+                media.setConnected(true);
+                media.receive({ type: 'peer', online: true, screenModes: true, screenSnapshots: true, streamId: 'device-' + other });
+            }, uid);
+        }
+        async function relay(from, to) {
+            const messages = await from.page.evaluate(() => { const batch = sent.slice(delivered); delivered = sent.length; return batch; });
+            await to.page.evaluate(batch => batch.forEach(m => media.receive(m)), messages);
+        }
+        const teacherPage = teacher.page; const studentPage = learner.page;
+        const dock = teacherPage.locator('[data-lesson-screen-dock]'); const image = teacherPage.locator('[data-lesson-remote-screen]');
+        await teacherPage.locator('[data-lesson-screen-toggle]').click(); await relay(teacher, learner);
+        await studentPage.locator('[data-lesson-screen-share]').click();
+        await studentPage.locator('[data-permission-continue]').click();
+        await studentPage.waitForFunction(() => sent.some(m => m.type === 'screen-snapshot'), undefined, { timeout: 12000 });
+        await relay(learner, teacher);
+        await teacherPage.waitForFunction(() => document.querySelector('[data-lesson-remote-screen]').naturalWidth > 0);
+        const size = await image.evaluate(el => [el.naturalWidth, el.naturalHeight]);
+        assert(size[0] <= 640 && size[1] <= 400); assert.deepEqual(await studentPage.evaluate(() => publish), []);
+        await teacherPage.evaluate(() => { cloudEvents.onRemoteVideo('camera', true); cloudEvents.onRemoteVideo('screen', true); });
+        assert.deepEqual(await teacherPage.evaluate(() => subscribe), []);
+        async function midpoint(locator) {
+            const bounds = await locator.boundingBox(); return { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
+        }
+        async function drag(from, target) {
+            await teacherPage.mouse.move(from.x, from.y); await teacherPage.mouse.down();
+            await teacherPage.mouse.move(target.x, target.y, { steps: 12 }); await teacherPage.mouse.up();
+        }
+        await drag(await midpoint(image), { x: 425, y: 320 }); await relay(teacher, learner);
+        await studentPage.waitForFunction(() => publish.at(-1) === true);
+        assert.equal(await teacherPage.evaluate(() => subscribe.at(-1)), true);
+        const grip = await teacherPage.locator('[data-lesson-screen-grip]').boundingBox();
+        await drag({ x: grip.x + grip.width * .17, y: grip.y + grip.height / 2 }, await midpoint(dock));
+        assert.equal(await teacherPage.locator('[data-lesson-screen-view]').getAttribute('data-lesson-screen-view'), 'docked');
+        await relay(teacher, learner);
+        await studentPage.waitForFunction(() => publish.at(-1) === false);
+        assert.equal(await teacherPage.evaluate(() => subscribe.at(-1)), false);
+        assert.deepEqual(await studentPage.evaluate(() => [screenRequests.length, screenTrack.readyState]), [1, 'live']);
+        await teacherPage.waitForFunction(() => document.querySelector('[data-lesson-screen-view]').dataset.lessonScreenView === 'docked');
+        const before = await studentPage.evaluate(() => sent.filter(m => m.type === 'screen-snapshot').length);
+        await studentPage.waitForFunction(n => sent.filter(m => m.type === 'screen-snapshot').length > n, before, { timeout: 12000 });
+        await relay(learner, teacher);
+        await teacherPage.locator('[data-lesson-screen-toggle]').click(); await relay(teacher, learner);
+        assert.equal(await dock.isVisible(), false); assert.equal(await image.getAttribute('src'), null);
+        assert.deepEqual(await studentPage.evaluate(() => publish), [true, false]);
+        assert.deepEqual(teacher.errors, []); assert.deepEqual(learner.errors, []);
     });
 }

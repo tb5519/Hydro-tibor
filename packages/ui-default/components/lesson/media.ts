@@ -1072,7 +1072,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     if (!disposed) {
       captureTimer = host.setInterval(captureFrame, provider === 'trtc' && config.uid !== current?.teacherUid ? 1000 : VIDEO_INTERVAL);
       if (provider === 'trtc') {
-        // The SDK drives screen frames. Only the classroom control heartbeat needs a clock.
+        // The SDK drives expanded video. This clock maintains controls and samples docked previews.
         screenTimer = host.setInterval(() => screen?.capture(), 500);
         return;
       }
@@ -1166,14 +1166,14 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
         peerOnline = !!message.online;
         if (typeof message.cameraFlow === 'boolean') negotiatedFlow = message.cameraFlow;
         if (typeof message.cameraVp8 === 'boolean') supportsNativeCamera = message.cameraVp8;
-        screen?.setPeerOnline(peerOnline, message.streamId, message.screenFlow, message.screenModes, message.screenTiles, message.screenVp8, message.screenSharp);
+        screen?.setPeerOnline(peerOnline, message.streamId, message.screenFlow, message.screenModes, message.screenTiles, message.screenVp8, message.screenSharp, message.screenSnapshots);
         if (provider !== 'trtc' && (!peerOnline || (message.streamId && authoritativePeer !== message.streamId))) clearRemote();
         authoritativePeer = peerOnline ? message.streamId || authoritativePeer : '';
         render(); return;
       }
       const peerUid = config.uid === current.teacherUid ? current.studentUid : current.teacherUid;
       if (!connected || message.lessonId !== current._id || message.uid !== peerUid) return;
-      if (['screen', 'screen-state', 'screen-view', 'screen-window'].includes(message.type)) { screen?.receive(message); return; }
+      if (['screen', 'screen-snapshot', 'screen-state', 'screen-view', 'screen-window'].includes(message.type)) { screen?.receive(message); return; }
       if (provider !== 'legacy') return;
       if (authoritativePeer && message.streamId !== authoritativePeer) return;
       if (negotiatedFlow && !peerOnline) return;

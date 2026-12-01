@@ -949,35 +949,57 @@ it('keeps small moving controls sharp and holds scrolling text across short read
     assert(motion.active(3650), 'changes distributed across the screen enter motion mode');
 });
 
-it('TRTC uses one authorized screen track, publishes only while requested, and switches profiles without JPEGs', async t => {
-    const f = fixture(t);
-    const updates = [];
-    const rtc = { async setScreen(track, mode) { updates.push({ track, mode }); }, async setRemoteView() {} };
-    f.screen.setTrtc(rtc);
-    const unpack = (watching, mode) => f.screen.receive(request(watching, { ...(watching && { mode }) }));
-    unpack(true, 'preview');
-    assert.equal(updates.length, 0, 'a request does not take capture permission');
+function cloudPeer(f, teacher = false, snapshots = true) {
+    f.screen.setPeerOnline(true, teacher ? 'student-tab-A' : 'teacher-tab-A', false, true, false, false, false, snapshots);
+}
+
+it('a docked preview sends bounded screenshots at most every five seconds, and only a detached view publishes to TRTC', async t => {
+    const f = fixture(t); const updates = [];
+    f.screen.setTrtc({ async setScreen(track) { updates.push(track); }, async setRemoteView() {} });
+    cloudPeer(f);
+    // Consent must still go through the learner's own gesture, independently of the preview request.
+    f.screen.receive(request(true, { mode: 'preview', snapshots: true }));
+    assert.equal(f.captures.length, 0);
     await f.screen.startSharing(); await tick();
     const track = f.streams[0].track;
-    assert.deepEqual(updates, [{ track, mode: 'preview' }]);
-    unpack(true, 'detail'); await tick();
-    assert.deepEqual(updates.at(-1), { track, mode: 'detail' });
-    for (let i = 0; i < 8; i++) { f.advance(300); f.screen.capture(); }
-    assert.equal(f.encodes.length, 0);
-    assert(!f.sent.some(message => ['screen', 'screen-window'].includes(message.type)));
-    unpack(true, 'preview'); await tick();
-    assert.deepEqual(updates.at(-1), { track, mode: 'preview' });
-    f.screen.setConnected(false); await tick();
-    assert.equal(updates.at(-1).track, null);
-    f.screen.setConnected(true); f.screen.setPeerOnline(true); await tick();
-    assert.equal(updates.at(-1).track, null, 'wait for the authenticated viewer after reconnect');
-    unpack(true, 'detail'); await tick();
-    assert.equal(updates.at(-1).track, track); assert.equal(f.captures.length, 1);
-    track.end(); await tick(); assert.equal(updates.at(-1).track, null);
+    const preview = () => f.screen.receive(request(true, { mode: 'preview', snapshots: true }));
+    const detail = () => f.screen.receive(request(true, { mode: 'detail' }));
+    const frames = () => f.sent.filter(m => m.type === 'screen-snapshot');
+    f.screen.capture();
+    assert.equal(frames().length, 1); assert.equal(frames()[0].data, jpeg);
+    assert.deepEqual(updates, []);
+    assert(f.encodes.every(e => e.width <= 640 && e.height <= 400 && e.type === 'image/jpeg'));
+    for (let i = 0; i < 49; i++) { f.advance(100); preview(); f.screen.capture(); }
+    assert.equal(frames().length, 1, 'heartbeats cannot accelerate pictures');
+    f.advance(100); f.screen.capture(); assert.equal(frames().length, 2);
+    assert(frames()[1].seq > frames()[0].seq);
+    detail(); await tick(); assert.equal(updates.at(-1), track);
+    f.advance(10000); f.screen.capture(); assert.equal(frames().length, 2, 'no JPEG in detail');
+    preview(); await tick(); assert.equal(updates.at(-1), null);
+    f.advance(5000); f.screen.capture(); assert.equal(frames().length, 3);
+    assert.equal(track.stopped, 0); assert.equal(f.captures.length, 1);
+    f.screen.receive(request(false)); f.advance(10000); f.screen.capture(); assert.equal(frames().length, 3);
+    detail(); await tick();
+    f.screen.setConnected(false); await tick(); assert.equal(updates.at(-1), null);
+    f.screen.setConnected(true); cloudPeer(f); f.advance(10000); f.screen.capture();
+    assert.equal(frames().length, 3); assert.equal(updates.at(-1), null, 'reconnect needs an authenticated viewing request');
+    detail(); await tick(); assert.equal(updates.at(-1), track); assert.equal(f.captures.length, 1);
+    track.end(); await tick(); assert.equal(updates.at(-1), null);
     assert.equal(f.screen.snapshot().sharing, false);
 });
 
-it('TRTC screen viewing binds only the requested screen, retries a failed subscription and fences a late result', async t => {
+it('an older viewer cannot trigger a cloud screen publication or receive unnegotiated snapshots from a docked preview', async t => {
+    const f = fixture(t); const publications = [];
+    f.screen.setTrtc({ async setScreen(track) { if (track) publications.push(track); }, async setRemoteView() {} });
+    cloudPeer(f, false, false);
+    f.screen.receive(request(true, { mode: 'preview' }));
+    await f.screen.startSharing(); f.screen.capture(); f.advance(6000); f.screen.capture();
+    assert.equal(publications.length, 0); assert(!f.sent.some(m => m.type === 'screen-snapshot'));
+    f.screen.receive(request(true, { mode: 'detail' })); await tick();
+    assert.equal(publications.length, 1);
+});
+
+it('docked screenshots are scoped to consent and the current peer, and a late detail subscription cannot revive after redocking', async t => {
     const host = { hidden: true }; const views = [];
     const f = fixture(t, { teacher: true, remoteVideoHost: host });
     let resolveLate; let attempt = 0;
@@ -987,20 +1009,23 @@ it('TRTC screen viewing binds only the requested screen, retries a failed subscr
         if (++attempt === 1) throw new Error('temporarily offline');
         if (attempt === 2) await new Promise(resolve => { resolveLate = resolve; });
     } });
-    f.screen.setTrtcRemote(true); f.screen.receive(state());
-    assert.equal(views.length, 0, 'an available stream is not watched in the background');
-    f.screen.toggleView(); f.screen.receive(state()); await tick();
+    cloudPeer(f, true); f.screen.setTrtcRemote(true);
+    const share = () => f.screen.receive(state('sharing', { snapshots: true }));
+    const snapshot = (seq, extra = {}) => f.screen.receive(frame(seq, { type: 'screen-snapshot', ...extra }));
+    share(); snapshot(1); assert.equal(f.screen.snapshot().remoteSource, null);
+    f.screen.toggleView(); assert.equal(f.sent.at(-1).snapshots, true);
+    share(); snapshot(2, { streamId: 'stale-tab' }); assert.equal(f.screen.snapshot().remoteSource, null);
+    snapshot(3); assert.equal(f.screen.snapshot().remoteSource, jpeg);
+    assert.equal(views.length, 0, 'an advertised screen track never causes a paid subscription in the dock');
+    f.screen.setExpanded(true); assert.equal(f.sent.at(-1).mode, 'detail'); await tick();
     assert.equal(f.screen.snapshot().trtcVisible, false);
-    f.advance(2100); f.screen.capture(); await tick();
-    assert.equal(attempt, 2);
-    f.screen.toggleView(); resolveLate(); await tick();
+    f.advance(2100); f.screen.capture(); await tick(); assert.equal(attempt, 2);
+    f.screen.setExpanded(false); resolveLate(); await tick();
     assert.equal(host.hidden, true); assert.equal(f.screen.snapshot().trtcVisible, false);
-    f.screen.toggleView(); f.screen.receive(state()); await tick();
-    assert.equal(f.screen.snapshot().trtcVisible, true);
-    f.screen.setExpanded(true); assert.equal(f.sent.at(-1).mode, 'detail');
-    f.screen.setExpanded(false); assert.equal(f.sent.at(-1).mode, 'preview');
-    f.screen.receive(frame(7)); assert.equal(f.screen.snapshot().remoteSource, null);
-    f.screen.setTrtcRemote(false); await tick();
     assert.deepEqual(views.at(-1), ['screen', null]);
+    f.screen.setExpanded(true); await tick(); assert.equal(f.screen.snapshot().trtcVisible, true);
+    f.screen.setExpanded(false); assert.equal(f.sent.at(-1).mode, 'preview'); await tick();
+    share(); snapshot(4); assert.equal(f.screen.snapshot().remoteSource, jpeg);
+    f.screen.toggleView(); snapshot(5); assert.equal(f.screen.snapshot().remoteSource, null);
     assert.equal(f.screen.snapshot().trtcVisible, false);
 });

@@ -138,7 +138,9 @@ export function validateLessonMessage(value: any) {
         'camera-window': ['type', 'lessonId', 'seq', 'level', 'seen', 'codec', 'key'], audio: ['type', 'lessonId', 'seq', 'data', 'ticket'],
         'screen-window': ['type', 'lessonId', 'seq', 'level', 'seen', 'codec', 'key', 'repair'],
         screen: ['type', 'lessonId', 'seq', 'data', 'ticket', 'tile', 'codec', 'key', 'frame', 'sharp'],
-        'screen-view': ['type', 'lessonId', 'watching', 'flow', 'mode', 'tiles', 'sharp'], 'screen-state': ['type', 'lessonId', 'state', 'flow', 'sharp'],
+        'screen-snapshot': ['type', 'lessonId', 'seq', 'data'],
+        'screen-view': ['type', 'lessonId', 'watching', 'flow', 'mode', 'tiles', 'sharp', 'snapshots'],
+        'screen-state': ['type', 'lessonId', 'state', 'flow', 'sharp', 'snapshots'],
     };
     if (!Object.hasOwn(fields, value.type) || Object.keys(value).some((key) => !fields[value.type].includes(key))) invalid();
     if (value.display !== undefined) {
@@ -159,8 +161,15 @@ export function validateLessonMessage(value: any) {
     if (value.mode !== undefined && (value.type !== 'screen-view' || value.watching !== true || !['preview', 'detail'].includes(value.mode))) invalid();
     if (value.type === 'screen-view' && typeof value.watching !== 'boolean') invalid();
     if (value.type === 'screen-state' && !['sharing', 'stopped', 'declined'].includes(value.state)) invalid();
-    if (['video', 'audio', 'screen'].includes(value.type) && (!lessonId(value.lessonId) || !Number.isSafeInteger(value.seq)
+    if (value.snapshots !== undefined && (value.snapshots !== true || (value.type === 'screen-view'
+        ? !value.watching || value.mode !== 'preview' : value.state !== 'sharing'))) invalid();
+    if (['video', 'audio', 'screen', 'screen-snapshot'].includes(value.type) && (!lessonId(value.lessonId) || !Number.isSafeInteger(value.seq)
         || value.seq < 0 || typeof value.data !== 'string')) invalid();
+    if (value.type === 'screen-snapshot') {
+        const image = value.data.length <= 64 * 1024 && jpegDimensions(value.data);
+        if (!image || image.width > 640 || image.height > 400) invalid();
+        return image;
+    }
     if (['camera-window', 'screen-window'].includes(value.type) && ((value.codec !== undefined && value.codec !== 'vp8')
         || (value.key !== undefined && (value.key !== true || value.codec !== 'vp8')))) invalid();
     if (value.repair !== undefined && typeof value.repair !== 'boolean') invalid();
@@ -208,8 +217,15 @@ export class LessonRateLimit {
     private screen = { tokens: 3, at: 0 };
     private screenBytes = { tokens: 512 * 1024, at: 0 };
     private lastWindow = { 'camera-window': -Infinity, 'screen-window': -Infinity };
+    private lastSnapshot = -Infinity;
     private controls: number[] = [];
     accept(type: string, length = 0, now = Date.now(), detailedScreen = false) {
+        if (type === 'screen-snapshot') {
+            // The sender captures every five seconds. Allow small network/timer variations.
+            if (now - this.lastSnapshot < 4500) return false;
+            this.lastSnapshot = now;
+            return true;
+        }
         if (type === 'camera-window' || type === 'screen-window') {
             if (now - this.lastWindow[type] < 125) return false;
             this.lastWindow[type] = now; return true;

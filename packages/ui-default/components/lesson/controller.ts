@@ -839,7 +839,7 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
           media.setConnected(true); media.receive({ type: 'peer', online: peerOnline, streamId: message.peerStreamId,
             cameraFlow: message.cameraFlow === true, screenFlow: message.screenFlow === true, screenModes: message.screenModes === true,
             screenTiles: message.screenTiles === true, screenVp8: message.screenVp8 === true,
-            screenSharp: message.screenSharp === true, cameraVp8: message.cameraVp8 === true });
+            screenSharp: message.screenSharp === true, screenSnapshots: message.screenSnapshots === true, cameraVp8: message.cameraVp8 === true });
           replaceLesson(message.lesson); renderActive(); updateSharing(true);
         } else if (message.type === 'trtc-ticket' && message.lessonId === lessonId) {
           media.configureTransport?.('trtc', message.trtc);
