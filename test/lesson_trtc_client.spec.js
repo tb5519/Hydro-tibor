@@ -161,3 +161,30 @@ test('initial network timeout retries, and leaving releases a pending capture be
     assert.equal(mic.copy.readyState, 'ended'); assert.equal(mic.readyState, 'live');
     unblock(); await Promise.all([publishing, closing]);
 });
+
+test('revoking a medium immediately stops its published and pending clones and permits an immediate fresh grant', async () => {
+    const { clients, sdk } = fakeSdk();
+    const rtc = createLessonTrtc({}, async () => sdk);
+    await rtc.join(ticket);
+    const [client] = clients;
+    const camera = track(); const mic = track(); const screen = track(); const replacement = track();
+    await rtc.setCamera(camera); await rtc.setAudio(mic); await rtc.setScreen(screen, 'preview');
+    let finish;
+    client.updateScreenShare = () => new Promise(resolve => { finish = resolve; });
+    const publishing = rtc.setScreen(replacement, 'detail');
+    await tick();
+    const oldCopy = screen.copy; const pendingCopy = replacement.copy;
+    assert.equal(pendingCopy.readyState, 'live');
+    const withdrawing = rtc.setScreen(null, 'preview');
+    assert.equal(oldCopy.readyState, 'ended'); assert.equal(pendingCopy.readyState, 'ended');
+    assert.equal(camera.copy.readyState, 'live'); assert.equal(mic.copy.readyState, 'live');
+    assert.equal(replacement.readyState, 'live');
+    const muted = rtc.setAudio(null); const cameraOff = rtc.setCamera(null);
+    assert.equal(mic.copy.readyState, 'ended'); assert.equal(camera.copy.readyState, 'ended');
+    const reopening = rtc.setScreen(replacement, 'detail');
+    finish(); await Promise.all([publishing, withdrawing, muted, cameraOff, reopening]);
+    assert.notEqual(replacement.copy, pendingCopy); assert.equal(replacement.copy.readyState, 'live');
+    assert.equal(client.count('startScreenShare'), 2); assert.equal(client.count('stopScreenShare'), 1);
+    assert.equal(client.count('stopLocalAudio'), 1); assert.equal(client.count('stopLocalVideo'), 1);
+    await rtc.dispose();
+});

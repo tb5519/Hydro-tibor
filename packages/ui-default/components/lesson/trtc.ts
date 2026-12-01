@@ -63,7 +63,7 @@ export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
     sdk: any; client: any; ticket: TrtcTicket; joined: boolean; lost: boolean; kicked: boolean;
     published: Partial<Record<TrackKind, Published>>; available: Set<VideoKind>;
     playing: Partial<Record<VideoKind, HTMLElement>>; audioAvailable: boolean; audioMuted?: boolean;
-    resumes: Map<string, () => Promise<void>>; copies: Set<MediaStreamTrack>;
+    resumes: Map<string, () => Promise<void>>; copies: Map<MediaStreamTrack, TrackKind>;
   }
   let room: Room | null = null;
   const active = (r: Room) => !disposed && r === room;
@@ -73,20 +73,22 @@ export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
 
   const syncTrack = async (r: Room, kind: TrackKind) => {
     const source = tracks[kind]?.readyState === 'live' ? tracks[kind] : null;
-    const old = r.published[kind];
-    if (!source) {
-      if (!old) return;
+    let old = r.published[kind];
+    if (old && (!source || old.owned.readyState === 'ended')) {
       if (kind === 'audio') await r.client.stopLocalAudio();
       if (kind === 'camera') await r.client.stopLocalVideo();
       if (kind === 'screen') await r.client.stopScreenShare();
       old.owned.stop(); r.copies.delete(old.owned); delete r.published[kind];
-      return;
+      // A new grant may have arrived while the revoked sender was stopping.
+      if (source !== tracks[kind]) return;
+      old = undefined;
     }
+    if (!source) return;
     if (old?.source === source && (kind !== 'screen' || old.mode === mode)) return;
     // The SDK may stop its capture on unpublish/exit. The classroom retains
     // ownership of the device grant, the local preview and the original track.
     const owned = old?.source === source ? old.owned : source.clone();
-    r.copies.add(owned);
+    r.copies.set(owned, kind);
     const profileMode = mode;
     try {
       if (kind === 'audio') {
@@ -105,6 +107,7 @@ export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
           await owned.applyConstraints?.({ width: { ideal: profile.width }, height: { ideal: profile.height },
             frameRate: { ideal: profile.frameRate, max: profile.frameRate } });
         } catch { /* Browsers can restrict capture constraints. Keep the live grant and configure the encoder below. */ }
+        if (owned.readyState === 'ended') { r.copies.delete(owned); return; }
         const config = { option: { videoTrack: owned, qosPreference: r.sdk.TYPE.QOS_PREFERENCE_CLEAR, profile } };
         if (old && old.owned === owned) await r.client.updateScreenShare({ option: { profile: config.option.profile, qosPreference: config.option.qosPreference } });
         else if (old) await r.client.updateScreenShare(config);
@@ -113,8 +116,9 @@ export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
       if (old && old.owned !== owned) { old.owned.stop(); r.copies.delete(old.owned); }
       r.published[kind] = { source, owned, mode: profileMode };
     } catch (error) {
+      const withdrawn = owned.readyState === 'ended' && (disposed || tracks[kind] !== source || !r.copies.has(owned));
       if (owned !== old?.owned) { owned.stop(); r.copies.delete(owned); }
-      throw error;
+      if (!withdrawn) throw error;
     }
   };
 
@@ -145,11 +149,10 @@ export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
   };
   const close = async (r: Room) => {
     r.client.off('*'); resetRemote(r);
+    for (const track of r.copies.keys()) track.stop();
+    r.copies.clear();
     try { if (r.joined) await r.client.exitRoom(); }
-    finally {
-      try { await r.client.destroy(); }
-      finally { for (const track of r.copies) track.stop(); r.copies.clear(); }
-    }
+    finally { await r.client.destroy(); }
   };
   const scheduleRetry = () => {
     if (disposed || retry || !ticket || ticket.expiresAt <= Date.now() || room?.kicked) return;
@@ -215,7 +218,7 @@ export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
     const sdk = await getSdk();
     if (disposed || ticket !== next) return;
     const r: Room = { sdk, client: sdk.create({ enableAutoPlayDialog: false }), ticket: next,
-      joined: false, lost: false, kicked: false, published: {}, available: new Set(), playing: {}, audioAvailable: false, resumes: new Map(), copies: new Set() };
+      joined: false, lost: false, kicked: false, published: {}, available: new Set(), playing: {}, audioAvailable: false, resumes: new Map(), copies: new Map() };
     room = r; listen(r); options.onConnection?.('connecting');
     try {
       await r.client.enterRoom({ sdkAppId: next.sdkAppId, userId: next.userId, userSig: next.userSig, strRoomId: next.strRoomId,
@@ -243,7 +246,13 @@ export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
     }
   });
   const setTrack = (kind: TrackKind, value: MediaStreamTrack | null) => {
-    tracks[kind] = value; return update((r) => syncTrack(r, kind));
+    tracks[kind] = value;
+    // A congested SDK operation may be ahead of this request in the queue.
+    // Stop both published and in-flight clones at the moment consent is withdrawn.
+    if (!value && room) for (const [copy, media] of room.copies) {
+      if (media === kind) { copy.stop(); room.copies.delete(copy); }
+    }
+    return update((r) => syncTrack(r, kind));
   };
   return {
     join(next: TrtcTicket) {
@@ -272,7 +281,7 @@ export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
       disposed = true; clearTimeout(retry); ticket = null;
       // Permission revocation / leaving must also stop clones waiting for an
       // in-flight publish. Room cleanup can await the SDK on a slow network.
-      if (room) for (const track of room.copies) track.stop();
+      if (room) for (const track of room.copies.keys()) track.stop();
       tracks.audio = null; tracks.camera = null; tracks.screen = null;
       views.camera = null; views.screen = null;
       return enqueue(async () => { if (room) { const old = room; room = null; await close(old); } });
