@@ -123,9 +123,17 @@
 .teacher-broadcast-stage
   position: absolute
   transform-origin: top left
+  contain: layout paint
   overflow: hidden
   background: #fff
   box-shadow: 0 0 30px #273a4910
+
+.teacher-broadcast-text-layer
+  width: var(--broadcast-source-width, 100%)
+  height: var(--broadcast-source-height, 100%)
+  zoom: var(--broadcast-text-zoom, 1)
+  transform: scale(var(--broadcast-text-counter-scale, 1))
+  transform-origin: top left
 
 .teacher-broadcast-loading
   position: absolute
@@ -168,7 +176,16 @@
   user-select: none
   &__status
     color: #698679
-  &__view
+  &__controls
+    display: inline-flex
+    align-items: center
+    gap: 3px
+    flex-shrink: 0
+  &__scale
+    min-width: 4ch
+    text-align: center
+    font-variant-numeric: tabular-nums
+  &__view, &__step
     flex-shrink: 0
     border: 1px solid #d8e1e8
     border-radius: 7px
@@ -181,6 +198,14 @@
     &:hover, &:focus-visible
       border-color: #91adbd
       background: #eef5f8
+    &:disabled
+      opacity: .45
+      cursor: default
+  &__view
+    margin-left: 3px
+  &__step
+    min-width: 26px
+    padding-inline: 3px
   &__pen:before
     content: "✎"
     margin-right: 6px

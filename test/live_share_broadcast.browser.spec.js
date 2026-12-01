@@ -280,6 +280,50 @@ for (const failure of [false, true]) it(`freezes visible Monaco and Scratch afte
     assert.deepEqual(errors, []);
 });
 
+it('recovers the last missed teacher edit in a read-only broadcast while both pages stay connected', { timeout: 30000 }, async (t) => {
+    const context = await browser.newContext(); t.after(() => context.close());
+    const teacher = await context.newPage(); const learner = await context.newPage();
+    await Promise.all([teacher.goto(`${origin}/teacher`), learner.goto(`${origin}/student`)]);
+    await Promise.all([teacher, learner].map((page) => page.waitForFunction(() => window.ready)));
+    let dropFinalEdit = false; let dropped = 0; let repairs = 0; let deliver = Promise.resolve();
+    await teacher.exposeFunction('relay', (kind, data) => {
+        if (dropFinalEdit && kind === 'editor' && data.type === 'edit:update' && !data.document) {
+            dropFinalEdit = false; dropped++; return;
+        }
+        deliver = deliver.then(() => learner.evaluate(({ kind, data }) => adapter.receive(kind, data), { kind, data }));
+    });
+    await learner.exposeFunction('requestSnapshot', async () => {
+        repairs++;
+        await teacher.evaluate(() => adapter.snapshot());
+    });
+    await learner.evaluate(() => {
+        window.adapter = Broadcast.attachBroadcastViewer({ pageId: 'classroom-editor-repair', container: document.querySelector('#stage'),
+            sendDrawing() {}, onEditorResync: () => window.requestSnapshot() });
+    });
+    try {
+        await teacher.evaluate(() => {
+            window.editor = monaco.editor.create(document.querySelector('#editor'), {
+                value: '# 奇数\nfor i in range(8):', language: 'python',
+            });
+            window.adapter = Broadcast.attachBroadcastSource({ pageId: 'classroom-editor-repair', send: window.relay });
+        });
+        await learner.waitForFunction(() => monaco.editor.getEditors()[0]?.getValue() === '# 奇数\nfor i in range(8):');
+        const initialRepairs = repairs;
+        dropFinalEdit = true;
+        await teacher.evaluate(() => editor.executeEdits('typing', [{ range: new monaco.Range(1, 5, 2, 1), text: '' }]));
+        const expected = await teacher.evaluate(() => editor.getValue());
+        assert.equal(expected, '# 奇数for i in range(8):');
+        await learner.waitForFunction((value) => monaco.editor.getEditors()[0]?.getValue() === value, expected, { timeout: 10000 });
+        assert.equal(dropped, 1); assert.equal(repairs, initialRepairs + 1, 'a content mismatch requests a read-only refresh');
+        assert.equal(await learner.locator('#draft').inputValue(), '原本的学员草稿');
+        assert(await learner.evaluate(() => monaco.editor.getEditors()[0].getOption(monaco.editor.EditorOption.readOnly)));
+    } finally {
+        await teacher.evaluate(() => window.adapter?.dispose());
+        await deliver;
+        await learner.evaluate(() => window.adapter?.dispose());
+    }
+});
+
 it('records the actual content iframe and its Monaco registry inside a persistent host', { timeout: 60000 }, async (t) => {
     const context = await browser.newContext({ viewport: { width: 1100, height: 850 } }); t.after(() => context.close());
     const host = await context.newPage(); const learner = await context.newPage(); const errors = [];

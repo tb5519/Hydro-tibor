@@ -33,6 +33,9 @@ services:
       HYDRO_ADDONS_JSON: ${HYDRO_ADDONS_JSON:-["@hydrooj/ui-default","/workspace/addons/badge-for-hydrooj"]}
       HYDRO_MONGO_HOST: mongo
       HYDRO_FILE_STORAGE: /data/file
+      ONEBYONE_LESSON_MEDIA_PROVIDER: ${ONEBYONE_LESSON_MEDIA_PROVIDER:-}
+      TRTC_SDK_APP_ID: ${TRTC_SDK_APP_ID:-}
+      TRTC_SECRET_KEY: ${TRTC_SECRET_KEY:-}
       YARN_ENABLE_INLINE_BUILDS: ${YARN_ENABLE_INLINE_BUILDS:-1}
     volumes:
       - .:/workspace

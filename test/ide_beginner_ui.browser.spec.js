@@ -16,6 +16,8 @@ const monacoFolder = path.join(root, 'node_modules/monaco-editor/min/vs');
 const executablePath = [playwright.chromium.executablePath(), path.join(os.homedir(), 'Library/Caches/ms-playwright/chromium-1140/chrome-mac/Chromium.app/Contents/MacOS/Chromium')].find((p) => fs.existsSync(p));
 let browser; let server; let wss; let origin;
 const runs = [];
+const priorPython = 'print(142)';
+const loopPython = 'for i in range(2,8):\n    print(i)';
 before(async () => {
   const utils = fs.readFileSync(path.join(root, 'packages/ui-default/utils/index.ts'), 'utf8');
   const getAvailableLangs = utils.slice(utils.indexOf('export function getAvailableLangs'), utils.indexOf('export const createZipStream'));
@@ -51,15 +53,21 @@ before(async () => {
       if (!file.startsWith(`${monacoFolder}${path.sep}`) || !fs.existsSync(file)) { res.writeHead(404); res.end(); return; }
       res.setHeader('content-type', file.endsWith('.css') ? 'text/css' : file.endsWith('.ttf') ? 'font/ttf' : 'text/javascript'); res.end(fs.readFileSync(file)); return;
     }
+    const lang = url.pathname === '/python' ? 'py.py3' : 'cc.cc17';
     res.setHeader('content-type', 'text/html; charset=utf-8');
     res.end(`<!doctype html><style>body{margin:0}#app{position:relative;height:100vh}#editor{height:400px;width:900px}.scratchpad__toolbar{height:50px;display:flex;justify-content:space-between}.scratchpad__toolbar__actions,.scratchpad__toolbar__views{display:flex}${css}</style><div id="app"></div>
-      <script>window.UserContext={_id:42};window.UiContext={ideMode:true,ideRuntimeConnUrl:'/ide/conn',cppEditorMode:'beginner',cppStarterTemplate:'',codeTemplate:'DO NOT SEED',codeLang:'cc.cc17',pdoc:{docId:-1,domainId:'cpp-class',config:{type:'default',langs:['cc.cc17']}},canViewRecord:false};window.LANGS={'cc.cc17':{display:'C++17',monaco:'cpp'},'py.py3':{display:'Python 3',monaco:'python'}};</script>
+      <script>window.UserContext={_id:42};window.UiContext={ideMode:true,ideRuntimeConnUrl:'/ide/conn',cppEditorMode:'beginner',cppStarterTemplate:'',codeTemplate:'DO NOT SEED',codeLang:'${lang}',pdoc:{docId:-1,domainId:'cpp-class',config:{type:'default',langs:['${lang}']}},canViewRecord:false};window.LANGS={'cc.cc17':{display:'C++17',monaco:'cpp'},'py.py3':{display:'Python 3',monaco:'python'}};</script>
       <script src="/vs/loader.js"></script><script>require.config({paths:{vs:'/vs'}});require(['vs/editor/editor.main'],()=>{const s=document.createElement('script');s.src='/beginner.js';document.head.append(s)});</script>`);
   });
   wss = new WebSocketServer({ server }); wss.on('connection', (ws) => {
-    ws.send(JSON.stringify({ type: 'ready', languages: ['cc.cc17'], limits: {} }));
+    ws.send(JSON.stringify({ type: 'ready', languages: ['cc.cc17', 'py.py3'], limits: {} }));
     ws.on('message', (raw) => { const data = JSON.parse(raw); if (data.type === 'run') {
-      runs.push(data); ws.send(JSON.stringify({ type: 'exit', runId: data.runId, seq: 1, exitCode: 0, status: 'Accepted' }));
+      runs.push(data);
+      if (data.lang === 'py.py3') {
+        const output = data.code === priorPython ? '142\n' : data.code === loopPython ? '2\n3\n4\n5\n6\n7\n' : 'unexpected draft';
+        ws.send(JSON.stringify({ type: 'output', runId: data.runId, seq: 1, text: output }));
+      }
+      ws.send(JSON.stringify({ type: 'exit', runId: data.runId, seq: 2, exitCode: 0, status: 'Accepted' }));
     } });
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r)); origin = `http://127.0.0.1:${server.address().port}`;
@@ -83,4 +91,30 @@ it('keeps beginner C++ editable and runnable using only the teacher-allowed lang
   assert.equal(await page.evaluate(() => editor.getValue()), snippet);
   assert.equal(await page.locator('select[aria-label="Language"]').inputValue(), 'cc.cc17');
   assert.deepEqual(errors, []); await page.close();
+});
+it('labels previous output after editing and removes the label on undo or rerun', async () => {
+  const page = await browser.newPage();
+  try {
+    await page.goto(`${origin}/python`); await page.waitForFunction(() => window.editorReady);
+    const run = page.getByRole('button', { name: '运行代码', exact: true });
+    const status = page.locator('.ide-window--terminal .ide-window__status');
+    const output = page.locator('.ide-terminal__output');
+    const edit = (source) => page.evaluate((value) => {
+      editor.pushUndoStop();
+      editor.executeEdits('test', [{ range: editor.getModel().getFullModelRange(), text: value }]);
+      editor.pushUndoStop();
+    }, source);
+    await edit(priorPython); await run.click();
+    await status.getByText('运行结束', { exact: true }).waitFor();
+    assert.equal(await output.textContent(), '142\n');
+    await edit(loopPython);
+    await status.getByText('上次运行结果', { exact: true }).waitFor({ timeout: 3000 });
+    assert.equal(await output.textContent(), '142\n');
+    await page.evaluate(() => editor.trigger('keyboard', 'undo', null));
+    await status.getByText('运行结束', { exact: true }).waitFor();
+    await edit(loopPython); await run.click();
+    await page.waitForFunction(() => document.querySelector('.ide-terminal__output').textContent === '2\n3\n4\n5\n6\n7\n');
+    assert.equal(await status.textContent(), '运行结束');
+    assert.equal(runs.at(-1).code, loopPython);
+  } finally { await page.close(); }
 });

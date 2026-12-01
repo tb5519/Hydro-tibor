@@ -4,6 +4,7 @@ import { getIdeFontSize, subscribeIdeFontSize } from './fontSize';
 export interface IdeRuntimeOptions {
   url: string;
   source: () => { code: string; lang: string };
+  subscribeSource?: (listener: () => void) => () => void;
   socketFactory?: (url: string) => WebSocket;
 }
 export interface IdeRuntime {
@@ -33,6 +34,7 @@ export function createIdeRuntime(options: IdeRuntimeOptions): IdeRuntime {
   let lastServerSequence = -1;
   let disposed = false;
   let pendingRun = false;
+  let runSource: ReturnType<IdeRuntimeOptions['source']> | null = null;
   let notifyFrame: number | null = null;
   let outputSize = 0;
   let outputTruncated = false;
@@ -57,6 +59,14 @@ export function createIdeRuntime(options: IdeRuntimeOptions): IdeRuntime {
     const fontSize = getIdeFontSize();
     if (state.fontSize === fontSize || disposed) return;
     state.fontSize = fontSize;
+    emit();
+  });
+  const unsubscribeSource = options.subscribeSource?.(() => {
+    if (!runSource) return;
+    const draft = options.source();
+    const changed = draft.code !== runSource.code || draft.lang !== runSource.lang;
+    if (changed === !!state.sourceChanged) return;
+    state.sourceChanged = changed;
     emit();
   });
   function output(text: string, stream = 'stdout') {
@@ -126,6 +136,7 @@ export function createIdeRuntime(options: IdeRuntimeOptions): IdeRuntime {
     state.windows.graphics.minimized = false;
     drawing.clear(); turtles.clear(); outputSize = 0; outputTruncated = false; drawingTruncated = false; drawingBytes = 0;
     sequence = 0; lastServerSequence = -1;
+    runSource = source;
     send({ type: 'run', runId: state.runId, code: source.code, lang: source.lang });
     emit();
   };
@@ -315,6 +326,7 @@ export function createIdeRuntime(options: IdeRuntimeOptions): IdeRuntime {
       }
     },
     dispose() {
+      unsubscribeSource?.();
       unsubscribeFont();
       clearDraftActivity();
       disposed = true; if (notifyFrame !== null) cancelAnimationFrame(notifyFrame);

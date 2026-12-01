@@ -149,6 +149,7 @@ export class VoiceAudio {
     onSetupState?(state: VoiceAudioSetupState): void; onInputEnded?(): void; onPlaybackPaused?(paused: boolean): void;
     onInputPaused?(paused: boolean): void }) {}
   get ready() { return !!this.processor && !!this.source; }
+  get inputTrack() { return this.stream?.getAudioTracks().find(track => track.readyState !== 'ended') || null; }
   get inputEnded() { return this.stream?.getAudioTracks().some(track => track.readyState === 'ended') === true; }
   get needsResume() { return !!this.processor && this.context?.state !== 'running'; }
 
@@ -211,8 +212,9 @@ export class VoiceAudio {
     if (context.state !== 'running') await this.resume(context);
     if (generation === this.generation) await this.output(context, generation);
   }
-  async start() {
-    if (this.ready) {
+  async start(nativeTrackOnly = false) {
+    if (nativeTrackOnly && this.inputTrack) return;
+    if (!nativeTrackOnly && this.ready) {
       const generation = this.generation;
       try {
         await this.resume(this.context!, '浏览器暂停了语音，请点击“重试设备”恢复语音。');
@@ -223,15 +225,15 @@ export class VoiceAudio {
     if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
       throw new Error('语音需要安全连接，请通过 HTTPS 网站或本机 localhost 打开。');
     }
-    if (!window.AudioContext || !window.AudioWorkletNode) throw new Error('当前浏览器不支持实时语音，请使用新版 Chrome、Edge 或 Safari。');
-    const context = this.audioContext(); const generation = this.generation;
+    if (!nativeTrackOnly && (!window.AudioContext || !window.AudioWorkletNode)) throw new Error('当前浏览器不支持实时语音，请使用新版 Chrome、Edge 或 Safari。');
+    const context = nativeTrackOnly ? null : this.audioContext(); const generation = this.generation;
     if (this.stream) this.releaseInput();
     const inputAttempt = ++this.inputAttempt;
     const ownsInput = () => generation === this.generation && inputAttempt === this.inputAttempt;
     // Preserve user activation for both browser calls. Only start the timeout
     // for playback after the learner has answered the native microphone prompt.
     let resume: Promise<void>;
-    try { resume = context.resume().catch(() => { throw new VoicePlaybackBlockedError(); }); }
+    try { resume = context ? context.resume().catch(() => { throw new VoicePlaybackBlockedError(); }) : Promise.resolve(); }
     catch { resume = Promise.reject(new VoicePlaybackBlockedError()); }
     void resume.catch(() => {});
     try {
@@ -247,13 +249,15 @@ export class VoiceAudio {
       for (const track of tracks) track.enabled = !this.muted;
       this.options.onSetupState?.('microphone-granted');
       if (!ownsInput()) return;
-      let timeout = 0;
-      try {
-        await Promise.race([resume, new Promise((_, reject) => { timeout = window.setTimeout(() => reject(new VoicePlaybackBlockedError()), 1800); })]);
-      } finally { window.clearTimeout(timeout); }
-      if (!ownsInput()) return;
-      if (context.state !== 'running') throw new VoicePlaybackBlockedError();
-      await this.output(context, generation);
+      if (context) {
+        let timeout = 0;
+        try {
+          await Promise.race([resume, new Promise((_, reject) => { timeout = window.setTimeout(() => reject(new VoicePlaybackBlockedError()), 1800); })]);
+        } finally { window.clearTimeout(timeout); }
+        if (!ownsInput()) return;
+        if (context.state !== 'running') throw new VoicePlaybackBlockedError();
+        await this.output(context, generation);
+      }
       if (!ownsInput()) return;
       if (tracks.every(track => track.readyState === 'ended')) throw new Error('麦克风已断开，请重新连接后重试。');
       for (const track of tracks) {
@@ -266,8 +270,11 @@ export class VoiceAudio {
           else this.options.onError?.(new Error('麦克风已断开，请重新连接后拨号。'));
         });
       }
-      this.source = context.createMediaStreamSource(stream);
-      this.source.connect(this.processor!); this.updateCapture(); this.checkInput();
+      if (context) {
+        this.source = context.createMediaStreamSource(stream);
+        this.source.connect(this.processor!); this.updateCapture();
+      }
+      this.checkInput();
       this.options.onSetupState?.('ready');
     } catch (error) {
       if (!ownsInput()) return;

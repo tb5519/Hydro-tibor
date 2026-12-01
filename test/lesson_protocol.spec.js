@@ -219,6 +219,7 @@ describe('lesson media protocol', () => {
     it('keeps congested screen IPC separate from the camera, microphone and control allowances', () => {
         const pending = [];
         const handlers = load('packages/hydrooj/src/handler/lesson.ts', {
+            '../lib/lesson_trtc': {},
             '../lib/lesson': protocol,
             '../lib/live_share': { LiveShareError: class extends Error {} },
             '../model/lesson': {}, '../model/builtin': { PERM: {}, PRIV: {} },
@@ -315,6 +316,7 @@ describe('lesson media protocol', () => {
     it('bounds large camera IPC independently so congestion does not consume microphone or control capacity', () => {
         const pending = [];
         const handlers = load('packages/hydrooj/src/handler/lesson.ts', {
+            '../lib/lesson_trtc': {},
             '../lib/lesson': protocol,
             '../lib/live_share': { LiveShareError: class extends Error {} },
             '../model/lesson': {}, '../model/builtin': { PERM: {}, PRIV: {} },

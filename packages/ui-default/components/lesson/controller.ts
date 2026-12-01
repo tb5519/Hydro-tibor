@@ -216,6 +216,7 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
   const toast = privateRoot(el('div', 'lesson-toast')); toast.hidden = true; toast.setAttribute('role', 'status');
   document.body.append(dialog, reminder, invitationNotice, lessonBar, toast);
   const media = (options.mediaFactory || mountLessonMedia)(config, {
+    negotiateTransport: true,
     send, canSendCamera: () => !!socket && socketReady && socket.readyState === 1 && socket.bufferedAmount <= 8 * 1024,
     canSendScreen: () => !!socket && socketReady && socket.readyState === 1 && socket.bufferedAmount <= 4 * 1024,
     onLeave(confirmation) {
@@ -814,7 +815,7 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
       socket = connection;
       const valid = () => !disposed && socket === connection && active?._id === lessonId;
       handshakeTimer = window.setTimeout(() => { if (valid() && !socketReady) reconnect(); }, 15000);
-      connection.onopen = () => { if (valid()) connection.send(JSON.stringify({ type: 'join', lessonId, tabId })); };
+      connection.onopen = () => { if (valid()) connection.send(JSON.stringify({ type: 'join', lessonId, tabId, trtc: true })); };
       connection.onmessage = event => {
         if (!valid()) return;
         if (event.data === 'ping') {
@@ -834,11 +835,14 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
           lastPulseAttempt = now(); unansweredPulseSince = undefined;
           supportsDisplayStats = message.displayStats === true;
           socketReady = true; peerOnline = !!message.peerOnline; reconnectAttempt = 0;
+          media.configureTransport?.(message.mediaProvider || 'legacy', message.trtc);
           media.setConnected(true); media.receive({ type: 'peer', online: peerOnline, streamId: message.peerStreamId,
             cameraFlow: message.cameraFlow === true, screenFlow: message.screenFlow === true, screenModes: message.screenModes === true,
             screenTiles: message.screenTiles === true, screenVp8: message.screenVp8 === true,
             screenSharp: message.screenSharp === true, cameraVp8: message.cameraVp8 === true });
           replaceLesson(message.lesson); renderActive(); updateSharing(true);
+        } else if (message.type === 'trtc-ticket' && message.lessonId === lessonId) {
+          media.configureTransport?.('trtc', message.trtc);
         } else if (message.type === 'lesson' && message.lesson?._id === lessonId) replaceLesson(message.lesson);
         else if (message.type === 'ended' && (!message.lessonId || message.lessonId === lessonId)) {
           stopActive(message.reason || '课堂已结束'); void refresh();
@@ -847,6 +851,8 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
             recoveryPaused = true; stopActive(message.message || '课堂已在另一个页面恢复。', false);
           } else if (/^(FORBIDDEN|LOGIN_REVOKED)$/.test(message.code || '')) {
             recoveryPaused = true; stopActive(message.message || '课堂权限已失效。', false);
+          } else if (/^(TRTC_CONFIG|TRTC_REQUIRED)$/.test(message.code || '')) {
+            recoveryPaused = true; stopActive(message.message || '课堂音视频配置暂不可用，请告知老师。', false);
           } else if (/^(ENDED|NOT_FOUND)$/.test(message.code || '')) {
             stopActive(message.message || '课堂已结束'); void refresh();
           } else if (/^(NOT_JOINED|JOIN_REQUIRED|OFFLINE|UNAVAILABLE|RATE_LIMIT|TOO_EARLY)$/.test(message.code || '')) reconnect();

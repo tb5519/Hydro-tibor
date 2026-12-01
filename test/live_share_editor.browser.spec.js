@@ -329,6 +329,51 @@ it('single-line Windows code remains identical after peers insert lines and edit
     assert.equal(await teacher.evaluate(() => sharedEditor().getValue()), '# teacher\nT-base\nS-second');
 });
 
+it('loading a Windows draft during sharing keeps for on its own line through edits from both computers', {
+    skip: !executablePath && 'Install Playwright and Chromium', timeout: 30000,
+}, async (t) => {
+    const { student, teacher, flush } = await editorPair(t);
+    const expected = '# 练习\n# 循环\nfor i in range(2, 8):\n    print(i)';
+    await student.evaluate((code) => editor.setValue(code), expected.replace(/\n/g, '\r\n'));
+    await flush();
+    assert.equal(await student.evaluate(() => editor.getValue()), expected);
+    assert.equal(await teacher.evaluate(() => sharedEditor().getValue()), expected);
+    await student.evaluate(() => editor.executeEdits('student', [{ range: new monaco.Range(3, 1, 3, 4), text: 'FOR' }]));
+    await flush();
+    assert.equal(await teacher.evaluate(() => sharedEditor().getValue()), expected.replace('for', 'FOR'));
+    await teacher.evaluate(() => sharedEditor().executeEdits('teacher', [{ range: new monaco.Range(3, 1, 3, 4), text: 'for' }]));
+    await flush();
+    assert.equal(await student.evaluate(() => editor.getValue()), expected);
+    assert.equal(await teacher.evaluate(() => sharedEditor().getValue()), expected);
+
+    // A pure EOL change emits a whole-document Monaco event. It must not
+    // supersede a teacher keystroke on an otherwise untouched student line.
+    await Promise.all([
+        student.evaluate(() => editor.getModel().pushEOL(monaco.editor.EndOfLineSequence.CRLF)),
+        teacher.evaluate(() => sharedEditor().executeEdits('teacher', [{ range: new monaco.Range(3, 5, 3, 6), text: 'j' }])),
+    ]);
+    await flush();
+    assert.equal(await student.evaluate(() => editor.getValue()), expected.replace('for i', 'for j'));
+    assert.equal(await teacher.evaluate(() => sharedEditor().getValue()), expected.replace('for i', 'for j'));
+});
+
+it('a student editor listener changing another line during a remote replacement is shared atomically', {
+    skip: !executablePath && 'Install Playwright and Chromium', timeout: 30000,
+}, async (t) => {
+    const { student, teacher, flush } = await editorPair(t, { value: '# 练习\n# 循环\nfor i in range(2,8):\n    print(i)' });
+    await student.evaluate(() => {
+        const listener = editor.onDidChangeModelContent(() => {
+            listener.dispose();
+            editor.executeEdits('autoformat', [{ range: new monaco.Range(2, 1, 2, 1), text: '# 已检查\n' }]);
+        });
+    });
+    await teacher.evaluate(() => sharedEditor().executeEdits('teacher', [{ range: new monaco.Range(3, 5, 3, 6), text: 'j' }]));
+    await flush();
+    const expected = '# 练习\n# 已检查\n# 循环\nfor j in range(2,8):\n    print(i)';
+    assert.equal(await student.evaluate(() => editor.getValue()), expected);
+    assert.equal(await teacher.evaluate(() => sharedEditor().getValue()), expected);
+});
+
 it('mirrors source editor layout preferences and restores the teacher theme after disconnect', {
     skip: !executablePath && 'Install Playwright and Chromium', timeout: 30000,
 }, async (t) => {

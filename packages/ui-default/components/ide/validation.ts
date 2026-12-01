@@ -27,6 +27,7 @@ export function isValidIdeSnapshot(s: any): s is IdeSnapshot {
     || !Number.isSafeInteger(s.inputErrorSeq) || s.inputErrorSeq < 0 || !string(s.message, 4096)
     || !['terminal', 'graphics'].includes(s.activeWindow) || !object(s.windows)) return false;
   if (s.fontSize !== undefined && (!Number.isInteger(s.fontSize) || s.fontSize < IDE_FONT_MIN || s.fontSize > IDE_FONT_MAX)) return false;
+  if (s.sourceChanged !== undefined && typeof s.sourceChanged !== 'boolean') return false;
   for (const name of ['terminal', 'graphics']) {
     const w = s.windows[name];
     if (!object(w) || ['visible', 'minimized', 'maximized'].some((key) => typeof w[key] !== 'boolean')

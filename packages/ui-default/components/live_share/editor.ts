@@ -1,4 +1,4 @@
-import { Y, MonacoBinding } from './vendor';
+import { Y } from './vendor';
 import { attachCodeFontWheel, codeFontWheelHandler } from '../ide/fontSize';
 import { LearnerPriority } from './learner_priority';
 import { attachAnnotationSurface, ShareAnnotation } from './annotation';
@@ -66,6 +66,14 @@ export interface EditorMessage {
 
 interface PendingCode { update: string; studentVersion: number }
 interface CodeRecovery { update?: string; studentVersion?: number; updates?: PendingCode[] }
+function textChange(previous: string, value: string) {
+  let start = 0;
+  while (start < previous.length && start < value.length && previous[start] === value[start]) start += 1;
+  let end = 0;
+  while (end < previous.length - start && end < value.length - start
+    && previous[previous.length - 1 - end] === value[value.length - 1 - end]) end += 1;
+  return { rangeOffset: start, rangeLength: previous.length - start - end, text: value.slice(start, value.length - end) };
+}
 export interface EditorStatus { editorId: string; pending: number; connected: boolean; ready: boolean; error?: string; confirmed?: boolean }
 interface CommonOptions {
   pageId: string;
@@ -199,6 +207,7 @@ export class CollaborativeText {
   }
   get initialized() { return this.ready; }
   get value() { return this.text.toString(); }
+  get publishing() { return this.incomingPaused || this.queuedUpdates.length > 0; }
   get pendingCount() { return this.options.role === 'viewer' ? this.pending.size + (this.queuedUpdates.length || this.unsent ? 1 : 0) : 0; }
   get snapshot() { return encodeUpdate(Y.encodeStateAsUpdate(this.doc)); }
   get revision() {
@@ -212,7 +221,6 @@ export class CollaborativeText {
     }
     return this.revisionValue;
   }
-  trackOrigin(origin: unknown) { this.undoManager.addTrackedOrigin(origin); }
   private transmit(message: EditorMessage) {
     try { this.options.send({ ...message, ...(this.options.document ? { document: this.options.document } : {}) }); } catch { this.setConnected(false); }
   }
@@ -313,16 +321,10 @@ export class CollaborativeText {
     if (value.length > MAX_TEXT) { this.status('代码超过共享编辑大小限制，这处修改尚未同步'); return false; }
     const previous = this.value;
     if (previous === value) return true;
-    let start = 0;
-    while (start < previous.length && start < value.length && previous[start] === value[start]) start += 1;
-    let end = 0;
-    while (end < previous.length - start && end < value.length - start
-      && previous[previous.length - 1 - end] === value[value.length - 1 - end]) end += 1;
+    const { rangeOffset, rangeLength, text } = textChange(previous, value);
     this.doc.transact(() => {
-      const remove = previous.length - start - end;
-      if (remove) this.text.delete(start, remove);
-      const insert = value.slice(start, value.length - end);
-      if (insert) this.text.insert(start, insert);
+      if (rangeLength) this.text.delete(rangeOffset, rangeLength);
+      if (text) this.text.insert(rangeOffset, text);
     }, this.localOrigin);
     return true;
   }
@@ -383,6 +385,79 @@ function localUndo(model: any, shared: CollaborativeText, sourceEditor?: any) {
       model.setValue(model.getValue());
       if (view) sourceEditor.restoreViewState(view);
     }
+  };
+}
+function bindMonacoCode(editor: any, model: any, shared: CollaborativeText) {
+  let applying = false;
+  let selection: { anchor: any; head: any } | undefined;
+
+  // Capture the caret by Yjs character identity before remote edits move it.
+  const beforeChange = (transaction) => {
+    selection = undefined;
+    if (transaction.origin === shared.localOrigin || editor.getModel() !== model) return;
+    const current = editor.getSelection();
+    if (current) selection = {
+      anchor: Y.createRelativePositionFromTypeIndex(shared.text, model.getOffsetAt(current.getSelectionStart())),
+      head: Y.createRelativePositionFromTypeIndex(shared.text, model.getOffsetAt(current.getPosition())),
+    };
+  };
+  const render = (target: string) => {
+    const current = model.getValue();
+    if (current === target) return;
+    const { rangeOffset, rangeLength, text } = textChange(current, target);
+    const start = model.getPositionAt(rangeOffset);
+    const end = model.getPositionAt(rangeOffset + rangeLength);
+    model.applyEdits([{ range: { startLineNumber: start.lineNumber, startColumn: start.column,
+      endLineNumber: end.lineNumber, endColumn: end.column }, text }]);
+  };
+  const updateModel = (_event, transaction) => {
+    if (transaction.origin === shared.localOrigin || model.isDisposed()) return;
+    applying = true;
+    try {
+      // Delete + insert must reach the model together. If a listener adjusts
+      // indentation between the two, every subsequent offset can be wrong.
+      render(shared.value);
+      if (selection && editor.getModel() === model) {
+        const anchor = Y.createAbsolutePositionFromRelativePosition(selection.anchor, shared.doc);
+        const head = Y.createAbsolutePositionFromRelativePosition(selection.head, shared.doc);
+        if (anchor?.type === shared.text && head?.type === shared.text) {
+          const start = model.getPositionAt(anchor.index);
+          const end = model.getPositionAt(head.index);
+          editor.setSelection({ selectionStartLineNumber: start.lineNumber, selectionStartColumn: start.column,
+            positionLineNumber: end.lineNumber, positionColumn: end.column });
+        }
+      }
+      // A local formatter can still edit synchronously when it sees the atomic
+      // change. Publish its final text once, after the remote change has landed.
+      const value = model.getValue();
+      if (value !== shared.value) {
+        if (shared.editable) shared.replace(value);
+        else render(shared.value);
+      }
+    } finally { applying = false; }
+  };
+  // The viewer can receive its initial document before Monaco finishes loading.
+  render(shared.value);
+  const listener = model.onDidChangeContent((event) => {
+    // Restoring a Windows draft with setValue can re-detect CRLF after binding.
+    // Keep model offsets, selections and Y.Text offsets on the same LF basis.
+    if (model.getEOL() !== '\n') model.setEOL(0);
+    if (applying || event.isEolChange) return;
+    const changes = event.isFlush ? [textChange(shared.value, model.getValue())]
+      : [...event.changes].sort((a, b) => b.rangeOffset - a.rangeOffset);
+    shared.doc.transact(() => {
+      for (const { rangeOffset, rangeLength, text } of changes) {
+        if (rangeLength) shared.text.delete(rangeOffset, rangeLength);
+        if (text) shared.text.insert(rangeOffset, text);
+      }
+    }, shared.localOrigin);
+  });
+  shared.doc.on('beforeTransaction', beforeChange);
+  shared.text.observe(updateModel);
+  return () => {
+    listener.dispose();
+    shared.text.unobserve(updateModel);
+    shared.doc.off('beforeTransaction', beforeChange);
   };
 }
 function compositionGuard(editor: any, shared: CollaborativeText) {
@@ -859,6 +934,7 @@ function cursorDecoration(shared: CollaborativeText, editor: any, message: Edito
 
 interface SourceBinding {
   id: string;
+  readonly announced: boolean;
   node: HTMLElement;
   editor?: any;
   model?: any;
@@ -951,9 +1027,8 @@ export function attachSourceEditors(options: CommonOptions): EditorController {
     const annotations = attachCodeAnnotations(node, shared, notes, { ...options, editorId: id, annotationKey: String(++annotationSerial), teacher: !!options.teacherSource, connected: () => connected, editor, geometry });
     cleanups.push(() => annotations.dispose());
     if (editor) {
-      const binding = new MonacoBinding(shared.text, model, new Set([editor]));
-      shared.trackOrigin(binding);
-      cleanups.push(localUndo(model, shared, editor), () => binding.destroy());
+      const releaseBinding = bindMonacoCode(editor, model, shared);
+      cleanups.push(localUndo(model, shared, editor), releaseBinding);
       cleanups.push(observeCursor(editor, shared, options, id, () => connected, options.teacherSource ? (message) => focus.set(message) : undefined));
       cleanups.push(compositionGuard(editor, shared));
     } else cleanups.push(bindTextarea(textarea, shared, true), observeTextareaCursor(textarea, shared, options, id, () => connected, options.teacherSource ? (message) => focus.set(message) : undefined));
@@ -985,15 +1060,18 @@ export function attachSourceEditors(options: CommonOptions): EditorController {
         scrollSeq, view: editorView(editor, model), theme: editorTheme(editor), ...(textStyle ? { textStyle } : {}),
       };
     };
+    let rejectedRevision: string | undefined;
     const announce = () => {
       lastFocus = '';
       const state = shared.snapshot;
       if (state.length > MAX_UPDATE) {
+        rejectedRevision = shared.revision;
         options.onStatus?.({ editorId: id, pending: 0, connected, ready: false, error: '这份代码过大，暂不支持共享编辑；学员原代码已保留' });
         if (connected) safeSend(options, { type: 'edit:remove', pageId: options.pageId, editorId: id });
         return;
       }
       if (connected) {
+        rejectedRevision = undefined;
         const data = metadata(); lastTheme = JSON.stringify(data.theme);
         safeSend(options, { type: 'edit:init', pageId: options.pageId, editorId: id, state, ...(!options.teacherSource && { studentVersion: shared.studentVersion }), ...data });
         safeSend(options, { type: 'edit:init', pageId: options.pageId, editorId: id, state: notes.snapshot, document: 'annotations' });
@@ -1026,6 +1104,7 @@ export function attachSourceEditors(options: CommonOptions): EditorController {
     cleanups.push(() => { clearTimeout(layoutTimer); clearTimeout(focusTimer); });
     return {
       id, node, editor, model, shared, notes, announce, layout,
+      get announced() { return rejectedRevision !== shared.revision; },
       resetCursor() {
         remoteCursor = undefined; focus.set(null);
         annotations.refresh();
@@ -1102,14 +1181,19 @@ export function attachSourceEditors(options: CommonOptions): EditorController {
   // A page-scoped inventory also detects an entirely missing editor. Only
   // mismatches need to transfer a full Yjs snapshot.
   const inventory = () => {
-    if (!disposed && connected && !options.teacherSource) safeSend(options, {
+    if (disposed || !connected) return;
+    const current = [...bindings.values()];
+    // During typing/IME the latest revisions may still be in the outgoing batch.
+    // Comparing them too early would ask every read-only viewer for a new snapshot.
+    if (options.teacherSource && (document.hidden || current.some(({ shared }) => shared.publishing))) return;
+    safeSend(options, {
       type: 'edit:inventory', pageId: options.pageId, editorId: '',
-      editors: [...bindings.values()].map(({ id, shared }) => ({ id, revision: shared.revision })),
+      editors: current.filter((binding) => binding.announced).map(({ id, shared }) => ({ id, revision: shared.revision })),
     });
   };
   scan();
   const timer = window.setInterval(scan, 100);
-  const inventoryTimer = options.teacherSource ? 0 : window.setInterval(inventory, 3000);
+  const inventoryTimer = window.setInterval(inventory, 3000);
   return {
     snapshot() { if (connected && !disposed) { for (const binding of bindings.values()) binding.announce(); inventory(); } },
     receive(message) {
@@ -1235,9 +1319,8 @@ export function attachViewerEditors(options: CommonOptions & {
         monacoRuntime = monaco;
         themeService = editor._themeService;
         originalTheme ||= editor._themeService?.getColorTheme?.()?.themeName;
-        const binding = new MonacoBinding(shared.text, model, new Set([editor]));
-        shared.trackOrigin(binding);
-        cleanups.push(localUndo(model, shared), () => binding.destroy());
+        const releaseBinding = bindMonacoCode(editor, model, shared);
+        cleanups.push(localUndo(model, shared), releaseBinding);
         cleanups.push(observeCursor(editor, shared, options, initial.editorId, () => connected, (message) => focus?.set(message)));
         cleanups.push(compositionGuard(editor, shared));
       } else {

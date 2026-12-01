@@ -317,7 +317,11 @@ export function createIdeView(container: HTMLElement, options: IdeViewOptions) {
     sharedRun.title = isIdeRunning(state.state) ? '停止学员的程序' : '运行学员的代码';
     sharedRun.setAttribute('aria-label', sharedRun.title);
     layout();
-    for (const win of Object.values(windows)) win.status.textContent = statusText[state.state] || '';
+    const status = state.state === 'finished' && state.sourceChanged ? '上次运行结果' : statusText[state.state];
+    for (const win of Object.values(windows)) {
+      win.status.textContent = state.sourceChanged && isIdeRunning(state.state) ? `旧代码 · ${status}` : status;
+      win.status.title = state.sourceChanged ? '代码或语言已修改，重新运行即可查看新结果' : '';
+    }
     windows.graphics.title.textContent = state.screen.title || '海龟绘图';
     const key = state.runId + state.output.map((part) => `${part.stream}:${part.text}`).join('');
     if (key !== outputKey) {

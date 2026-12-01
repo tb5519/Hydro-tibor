@@ -17,8 +17,11 @@ const css = `
 .lesson-screen-view button:focus-visible,.lesson-screen-dock__recall:focus-visible,.lesson-screen-view__bar:focus-visible{outline:2px solid #9ed2ff;outline-offset:-2px}
 .lesson-screen-view__picture{position:relative;display:grid;place-items:center;width:100%;aspect-ratio:16/9;background:#0b1220;overflow:hidden}
 .lesson-screen-view__picture :is(img,canvas){position:absolute;inset:0;width:100%;height:100%;max-width:none;object-fit:contain;transform:none;pointer-events:none}
+.lesson-screen-view__stream{position:absolute;inset:0;pointer-events:none}
+.lesson-screen-view__stream video{object-fit:contain!important}
 .lesson-screen-view__picture.is-original{display:block;overflow:auto;overscroll-behavior:contain;touch-action:pan-x pan-y;cursor:auto}
 .lesson-screen-view__picture.is-original canvas{position:relative;inset:auto;width:auto;height:auto;display:block}
+.lesson-screen-view__picture.is-original .lesson-screen-view__stream{position:relative;inset:auto;width:var(--lesson-screen-native-width,100%);height:var(--lesson-screen-native-height,100%)}
 .lesson-screen-view__picture span{color:#bfcde0;font:12px/1.5 system-ui,sans-serif}
 .lesson-screen-view button.lesson-screen-view__resize{position:absolute;bottom:0;right:0;min-width:28px;min-height:28px;cursor:nwse-resize;background:#17283bde;border-radius:7px 0 0 0;color:#fff;font-size:16px}
 .lesson-screen-dock .lesson-screen-dock__recall{position:absolute;inset:0;width:100%;height:100%;border:0;border-radius:0;background:transparent;color:transparent}
@@ -54,12 +57,21 @@ export function mountLessonScreenView(doc: Document, studentTile: HTMLElement, o
   original.dataset.lessonScreenOriginal = '';
   const toggle = doc.createElement('button'); toggle.type = 'button'; toggle.dataset.lessonScreenFloat = '';
   const picture = doc.createElement('div'); picture.className = 'lesson-screen-view__picture';
+  const trtcHost = doc.createElement('div'); trtcHost.className = 'lesson-screen-view__stream'; trtcHost.hidden = true;
+  trtcHost.setAttribute('aria-label', '学员共享屏幕');
+  const setStreamSize = (event: Event) => {
+    const video = event.target as HTMLVideoElement;
+    if (video.tagName !== 'VIDEO' || !video.videoWidth || !video.videoHeight) return;
+    trtcHost.style.setProperty('--lesson-screen-native-width', `${video.videoWidth}px`);
+    trtcHost.style.setProperty('--lesson-screen-native-height', `${video.videoHeight}px`);
+  };
+  trtcHost.addEventListener('loadedmetadata', setStreamSize, true); trtcHost.addEventListener('resize', setStreamSize, true);
   const waiting = doc.createElement('span');
   const resize = doc.createElement('button'); resize.className = 'lesson-screen-view__resize'; resize.type = 'button'; resize.hidden = true;
   resize.dataset.lessonScreenResize = ''; resize.textContent = '⤡'; resize.title = '拖动调整大小，或使用方向键'; resize.setAttribute('aria-label', '调整共享屏幕大小');
   const recall = doc.createElement('button'); recall.className = 'lesson-screen-dock__recall'; recall.type = 'button'; recall.hidden = true;
   recall.dataset.lessonScreenRecall = ''; recall.textContent = '将学员屏幕收回这里';
-  bar.append(title, progress, original, toggle); picture.append(waiting); panel.append(bar, picture, resize); dock.append(panel, recall);
+  bar.append(title, progress, original, toggle); picture.append(waiting, trtcHost); panel.append(bar, picture, resize); dock.append(panel, recall);
 
   let expanded = false;
   let hasDetail = false;
@@ -201,7 +213,7 @@ export function mountLessonScreenView(doc: Document, studentTile: HTMLElement, o
   recall.addEventListener('click', () => { float(false); toggle.focus(); });
   panel.addEventListener('keydown', keyboard); panel.addEventListener('pointerdown', start); page.addEventListener('resize', onResize);
   let hostDoc = doc;
-  return { dock, picture, get expanded() { return expanded; },
+  return { dock, picture, trtcHost, get expanded() { return expanded; },
     setDetail(available: boolean) { hasDetail = available; updateOriginal(); },
     update(watching: boolean, sharing: boolean, showing: boolean, waitingForDetail = false, delayed = false) {
       if (hostDoc !== dock.ownerDocument) { hostDoc = dock.ownerDocument; installStyle(hostDoc); }

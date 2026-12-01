@@ -41,7 +41,9 @@ before(async () => {
       <script src="/bundle.js"></script><script>
       window.commands=[];window.snapshots=[];
       const teacher=location.search.includes('teacher');
-      window.runtime=teacher?null:Ide.createIdeRuntime({url:'/ide/conn',source:()=>({code:document.querySelector('#code').value,lang:'py.py3'})});
+      const code=document.querySelector('#code');
+      window.runtime=teacher?null:Ide.createIdeRuntime({url:'/ide/conn',source:()=>({code:code.value,lang:'py.py3'}),
+        subscribeSource:listener=>{code.addEventListener('input',listener);return ()=>code.removeEventListener('input',listener)}});
       window.view=Ide.createIdeView(document.querySelector('#app'),{shared:teacher,onCommand:c=>{commands.push(c);if(runtime)runtime.command(c)}});
       if(runtime){Ide.setActiveIdeRuntime(runtime);runtime.subscribe(s=>{view.render(s);snapshots.push(JSON.parse(JSON.stringify(s)))})}
       </script>`);
@@ -267,6 +269,13 @@ it('shares one real runtime with a differently sized teacher viewport and reject
   send(ws, { type: 'output', runId, seq: 2, stream: 'stdout', text: '同步输入：' });
   send(ws, { type: 'input-request', runId, seq: 3 });
   await teacher.waitForFunction(() => document.querySelector('.ide-terminal__output')?.textContent === '同步输入：');
+  const draft = page.locator('#code');
+  const original = await draft.inputValue();
+  await draft.fill('print(142)');
+  const sharedStatus = teacher.locator('.ide-window--terminal .ide-window__status');
+  await sharedStatus.getByText('旧代码 · 等待输入', { exact: true }).waitFor();
+  await draft.fill(original);
+  await sharedStatus.getByText('等待输入', { exact: true }).waitFor();
   await teacher.waitForFunction(() => document.querySelectorAll('.ide-graphics__canvas line').length === 1);
   const hostTop = await teacher.locator('[data-ide-runtime]').evaluate((el) => el.getBoundingClientRect().top);
   await page.evaluate(() => { document.querySelector('#app').style.transform = 'translateY(24px)'; });

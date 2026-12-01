@@ -100,6 +100,7 @@ function fixture(t, options = {}) {
         },
         canSendPicture: options.canSendPicture,
         preparePicture: options.preparePicture,
+        remoteVideoHost: options.remoteVideoHost,
         displayDetail: options.displayDetail,
         onChange() { changes++; },
     });
@@ -946,4 +947,60 @@ it('keeps small moving controls sharp and holds scrolling text across short read
     assert(!motion.active(2900), 'a longer pause returns to the still screen');
     for (let n = 0; n < 7; n++) motion.observe(sample(() => n % 2 ? 10 : 230), 3000 + n * 100);
     assert(motion.active(3650), 'changes distributed across the screen enter motion mode');
+});
+
+it('TRTC uses one authorized screen track, publishes only while requested, and switches profiles without JPEGs', async t => {
+    const f = fixture(t);
+    const updates = [];
+    const rtc = { async setScreen(track, mode) { updates.push({ track, mode }); }, async setRemoteView() {} };
+    f.screen.setTrtc(rtc);
+    const unpack = (watching, mode) => f.screen.receive(request(watching, { ...(watching && { mode }) }));
+    unpack(true, 'preview');
+    assert.equal(updates.length, 0, 'a request does not take capture permission');
+    await f.screen.startSharing(); await tick();
+    const track = f.streams[0].track;
+    assert.deepEqual(updates, [{ track, mode: 'preview' }]);
+    unpack(true, 'detail'); await tick();
+    assert.deepEqual(updates.at(-1), { track, mode: 'detail' });
+    for (let i = 0; i < 8; i++) { f.advance(300); f.screen.capture(); }
+    assert.equal(f.encodes.length, 0);
+    assert(!f.sent.some(message => ['screen', 'screen-window'].includes(message.type)));
+    unpack(true, 'preview'); await tick();
+    assert.deepEqual(updates.at(-1), { track, mode: 'preview' });
+    f.screen.setConnected(false); await tick();
+    assert.equal(updates.at(-1).track, null);
+    f.screen.setConnected(true); f.screen.setPeerOnline(true); await tick();
+    assert.equal(updates.at(-1).track, null, 'wait for the authenticated viewer after reconnect');
+    unpack(true, 'detail'); await tick();
+    assert.equal(updates.at(-1).track, track); assert.equal(f.captures.length, 1);
+    track.end(); await tick(); assert.equal(updates.at(-1).track, null);
+    assert.equal(f.screen.snapshot().sharing, false);
+});
+
+it('TRTC screen viewing binds only the requested screen, retries a failed subscription and fences a late result', async t => {
+    const host = { hidden: true }; const views = [];
+    const f = fixture(t, { teacher: true, remoteVideoHost: host });
+    let resolveLate; let attempt = 0;
+    f.screen.setTrtc({ async setScreen() {}, async setRemoteView(kind, view) {
+        views.push([kind, view]);
+        if (!view) return;
+        if (++attempt === 1) throw new Error('temporarily offline');
+        if (attempt === 2) await new Promise(resolve => { resolveLate = resolve; });
+    } });
+    f.screen.setTrtcRemote(true); f.screen.receive(state());
+    assert.equal(views.length, 0, 'an available stream is not watched in the background');
+    f.screen.toggleView(); f.screen.receive(state()); await tick();
+    assert.equal(f.screen.snapshot().trtcVisible, false);
+    f.advance(2100); f.screen.capture(); await tick();
+    assert.equal(attempt, 2);
+    f.screen.toggleView(); resolveLate(); await tick();
+    assert.equal(host.hidden, true); assert.equal(f.screen.snapshot().trtcVisible, false);
+    f.screen.toggleView(); f.screen.receive(state()); await tick();
+    assert.equal(f.screen.snapshot().trtcVisible, true);
+    f.screen.setExpanded(true); assert.equal(f.sent.at(-1).mode, 'detail');
+    f.screen.setExpanded(false); assert.equal(f.sent.at(-1).mode, 'preview');
+    f.screen.receive(frame(7)); assert.equal(f.screen.snapshot().remoteSource, null);
+    f.screen.setTrtcRemote(false); await tick();
+    assert.deepEqual(views.at(-1), ['screen', null]);
+    assert.equal(f.screen.snapshot().trtcVisible, false);
 });

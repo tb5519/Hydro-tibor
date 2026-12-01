@@ -129,6 +129,32 @@ function audioFixture({ capture, resume, setupState, inputPaused } = {}) {
     return { audio, nodes, errors, states, calls, tracks, window, get captures() { return captures; } };
 }
 
+it('a cloud classroom captures and mutes the real microphone without creating a legacy audio processor', async () => {
+    const f = audioFixture();
+    delete f.window.AudioWorkletNode; delete f.window.AudioContext;
+    await f.audio.start(true);
+    const track = f.audio.inputTrack;
+    assert.equal(track, f.tracks[0]); assert.equal(track.enabled, true);
+    assert.deepEqual(f.calls, ['capture']); assert.equal(f.nodes.length, 0); assert.equal(f.audio.ready, false);
+    f.audio.setMuted(true); assert.equal(track.enabled, false);
+    await f.audio.start(true); assert.equal(f.captures, 1); assert.equal(track.enabled, false);
+    f.audio.setMuted(false); assert.equal(track.enabled, true);
+    f.audio.releaseInput(); assert.equal(track.stopped, true); assert.equal(f.audio.inputTrack, null);
+    await f.audio.start(true); assert.equal(f.captures, 2);
+    assert.notEqual(f.audio.inputTrack, track); f.audio.stop();
+    assert.equal(f.tracks[1].stopped, true); assert.equal(f.nodes.length, 0);
+});
+
+it('a delayed native microphone permission response after classroom exit releases the device', async () => {
+    let resolve;
+    const f = audioFixture({ capture: () => new Promise(done => { resolve = done; }) });
+    const start = f.audio.start(true); f.audio.stop();
+    const track = { stopped: false, stop() { this.stopped = true; } };
+    resolve({ getTracks: () => [track], getAudioTracks: () => [track] });
+    await start;
+    assert.equal(f.audio.inputTrack, null); assert.equal(track.stopped, true); assert.equal(f.nodes.length, 0);
+});
+
 it('an error from a stopped audio processor cannot interrupt a later classroom microphone', async () => {
     const { audio, nodes, errors } = audioFixture();
     await audio.start(); const previous = nodes[0];

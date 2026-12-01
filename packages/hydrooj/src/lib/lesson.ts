@@ -133,7 +133,7 @@ export function validateLessonMessage(value: any) {
     const invalid = () => { throw new LessonError('INVALID_MESSAGE', '课堂消息格式不正确。'); };
     if (!value || typeof value !== 'object' || Array.isArray(value)) invalid();
     const fields: Record<string, string[]> = {
-        join: ['type', 'lessonId', 'tabId'], pulse: ['type', 'display'],
+        join: ['type', 'lessonId', 'tabId', 'trtc'], pulse: ['type', 'display'],
         video: ['type', 'lessonId', 'seq', 'data', 'ticket', 'codec', 'key', 'frame'],
         'camera-window': ['type', 'lessonId', 'seq', 'level', 'seen', 'codec', 'key'], audio: ['type', 'lessonId', 'seq', 'data', 'ticket'],
         'screen-window': ['type', 'lessonId', 'seq', 'level', 'seen', 'codec', 'key', 'repair'],
@@ -148,7 +148,8 @@ export function validateLessonMessage(value: any) {
             || d.duration < 25000 || d.duration > 90000 || d.longest > d.duration
             || d.frames > d.duration / 4 || d.stalls > d.duration / 250 + 1) invalid();
     }
-    if (value.type === 'join' && (!lessonId(value.lessonId) || !lessonId(value.tabId))) invalid();
+    if (value.type === 'join' && (!lessonId(value.lessonId) || !lessonId(value.tabId)
+        || (value.trtc !== undefined && typeof value.trtc !== 'boolean'))) invalid();
     if (['camera-window', 'screen-window'].includes(value.type) && (!lessonId(value.lessonId) || !Number.isSafeInteger(value.seq) || value.seq <= 0
         || !Number.isInteger(value.level) || value.level < 0 || value.level > 3
         || (value.seen !== undefined && (!Number.isSafeInteger(value.seen) || value.seen < 0)))) invalid();

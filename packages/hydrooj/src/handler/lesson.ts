@@ -4,6 +4,7 @@ import type { Context } from '../context';
 import { LessonError, LESSON_MAX_MESSAGE_BYTES, LESSON_MEDIA_MAX_AGE_MS, LESSON_NOTIFICATION_MAX_MESSAGE_BYTES,
     LessonRateLimit, validateLessonMessage, validateLessonNotificationMessage } from '../lib/lesson';
 import { checkShareOrigin, LiveShareError } from '../lib/live_share';
+import { createLessonTrtcTicket, LessonMediaConfig, readLessonMediaConfig } from '../lib/lesson_trtc';
 import { PERM, PRIV } from '../model/builtin';
 import * as lesson from '../model/lesson';
 import token from '../model/token';
@@ -305,6 +306,8 @@ export class LessonConnectionHandler extends ConnectionHandler {
     private peer: lesson.LessonMember;
     private other: lesson.LessonMember;
     private room: lesson.Lesson;
+    private mediaConfig: LessonMediaConfig;
+    private ticketExpiresAt = 0;
     private closing = false;
     private checking = false;
     private lastAuthorization = 0;
@@ -383,6 +386,7 @@ export class LessonConnectionHandler extends ConnectionHandler {
         if (this.closing) return;
         const receivedAt = Date.now();
         try {
+            if (this.mediaConfig?.provider === 'trtc' && ['audio', 'video', 'screen', 'screen-window', 'camera-window'].includes(payload?.type)) return;
             const size = validateLessonMessage(payload);
             if (this.sampleStart && this.room?._id === payload.lessonId) {
                 if (payload.type === 'video' && payload.codec === 'vp8') this.incomingNative++;
@@ -410,7 +414,12 @@ export class LessonConnectionHandler extends ConnectionHandler {
             await this.checkLogin();
             if (payload.type === 'join') {
                 if (this.peer) throw new LessonError('CONFLICT', '课堂已经连接。');
-                const bound = await lesson.bind(this.user._id, this.domain._id, payload.lessonId, payload.tabId, this.connectionId, serverId);
+                const bound = await lesson.bind(this.user._id, this.domain._id, payload.lessonId, payload.tabId, this.connectionId, serverId, Date.now(), (room) => {
+                    if (room.mediaProvider !== 'trtc') { this.mediaConfig = { provider: 'legacy' }; return; }
+                    if (!payload.trtc) throw new LessonError('TRTC_REQUIRED', '课堂音视频已升级，请刷新页面后重新进入。');
+                    if (!room.trtcSdkAppId) throw new LessonError('TRTC_CONFIG', '课堂缺少腾讯云应用编号，请联系管理员。');
+                    this.mediaConfig = readLessonMediaConfig(undefined, undefined, room.trtcSdkAppId);
+                });
                 if (this.closing) { await lesson.disconnect(bound.peer); return; }
                 this.peer = bound.peer; this.room = bound.room; this.lastActivity = Math.max(this.lastActivity, receivedAt);
                 this.lastLoginCheck = 0; await this.checkSession(true);
@@ -437,7 +446,7 @@ export class LessonConnectionHandler extends ConnectionHandler {
                 }
             }
         }).catch((error) => {
-            if (knownError(error) && ['FORBIDDEN', 'ENDED', 'REPLACED', 'JOIN_REQUIRED'].includes(error.code)) this.stop(error.message, error.code);
+            if (knownError(error) && ['FORBIDDEN', 'ENDED', 'REPLACED', 'JOIN_REQUIRED', 'TRTC_REQUIRED', 'TRTC_CONFIG'].includes(error.code)) this.stop(error.message, error.code);
             else this.send({ type: 'error', ...errorBody(error) });
         }).finally(() => { this.pending--; });
         await this.queue;
@@ -535,9 +544,18 @@ export class LessonConnectionHandler extends ConnectionHandler {
             if (changed) this.resetScreen();
             this.room = room; this.other = other; this.lastAuthorization = Date.now();
             this.sampleCamera(!!other);
-            if (announce) this.send({ type: 'ready', displayStats: true, cameraFlow: true, cameraVp8: true, screenFlow: true, screenModes: true, screenTiles: true, screenVp8: true, screenSharp: true, lesson: await lesson.snapshot(room), peerOnline: !!other,
-                ...(other ? { peerStreamId: other.connectionId } : {}) });
-            else if (changed) this.send({ type: 'peer', online: !!other, ...(other ? { streamId: other.connectionId } : {}) });
+            const snapshot = announce ? await lesson.snapshot(room) : null;
+            if (this.closing || version !== this.authorizationVersion) return;
+            const trtc = this.mediaConfig.provider === 'trtc' && (announce || Date.now() + 120_000 >= this.ticketExpiresAt)
+                ? createLessonTrtcTicket(this.mediaConfig, room, this.user._id) : null;
+            if (trtc) this.ticketExpiresAt = trtc.expiresAt;
+            if (announce) {
+                this.send({ type: 'ready', mediaProvider: this.mediaConfig.provider, ...(trtc ? { trtc } : { displayStats: true, cameraFlow: true, cameraVp8: true, screenFlow: true, screenTiles: true, screenVp8: true, screenSharp: true }),
+                    screenModes: true, lesson: snapshot, peerOnline: !!other, ...(other ? { peerStreamId: other.connectionId } : {}) });
+            } else {
+                if (trtc) this.send({ type: 'trtc-ticket', lessonId: room._id, trtc });
+                if (changed) this.send({ type: 'peer', online: !!other, ...(other ? { streamId: other.connectionId } : {}) });
+            }
             if (other) {
                 const [student, teacher] = this.peer._id === room.studentUid ? [this.peer, other] : [other, this.peer];
                 try { this.attendanceThrough = await lesson.recordAttendance(room, student, teacher, this.attendanceThrough); }
@@ -581,6 +599,7 @@ export class LessonConnectionHandler extends ConnectionHandler {
             this.send(message); return;
         }
         if (['video', 'audio', 'screen', 'camera-window', 'screen-window'].includes(message.type)) {
+            if (this.mediaConfig.provider === 'trtc') return;
             // Discard video first on a slow downlink. Old clients still accept their original frame sizes.
             const bufferLimit = message.type === 'screen' && message.ticket !== undefined ? 4
                 : message.type === 'video' && message.ticket !== undefined ? 8

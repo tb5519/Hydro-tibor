@@ -51,6 +51,7 @@ export function attachBroadcastSource(options: CommonOptions & {
 export function attachBroadcastViewer(options: CommonOptions & {
   container: HTMLElement; sendDrawing: (packet: DrawingPacket) => void;
   onReady?: () => void;
+  onEditorResync?: () => void;
   onViewport?: (size: { width: number; height: number }) => void;
   onViewWheel?: (event: Pick<WheelEvent, 'deltaX' | 'deltaY' | 'deltaMode' | 'shiftKey'>) => void;
 }) {
@@ -59,7 +60,11 @@ export function attachBroadcastViewer(options: CommonOptions & {
   root.style.cssText = 'position:absolute;inset:0;overflow:hidden;pointer-events:auto';
   const mirrorRoot = document.createElement('div'); const editorRoot = document.createElement('div'); const frameRoot = document.createElement('div');
   for (const layer of [mirrorRoot, frameRoot, editorRoot]) layer.style.cssText = 'position:absolute;inset:0;pointer-events:none';
-  root.append(mirrorRoot, frameRoot, editorRoot); options.container.append(root);
+  editorRoot.className = 'teacher-broadcast-text-layer';
+  const runtimeRoot = document.createElement('div');
+  runtimeRoot.className = 'teacher-broadcast-text-layer';
+  runtimeRoot.style.cssText = 'position:absolute;inset:0;pointer-events:none;z-index:12';
+  root.append(mirrorRoot, frameRoot, editorRoot, runtimeRoot); options.container.append(root);
   let connected = true;
   type DisplayRect = { x: number; y: number; width: number; height: number };
   const editorRects = new Map<string, DisplayRect>();
@@ -80,8 +85,12 @@ export function attachBroadcastViewer(options: CommonOptions & {
     getNodeRect: (id) => displayRect(id, frameRects, () => mirror.getFrameRect(id)), onStatus: reportStatus });
   const editors = attachViewerEditors({ pageId: options.pageId, container: editorRoot, readOnly: true,
     getNodeRect: (id) => displayRect(id, editorRects, () => mirror.getEditorRect(id)) || undefined,
-    send: () => {}, onStatus: (status) => { if (status.error) reportStatus(status.error); } });
-  const ide = attachViewerIde({ pageId: options.pageId, container: root, readOnly: true, sendCommand: () => {} });
+    send: (message) => {
+      // A named request means the viewer missed an editor or its latest text.
+      // Ask for the authenticated room snapshot, never forward a learner edit.
+      if (connected && message.type === 'edit:sync' && message.editorId) options.onEditorResync?.();
+    }, onStatus: (status) => { if (status.error) reportStatus(status.error); } });
+  const ide = attachViewerIde({ pageId: options.pageId, container: runtimeRoot, readOnly: true, sendCommand: () => {} });
   const drawing = attachTemporaryDrawing({ pageId: options.pageId, container: root, teacher: true, inputButton: 0, allowNotes: false, penRole: 'student',
     anchors: {
       identify: (node) => { const nodeId = mirror.getDrawingNodeId(node); return nodeId ? { nodeId } : frames.getDrawingNodeId(node); },

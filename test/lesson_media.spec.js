@@ -29,19 +29,28 @@ function fixture(t, options = {}) {
     else for (const [key, value] of Object.entries(options.storage || {})) window.localStorage.setItem(key, value);
     const sent = []; const captures = []; const streams = []; const audioFrames = []; const encodes = [];
     const screenCaptures = []; const screenStreams = []; let delayedScreenResolve;
-    const beautyInstances = []; const draws = [];
+    const beautyInstances = []; const draws = []; const rtcInstances = [];
     let now = Date.now(); let intervalId = 0;
-    const intervals = new Map();
+    const intervals = new Map(); const rtcGraceTimers = new Map();
     if (options.manualClock) {
         window.setInterval = (callback, delay) => { const id = ++intervalId; intervals.set(id, { callback, delay }); return id; };
         window.clearInterval = (id) => intervals.delete(id);
+        if (options.trtc) {
+            const timeout = window.setTimeout.bind(window); const clear = window.clearTimeout.bind(window);
+            window.setTimeout = (callback, delay, ...args) => {
+                if (delay !== 20000) return timeout(callback, delay, ...args);
+                const id = -(++intervalId); rtcGraceTimers.set(id, { callback, at: now + delay }); return id;
+            };
+            window.clearTimeout = id => { if (!rtcGraceTimers.delete(id)) clear(id); };
+        }
     }
     let audioStarts = 0; let audioStops = 0; let audioResets = 0; let audioResumes = 0;
     let left = 0; let delayedResolve; let resumeResolve; const leaveConfirmations = [];
     let audioOptions;
     const audio = {
-        ready: false, transmitting: false, muted: false,
-        async start() {
+        ready: false, transmitting: false, muted: false, inputTrack: null,
+        async start(nativeTrackOnly = false) {
+            if (nativeTrackOnly && this.inputTrack) return;
             if (this.ready) {
                 audioResumes++;
                 if (options.audioResumeDenied) throw new Error('浏览器暂停了语音，请点击“重试设备”恢复语音。');
@@ -50,11 +59,13 @@ function fixture(t, options = {}) {
             }
             audioStarts++;
             if (options.microphoneDenied) throw Object.assign(new Error('麦克风权限未开启'), { name: 'NotAllowedError' });
-            this.ready = true;
+            if (nativeTrackOnly) {
+                this.inputTrack = { kind: 'audio', enabled: !this.muted, readyState: 'live', stop() { this.readyState = 'ended'; } };
+            } else this.ready = true;
         },
-        stop() { audioStops++; this.ready = false; this.transmitting = false; },
-        releaseInput() { this.ready = false; this.transmitting = false; },
-        setMuted(value) { this.muted = value; },
+        stop() { audioStops++; this.releaseInput(); },
+        releaseInput() { this.inputTrack?.stop(); this.inputTrack = null; this.ready = false; this.transmitting = false; },
+        setMuted(value) { this.muted = value; if (this.inputTrack) this.inputTrack.enabled = !value; },
         setTransmitting(value) { this.transmitting = value; },
         resetReceive() { audioResets++; },
         receive(...args) { audioFrames.push(args); },
@@ -146,10 +157,21 @@ function fixture(t, options = {}) {
             if (name === './device_recovery') return recoveryModule.exports;
             if (name === './screen') return screenModule.exports;
             if (name === './screen_view') return screenViewModule.exports;
+            if (name === './trtc') return { createLessonTrtc() { throw new Error('TRTC factory must be injected in a cloud classroom test'); } };
             throw new Error(`Unexpected import: ${name}`);
         },
     });
     const media = module.exports.mountLessonMedia({ uid: options.uid || lesson.teacherUid }, {
+        negotiateTransport: !!options.trtc,
+        trtcFactory(callbacks) {
+            const calls = [];
+            const instance = { callbacks, calls };
+            for (const method of ['join', 'setAudio', 'setCamera', 'setScreen', 'setRemoteView', 'setRemoteAudioMuted', 'resumePlayback', 'dispose']) {
+                instance[method] = async (...args) => { calls.push([method, ...args]); };
+            }
+            instance.last = method => calls.filter(call => call[0] === method).at(-1);
+            rtcInstances.push(instance); return instance;
+        },
         send(message) { if (options.sendBlocked) return false; sent.push(message); return true; }, onLeave(confirmation) { left++; leaveConfirmations.push(confirmation); },
         audioFactory(value) { audioOptions = value; return audio; },
         beautyFactory(canvas, onStatus) {
@@ -168,10 +190,14 @@ function fixture(t, options = {}) {
     const root = window.document.querySelector('[data-lesson-media]');
     t.after(() => { media.dispose(); window.close(); });
     return { window, document: window.document, media, sent, captures, streams, audio, audioFrames, encodes, beautyInstances, draws, leaveConfirmations,
-        screenCaptures, screenStreams, resolveScreen: () => delayedScreenResolve?.(),
+        screenCaptures, screenStreams, rtcInstances, resolveScreen: () => delayedScreenResolve?.(),
         resolveCamera: () => delayedResolve?.(), sendAudio: (data) => audioOptions.onFrame(data),
         resolveAudioResume: () => resumeResolve?.(),
-        advance(milliseconds) { now += milliseconds; for (const interval of intervals.values()) interval.callback(); },
+        advance(milliseconds) {
+            now += milliseconds;
+            for (const [id, timer] of rtcGraceTimers) if (timer.at <= now) { rtcGraceTimers.delete(id); timer.callback(); }
+            for (const interval of intervals.values()) interval.callback();
+        },
         get root() { return root; },
         get audioStarts() { return audioStarts; }, get audioStops() { return audioStops; },
         get audioResumes() { return audioResumes; },
@@ -919,6 +945,101 @@ async function connectScreenFixture(f) {
 }
 const screenMessage = (type, values = {}, uid = lesson.teacherUid) => ({
     type, lessonId: lesson._id, uid, streamId: uid === lesson.teacherUid ? 'teacher-screen-tab' : 'student-screen-tab', ...values,
+});
+
+async function connectCloudFixture(f, ticket) {
+    f.media.configureTransport('trtc', ticket);
+    f.media.setConnected(true);
+    const teacher = !!f.root.querySelector('[data-lesson-participant="teacher"] [data-lesson-local-video]');
+    f.media.receive({ type: 'peer', online: true, screenModes: true, streamId: teacher ? 'student-screen-tab' : 'teacher-screen-tab' });
+    await tick();
+    return f.rtcInstances.at(-1);
+}
+const ticket = { sdkAppId: 123456, userId: 'learner', peerUserId: 'teacher', userSig: 'short-ticket',
+    privateMapKey: 'private-room-ticket', strRoomId: 'lesson_123', expiresAt: Date.now() + 600000 };
+
+it('publishes classroom devices as separate native tracks and changes only the stream controlled by each button', async t => {
+    const f = fixture(t, { trtc: true, uid: lesson.studentUid, manualClock: true });
+    await f.media.start(lesson);
+    assert.equal(f.audioStarts, 0, 'unknown provider cannot start the legacy audio processor');
+    assert.equal(f.captures.length, 1);
+    const cloud = await connectCloudFixture(f, ticket);
+    const mic = f.audio.inputTrack; const camera = f.streams[0].track;
+    assert.equal(cloud.last('join')[1], ticket);
+    assert(mic); assert.equal(cloud.last('setAudio')[1], mic); assert.equal(cloud.last('setCamera')[1], camera);
+    assert.equal(f.audio.ready, false); assert.equal(f.audio.transmitting, false);
+    const micButton = f.root.querySelector('[data-lesson-microphone]');
+    micButton.click(); assert.equal(cloud.last('setAudio')[1], null); assert.equal(mic.enabled, false);
+    micButton.click(); assert.equal(cloud.last('setAudio')[1], mic); assert.equal(mic.enabled, true);
+    f.media.receive(screenMessage('screen-view', { watching: true, mode: 'preview' }));
+    assert.equal(f.screenCaptures.length, 0);
+    f.root.querySelector('[data-lesson-screen-share]').click(); await tick();
+    const display = f.screenStreams[0].track;
+    assert.deepEqual(cloud.last('setScreen').slice(1), [display, 'preview']);
+    f.media.receive(screenMessage('screen-view', { watching: true, mode: 'detail' })); await tick();
+    assert.deepEqual(cloud.last('setScreen').slice(1), [display, 'detail']);
+    const cameraButton = f.root.querySelector('[data-lesson-camera]');
+    cameraButton.click(); assert.equal(cloud.last('setCamera')[1], null); assert.equal(camera.stopped, 1);
+    assert.equal(display.stopped, 0); assert.equal(cloud.last('setScreen')[1], display);
+    cameraButton.click(); await tick();
+    assert.equal(cloud.last('setCamera')[1], f.streams[1].track);
+    f.root.querySelector('[data-lesson-screen-stop]').click(); await tick();
+    assert.equal(cloud.last('setScreen')[1], null); assert.equal(display.stopped, 1);
+    assert.equal(f.streams[1].track.stopped, 0); assert.equal(cloud.last('setAudio')[1], mic);
+    f.sendAudio('old-microphone-bytes');
+    f.media.receive(screenMessage('audio', { seq: 1, data: 'old-peer-audio' }));
+    f.advance(2000);
+    assert.equal(f.audioFrames.length, 0);
+    assert.equal(f.sent.filter(message => ['audio', 'video', 'screen', 'camera-window', 'screen-window'].includes(message.type)).length, 0);
+    assert.equal(f.audioStarts, 1);
+});
+
+it('shows the learner camera and authorized screen in separate views and ignores events from a retired cloud room', async t => {
+    const f = fixture(t, { trtc: true, manualClock: true });
+    await f.media.start(lesson);
+    const original = { ...ticket, userId: 'teacher', peerUserId: 'learner' };
+    const cloud = await connectCloudFixture(f, original);
+    cloud.callbacks.onRemoteVideo('camera', true); cloud.callbacks.onRemoteVideo('screen', true);
+    const cameraHost = f.root.querySelector('[data-lesson-rtc-camera]');
+    const screenHost = f.root.querySelector('.lesson-screen-view__stream');
+    assert.equal(cameraHost.hidden, false); assert.equal(screenHost.hidden, true);
+    f.root.querySelector('[data-lesson-screen-toggle]').click();
+    f.media.receive(screenMessage('screen-state', { state: 'sharing' }, lesson.studentUid)); await tick();
+    assert.equal(cloud.last('setRemoteView')[2], screenHost);
+    assert.equal(screenHost.hidden, false); assert.equal(cameraHost.hidden, false);
+    assert.equal(cameraHost.contains(screenHost) || screenHost.contains(cameraHost), false);
+    f.root.querySelector('[data-lesson-screen-toggle]').click();
+    assert.equal(cloud.last('setRemoteView')[2], null); assert.equal(cameraHost.hidden, false);
+    f.window.__onebyoneVoiceAudioUid = lesson.teacherUid;
+    f.window.dispatchEvent(new f.window.Event('onebyone:voice-audio-change'));
+    assert.equal(cloud.last('setRemoteAudioMuted')[1], true); assert.equal(cloud.last('setAudio')[1], null);
+    f.window.__onebyoneVoiceAudioUid = null;
+    f.window.dispatchEvent(new f.window.Event('onebyone:voice-audio-change')); await tick();
+    assert.equal(cloud.last('setRemoteAudioMuted')[1], false); assert.equal(cloud.last('setAudio')[1], f.audio.inputTrack);
+    f.media.setConnected(false); f.advance(19000); assert.equal(cloud.last('dispose'), undefined);
+    f.media.setConnected(true); f.advance(2000); assert.equal(cloud.last('dispose'), undefined);
+    const renewed = { ...original, userSig: 'renewed' };
+    f.media.configureTransport('trtc', renewed); assert.equal(f.rtcInstances.length, 1);
+    assert.equal(cloud.last('join')[1], renewed);
+    f.media.setConnected(false); f.advance(20000);
+    assert(cloud.last('dispose')); assert.equal(cameraHost.hidden, true);
+    const current = await connectCloudFixture(f, renewed);
+    assert.notEqual(current, cloud); assert.equal(f.captures.length, 1);
+    assert.equal(current.last('setCamera')[1], f.streams[0].track); assert.equal(current.last('setAudio')[1], f.audio.inputTrack);
+    cloud.callbacks.onRemoteVideo('camera', true); assert.equal(cameraHost.hidden, true);
+    current.callbacks.onRemoteVideo('camera', true); assert.equal(cameraHost.hidden, false);
+    f.media.stop(); assert(current.last('dispose')); assert.equal(f.streams[0].track.stopped, 1);
+    assert.equal(f.audio.inputTrack, null);
+});
+
+it('reports missing cloud credentials without transmitting classroom bytes through the old socket', async t => {
+    const f = fixture(t, { trtc: true, manualClock: true });
+    await f.media.start(lesson);
+    f.media.configureTransport('trtc'); f.media.setConnected(true); await tick();
+    f.sendAudio('native-only'); f.advance(1000);
+    assert.match(f.root.textContent, /没有收到腾讯音视频凭证/);
+    assert.equal(f.rtcInstances.length, 0);
+    assert.equal(f.sent.filter(message => ['audio', 'video', 'screen'].includes(message.type)).length, 0);
 });
 
 it('the teacher requests the learner desktop from its camera tile without opening any display picker', async t => {

@@ -68,7 +68,11 @@ export function installBroadcastController(config: LiveShareConfig, bridge: Broa
   let loading: HTMLElement | null = null;
   let status: HTMLElement | null = null;
   let viewToggle: HTMLButtonElement | null = null;
-  let originalSize = false;
+  let zoomOut: HTMLButtonElement | null = null;
+  let zoomIn: HTMLButtonElement | null = null;
+  let zoomValue: HTMLElement | null = null;
+  const zoomKey = `onebyone.broadcast.readingScale:${config.uid}`;
+  let readingScale: number | null = null;
   let viewLeft = 0; let viewTop = 0;
   let drawing = false;
   let sourceWidth = 1440; let sourceHeight = 900;
@@ -178,25 +182,56 @@ export function installBroadcastController(config: LiveShareConfig, bridge: Broa
     }
     overlay?.classList.toggle('is-disconnected', !connected);
   }
+  function wholeWindowScale() {
+    return viewport ? Math.min(1, viewport.clientWidth / sourceWidth, viewport.clientHeight / sourceHeight) : 1;
+  }
   function fit() {
     if (!stage || !viewport) return;
     const width = viewport.clientWidth; const height = viewport.clientHeight;
-    const fullScale = Math.min(width / sourceWidth, height / sourceHeight);
+    const fullScale = wholeWindowScale();
     if (!(fullScale > 0)) return;
-    // The room opens on the entire teacher window. Only the learner can opt
-    // into a cropped, original-size view and choose its position.
-    const scale = originalSize ? 1 : fullScale;
+    const scale = readingScale ?? fullScale;
     viewLeft = Math.max(0, Math.min(sourceWidth - width / scale, viewLeft));
     viewTop = Math.max(0, Math.min(sourceHeight - height / scale, viewTop));
     stage.style.width = `${sourceWidth}px`; stage.style.height = `${sourceHeight}px`;
-    stage.style.transform = `scale(${scale})`;
-    stage.style.left = `${sourceWidth * scale <= width ? (width - sourceWidth * scale) / 2 : -viewLeft * scale}px`;
-    stage.style.top = `${sourceHeight * scale <= height ? (height - sourceHeight * scale) / 2 : -viewTop * scale}px`;
+    // Keep the replay iframe's viewport in the teacher's coordinate space.
+    // WebKit changes a nested document's coordinates when its ancestor has CSS zoom.
+    stage.style.transform = scale === 1 ? 'none' : `scale(${scale})`;
+    const inkScale = Math.max(1, scale);
+    stage.style.setProperty('--broadcast-text-zoom', String(inkScale));
+    stage.style.setProperty('--broadcast-text-counter-scale', String(1 / inkScale));
+    stage.style.setProperty('--broadcast-source-width', `${sourceWidth}px`);
+    stage.style.setProperty('--broadcast-source-height', `${sourceHeight}px`);
+    const dpr = window.devicePixelRatio || 1;
+    const origin = (offset: number) => `${Math.round(offset * dpr) / dpr}px`;
+    stage.style.left = origin(sourceWidth * scale <= width ? (width - sourceWidth * scale) / 2 : -viewLeft * scale);
+    stage.style.top = origin(sourceHeight * scale <= height ? (height - sourceHeight * scale) / 2 : -viewTop * scale);
+    if (zoomOut) zoomOut.disabled = scale <= fullScale;
+    if (zoomIn) zoomIn.disabled = scale >= 3;
+    if (zoomValue) zoomValue.textContent = `${Math.round(scale * 100)}%`;
     if (viewToggle) {
-      viewToggle.hidden = fullScale >= 1 && !originalSize;
-      viewToggle.textContent = originalSize ? '完整画面' : '查看原始大小';
-      viewToggle.title = originalSize ? '查看老师的完整画面' : '按原始大小查看，可用滚轮或触控板平移';
+      viewToggle.hidden = fullScale >= 1 && readingScale === null;
+      viewToggle.textContent = readingScale === null ? '原大看代码' : '完整画面';
+      viewToggle.title = readingScale === null ? '按原始字号阅读，可用滚轮或触控板平移' : '查看老师的完整画面';
     }
+  }
+  function setReadingScale(value: number | null) {
+    readingScale = value;
+    try {
+      if (value === null) localStorage.removeItem(zoomKey);
+      else localStorage.setItem(zoomKey, String(value));
+    } catch { /* Viewing still works when the browser disables storage. */ }
+    fit();
+  }
+  function stepZoom(direction: number) {
+    if (!viewport) return;
+    const fullScale = wholeWindowScale();
+    const previous = readingScale ?? fullScale;
+    const next = Math.max(fullScale, Math.min(3, previous * 1.25 ** direction));
+    // Keep the point the learner is reading at the centre of their window.
+    viewLeft += (Math.min(sourceWidth, viewport.clientWidth / previous) - viewport.clientWidth / next) / 2;
+    viewTop += (Math.min(sourceHeight, viewport.clientHeight / previous) - viewport.clientHeight / next) / 2;
+    setReadingScale(next <= fullScale ? null : next);
   }
   function protectOriginal() {
     if (!original) return;
@@ -208,14 +243,18 @@ export function installBroadcastController(config: LiveShareConfig, bridge: Broa
     }
   }
   function viewWheel(event: Pick<WheelEvent, 'deltaX' | 'deltaY' | 'deltaMode' | 'shiftKey'>) {
-    if (!viewport || !originalSize || drawing) return;
+    if (!viewport || readingScale === null || drawing) return;
     const unit = event.deltaMode === 1 ? 20 : event.deltaMode === 2 ? viewport.clientHeight : 1;
-    viewLeft += (event.deltaX || (event.shiftKey ? event.deltaY : 0)) * unit;
-    viewTop += (event.shiftKey ? 0 : event.deltaY) * unit;
+    viewLeft += (event.deltaX || (event.shiftKey ? event.deltaY : 0)) * unit / readingScale;
+    viewTop += (event.shiftKey ? 0 : event.deltaY) * unit / readingScale;
     fit();
   }
   function createView() {
     if (overlay) return;
+    try {
+      const saved = Number(localStorage.getItem(zoomKey));
+      readingScale = saved > 0 && saved <= 3 ? saved : null;
+    } catch { readingScale = null; }
     original = { x: scrollX, y: scrollY, focus: document.activeElement as HTMLElement, overflow: document.body.style.overflow, inert: new Map() };
     overlay = el('section', 'teacher-broadcast-overlay'); overlay.dataset.liveSharePrivate = ''; overlay.setAttribute('aria-label', '老师分享的实时画面');
     viewport = el('div', 'teacher-broadcast-viewport');
@@ -224,11 +263,15 @@ export function installBroadcastController(config: LiveShareConfig, bridge: Broa
     viewport.append(loading); overlay.append(viewport);
     const footer = el('footer', 'teacher-broadcast-hint');
     status = el('span', 'teacher-broadcast-hint__status'); status.setAttribute('role', 'status');
-    viewToggle = button('查看原始大小', 'teacher-broadcast-hint__view', () => {
-      originalSize = !originalSize; fit();
-    });
-    viewToggle.dataset.broadcastViewControl = '';
-    footer.append(status, el('span', 'teacher-broadcast-hint__pen', '按住鼠标左键拖动，圈出你的问题'), viewToggle);
+    const controls = el('div', 'teacher-broadcast-hint__controls');
+    controls.dataset.broadcastViewControl = '';
+    controls.setAttribute('role', 'group'); controls.setAttribute('aria-label', '分享画面大小');
+    zoomOut = button('−', 'teacher-broadcast-hint__step', () => stepZoom(-1)); zoomOut.setAttribute('aria-label', '缩小老师画面');
+    zoomIn = button('＋', 'teacher-broadcast-hint__step', () => stepZoom(1)); zoomIn.setAttribute('aria-label', '放大老师画面');
+    zoomValue = el('span', 'teacher-broadcast-hint__scale'); zoomValue.dataset.broadcastScale = '';
+    viewToggle = button('原大看代码', 'teacher-broadcast-hint__view', () => setReadingScale(readingScale === null ? 1 : null));
+    controls.append(zoomOut, zoomValue, zoomIn, viewToggle);
+    footer.append(status, el('span', 'teacher-broadcast-hint__pen', '按住鼠标左键拖动，圈出你的问题'), controls);
     overlay.append(footer); document.body.append(overlay);
     document.body.style.overflow = 'hidden'; document.body.classList.add('teacher-broadcast-viewing');
     protectOriginal(); originalObserver = new MutationObserver(protectOriginal); originalObserver.observe(document.body, { childList: true });
@@ -253,7 +296,7 @@ export function installBroadcastController(config: LiveShareConfig, bridge: Broa
     clearTimeout(snapshotTimer); snapshotTimer = 0; recovering = false;
     teacherStatus = ''; originalObserver?.disconnect(); originalObserver = null;
     overlay?.remove(); overlay = null; viewport = null; stage = null; loading = null; status = null; viewToggle = null;
-    originalSize = false; viewLeft = 0; viewTop = 0; drawing = false;
+    zoomOut = null; zoomIn = null; zoomValue = null; readingScale = null; viewLeft = 0; viewTop = 0; drawing = false;
     document.body.classList.remove('teacher-broadcast-viewing');
     if (original) {
       const saved = original; original = null; document.body.style.overflow = saved.overflow;
@@ -377,6 +420,7 @@ export function installBroadcastController(config: LiveShareConfig, bridge: Broa
             else if (packet.phase === 'end') drawing = false;
             send('drawing', packet);
           },
+          onEditorResync: () => { if (connected && generation === version && room === next) queueSnapshot(); },
           onStatus, onReady: () => {
             if (disposed || generation !== version || room !== next) return;
             frameReady = true; frameRetries = 0; clearTimeout(frameTimer); frameTimer = 0;

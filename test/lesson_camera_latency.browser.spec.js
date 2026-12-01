@@ -663,13 +663,22 @@ for (const desktopTeacher of [false, true]) {
         await teacher.evaluate(() => {
             const view = window.documentPictureInPicture?.window;
             const cameraDoc = view?.document || document;
-            window.screenDecodeOwners = [];
+            window.screenImageOwners = [];
             for (const host of [window, ...(view ? [view] : [])]) {
-                const decode = host.HTMLImageElement.prototype.decode;
-                host.HTMLImageElement.prototype.decode = function(...args) {
-                    if (this.hasAttribute('data-lesson-remote-screen')) screenDecodeOwners.push(this.ownerDocument === cameraDoc);
-                    return decode.apply(this, args);
-                };
+                const proto = host.HTMLImageElement.prototype;
+                const src = Object.getOwnPropertyDescriptor(proto, 'src');
+                Object.defineProperty(proto, 'src', { ...src, set(url) {
+                    if (this.hasAttribute('data-lesson-remote-screen')) screenImageOwners.push(this.ownerDocument === cameraDoc);
+                    src.set.call(this, url);
+                } });
+                if (!view) {
+                    const decode = proto.decode;
+                    proto.decode = function(...args) {
+                        // A hidden Chromium renderer can defer decoding until a foreground paint.
+                        if (document.hidden && this.hasAttribute('data-lesson-remote-screen')) return new Promise(() => {});
+                        return decode.apply(this, args);
+                    };
+                }
             }
             cameraDoc.querySelector('[data-lesson-screen-toggle]').click();
         });
@@ -700,8 +709,8 @@ for (const desktopTeacher of [false, true]) {
             }) })); throw error;
         }
         assert(screenFrames.some(frame => Number.isSafeInteger(frame.ticket)));
-        assert(await teacher.evaluate(() => screenDecodeOwners.length > 0 && screenDecodeOwners.every(Boolean)),
-            'screen frames decode in the document presenting the classroom');
+        assert(await teacher.evaluate(() => screenImageOwners.length > 0 && screenImageOwners.every(Boolean)),
+            'screen frames load in the document presenting the classroom');
         assert.deepEqual(errors, []);
     });
 }
@@ -850,7 +859,9 @@ for (const [webkitUid, label, texturedDesktop] of screenPairs) it(`two live brow
     assert.equal(link.lastScreenView.mode, 'preview');
     assert(preview.widths.includes('480x270') && preview.widths.every(size => ['320x180', '480x270'].includes(size)), JSON.stringify(preview));
     assert(preview.rate >= 1 && preview.rate <= 2.6, JSON.stringify(preview));
-    await drag('[data-lesson-remote-screen]', { x: 400, y: 320 });
+    // Individual JPEG nodes are replaced while the pointer is approaching.
+    // Hit the same visible pixels using the stable viewport's coordinates.
+    await drag('.lesson-screen-view__picture', { x: 400, y: 320 });
     await teacher.locator('[data-lesson-screen-view=expanded]').waitFor({ timeout: 6000 });
     assert.equal(link.lastScreenView.mode, 'detail');
     await waitForWidth(texturedDesktop ? 640 : 1280);

@@ -10,6 +10,7 @@ export default function IdeRuntimeWindows() {
     if (!mount.current || !UiContext.ideRuntimeConnUrl) return undefined;
     const runtime = createIdeRuntime({
       url: UiContext.ideRuntimeConnUrl,
+      subscribeSource: store.subscribe,
       source: () => {
         const value = store.getState() as any;
         return { code: value.editor.code || '', lang: value.editor.lang || '' };

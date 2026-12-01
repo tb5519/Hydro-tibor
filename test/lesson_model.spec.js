@@ -62,6 +62,7 @@ async function setupDatabase() {
 async function startDatabase() {
     database = makeStore();
     model = load('packages/hydrooj/src/model/lesson.ts', {
+        '../lib/lesson_trtc': { readLessonMediaConfig: () => ({ provider: 'legacy' }) },
         '../lib/lesson': protocol, '../lib/training_time': load('packages/hydrooj/src/lib/training_time.ts'),
         '../service/db': { collection: (name) => database.collection(name) }, './live_share': share,
         './builtin': { PERM, PRIV, BUILTIN_ROLES: { default: 1n } },
@@ -69,6 +70,7 @@ async function startDatabase() {
     });
     await model.apply();
     handlers = load('packages/hydrooj/src/handler/lesson.ts', {
+        '../lib/lesson_trtc': { readLessonMediaConfig: () => ({ provider: 'legacy' }) },
         '../lib/lesson': protocol, '../lib/live_share': shareProtocol, '../model/lesson': model,
         '../model/builtin': { PERM, PRIV }, '../model/token': { TYPE_SESSION: 0, get: async (id) => logins.get(id) },
         '../model/workspace': { resolveDomainWorkspaceId: () => 'a', getAssignedWorkspaceIds: async () => ['a'],

@@ -2,6 +2,7 @@
 import { createHash, randomBytes } from 'crypto';
 import moment from 'moment-timezone';
 import { LessonError, lessonId, LESSON_JOIN_MS, LESSON_LEASE_MS } from '../lib/lesson';
+import { readLessonMediaConfig } from '../lib/lesson_trtc';
 import { trainingDay } from '../lib/training_time';
 import db from '../service/db';
 import { BUILTIN_ROLES, PERM } from './builtin';
@@ -14,6 +15,8 @@ export interface Lesson {
     teacherUid: number; studentUid: number; teacherName: string; studentName: string; title: string;
     startAt: Date; endAt: Date; createdAt: Date; updatedAt: Date;
     status: 'scheduled' | 'active' | 'ended' | 'cancelled';
+    // Active rooms predating this field used the original transport.
+    mediaProvider?: 'legacy' | 'trtc'; trtcSdkAppId?: number;
 }
 export interface LessonMember {
     _id: number; lessonId: string; tabId: string; joinedAt: Date; expiresAt: Date;
@@ -174,6 +177,11 @@ export async function notify(room: Lesson, emit: Emit, now = Date.now()) {
     for (const uid of room.participantUids) emit({ uid, lessonId: room._id, message: { type: 'lesson', lesson } });
 }
 
+function mediaForNewLesson(): Pick<Lesson, 'mediaProvider' | 'trtcSdkAppId'> {
+    const config = readLessonMediaConfig();
+    return config.provider === 'trtc' ? { mediaProvider: 'trtc', trtcSdkAppId: config.sdkAppId } : { mediaProvider: 'legacy' };
+}
+
 export async function create(teacherUid: number, domainId: string, value: any, emit: Emit, now = Date.now()) {
     await apply();
     const normalized = normalizedCreate(value, now);
@@ -182,7 +190,8 @@ export async function create(teacherUid: number, domainId: string, value: any, e
     const room: Lesson = { _id: opaqueLessonId(), participantUids: [teacherUid, normalized.studentUid],
         teacherUid, studentUid: normalized.studentUid, teacherName: pair.teacher.name, studentName: pair.student.name,
         domainId, workspaceId: pair.teacher.workspaceId, title: normalized.title, startAt: normalized.startAt, endAt: normalized.endAt,
-        createdAt: new Date(now), updatedAt: new Date(now), status: normalized.immediate ? 'active' : 'scheduled' };
+        createdAt: new Date(now), updatedAt: new Date(now), status: normalized.immediate ? 'active' : 'scheduled',
+        ...(normalized.immediate && mediaForNewLesson()) };
     // Unique minute reservations cover BOTH accounts, across domains/workspaces.
     // Minute precision matches the booking form; no multi-document transaction is required.
     const reservations: BookingSlot[] = [];
@@ -263,8 +272,11 @@ async function admit(uid: number, room: Lesson, tabId: string, emit: Emit, now: 
             ownerVersion: intent.version, connected: false, expiresAt: new Date(now + LESSON_JOIN_MS) },
         $unset: { connectionId: '', serverId: '', retiredPeers: '' } }, { upsert: !legacy, returnDocument: 'after' });
         if (!claimed) throw new LessonError('REPLACED', '原课堂连接已经离开，请重新点击上课。');
-        const activated = await rooms.findOneAndUpdate({ _id: room._id, status: { $in: ['scheduled', 'active'] } },
-            { $set: { status: 'active', updatedAt: new Date(now) } }, { returnDocument: 'after' });
+        // Exactly the participant who activates a booking pins its transport for both peers.
+        const first = room.status === 'scheduled' && await rooms.findOneAndUpdate({ _id: room._id, status: 'scheduled' },
+            { $set: { status: 'active', updatedAt: new Date(now), ...mediaForNewLesson() } }, { returnDocument: 'after' });
+        const activated = first || await rooms.findOneAndUpdate({ _id: room._id, status: 'active' },
+            { $set: { updatedAt: new Date(now) } }, { returnDocument: 'after' });
         if (!activated) throw new LessonError('ENDED', '这节课已经结束或取消。');
         const accepted = await resumptions.updateOne({ _id: uid, lessonId: room._id, version: intent.version, tabId },
             { $set: { accepted: true } });
@@ -374,12 +386,14 @@ export async function finish(uid: number, domainId: string, id: unknown, status:
     return snapshot(room, now);
 }
 
-export async function bind(uid: number, domainId: string, id: string, tabId: string, connectionId: string, serverId: string, now = Date.now()) {
+export async function bind(uid: number, domainId: string, id: string, tabId: string, connectionId: string, serverId: string, now = Date.now(),
+    checkMedia?: (room: Lesson) => void) {
     const room = await authorize(uid, domainId, id, now);
     if (uid === room.studentUid && +room.startAt > now) throw new LessonError('TOO_EARLY', '还没到上课时间。');
     const intent = await resumptions.findOne({ _id: uid, lessonId: id, accepted: true });
     if (!intent) throw new LessonError('JOIN_REQUIRED', '请先点击上课按钮进入课堂。');
     if (intent.tabId !== tabId) throw new LessonError('REPLACED', '课堂已在另一个页面继续。');
+    checkMedia?.(room);
     await checkpointAttendance(room, uid);
     const peer = await members.findOneAndUpdate({ _id: uid, lessonId: id, tabId, ownerVersion: intent.version, expiresAt: { $gt: new Date(now) } },
         { $set: { connectionId, serverId, connected: true, signalSince: new Date(now), lastSignalAt: new Date(now),

@@ -159,12 +159,29 @@ test('Chromium and WebKit learners keep the teacher’s complete window, annotat
         assert.equal(await unselected.locator('.teacher-broadcast-overlay').count(), 0);
         const bounds = (page) => page.locator('.teacher-broadcast-stage[data-ready="true"]').boundingBox();
         const frames = await Promise.all(viewers.map(bounds));
+        for (const page of viewers) {
+            const mirror = page.frameLocator('.teacher-broadcast-stage[data-ready="true"] .live-share-mirror iframe:visible');
+            const codeHeight = () => page.evaluate(() => sharedEditor().getDomNode().querySelector('.view-line').getBoundingClientRect().height);
+            const small = await codeHeight();
+            await page.getByRole('button', { name: '原大看代码' }).click();
+            assert.equal(await page.locator('[data-broadcast-scale]').textContent(), '100%');
+            assert(Math.abs(await codeHeight() - 30) <= 1 && small < 15, 'original size restores the actual rendered 30px code line');
+            await page.getByRole('button', { name: '放大老师画面' }).click();
+            assert(Math.abs(await codeHeight() - 37.5) <= 1);
+            assert.equal(await page.locator('[data-broadcast-scale]').textContent(), '125%');
+            assert(Math.abs(await mirror.locator('#original').evaluate(node => node.getBoundingClientRect().height) - 300) < 1,
+                'zoom preserves original coordinates for problem text and ink');
+            await page.getByRole('button', { name: '缩小老师画面' }).click();
+            assert(Math.abs(await codeHeight() - 30) <= 1);
+            await page.getByRole('button', { name: '完整画面' }).click();
+            assert(Math.abs(await codeHeight() - small) <= 1);
+        }
         await teacher.locator('#far-focus').click();
         await teacher.evaluate(() => { editor.setValue(' '.repeat(240) + 'print("远处代码")'); editor.setPosition({lineNumber:1,column:241}); editor.focus(); });
         await teacher.keyboard.press('ArrowRight');
         await second.waitForFunction(() => sharedEditor()?.getValue().includes('远处代码'));
         assert.deepEqual(await Promise.all(viewers.map(bounds)), frames, 'far-away clicks and code edits leave framing unchanged');
-        await first.getByRole('button', { name: '查看原始大小' }).click();
+        await first.getByRole('button', { name: '原大看代码' }).click();
         assert.equal(Math.round((await bounds(first)).width), 3840);
         await first.locator('.teacher-broadcast-viewport').hover();
         await first.mouse.wheel(450, 200);
@@ -258,6 +275,19 @@ test('Chromium and WebKit learners keep the teacher’s complete window, annotat
             await viewers[index].locator('#run').click(); assert.equal(await viewers[index].evaluate(() => runs), 1);
         }
         assert.equal(await teacher.evaluate(() => sessionStorage.getItem('onebyone.broadcast.resume:2')), null);
+        await teacher.locator('[data-assistant-toggle]').click();
+        await teacher.locator('[data-teacher-broadcast-open]').click();
+        await teacher.getByRole('checkbox', { name: '分享给学员6', exact: true }).check();
+        await teacher.getByRole('button', { name: '开始分享', exact: true }).click();
+        await second.getByRole('button', { name: '原大看代码' }).click();
+        await second.getByRole('button', { name: '放大老师画面' }).click();
+        await second.reload();
+        await second.waitForFunction(() => sharedEditor()?.getValue().includes('teacher demonstration')
+            && document.querySelector('[data-broadcast-scale]')?.textContent === '125%');
+        const remembered = await bounds(second);
+        assert(Math.abs(remembered.width - 4800) <= 1, 'the chosen size survives a learner reload');
+        await second.getByRole('button', { name: '完整画面' }).click();
+        await teacher.locator('[data-broadcast-stop]').click();
         assert.deepEqual(errors, []); assert.deepEqual(transportErrors, []);
     } catch (error) {
         error.message += `\nBrowser: ${JSON.stringify(errors)}\nTransport: ${JSON.stringify(transportErrors)}\nTypes: ${JSON.stringify(events.map(({ uid, type, kind }) => [uid, type, kind]).slice(-30))}`;

@@ -1,0 +1,163 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const crypto = require('node:crypto');
+const esbuild = require('esbuild');
+
+const dir = path.join(__dirname, '../packages/ui-default/components/lesson');
+const { code } = esbuild.transformSync(fs.readFileSync(path.join(dir, 'trtc.ts'), 'utf8'), { loader: 'ts', format: 'cjs' });
+const moduleBox = { exports: {} };
+vm.runInNewContext(code, { module: moduleBox, exports: moduleBox.exports, setTimeout, clearTimeout, Date });
+const { createLessonTrtc } = moduleBox.exports;
+const ticket = { sdkAppId: 1, userId: 'teacher', peerUserId: 'student', userSig: 'signature',
+    strRoomId: 'class-1', privateMapKey: 'private', expiresAt: Date.now() + 600000 };
+
+function fakeSdk() {
+    const clients = [];
+    const sdk = { EVENT: new Proxy({}, { get: (_t, k) => k }), TYPE: {
+        SCENE_RTC: 'rtc', STREAM_TYPE_MAIN: 'main', STREAM_TYPE_SUB: 'sub', QOS_PREFERENCE_CLEAR: 'clear', QOS_PREFERENCE_SMOOTH: 'smooth',
+    }, create() {
+        const listeners = new Map();
+        const calls = [];
+        const client = { calls, on: (key, handler) => listeners.set(key, handler), off: () => listeners.clear(),
+            emit: (key, event) => listeners.get(key)?.(event), count: (key) => calls.filter(([action]) => key === action).length };
+        for (const action of ['enterRoom', 'exitRoom', 'destroy', 'startLocalAudio', 'stopLocalAudio', 'updateLocalAudio',
+            'startLocalVideo', 'updateLocalVideo', 'stopLocalVideo', 'startScreenShare', 'updateScreenShare', 'stopScreenShare',
+            'startRemoteVideo', 'stopRemoteVideo', 'updateRemoteVideo', 'muteRemoteAudio']) {
+            client[action] = async (...args) => { calls.push([action, ...args]); };
+        }
+        clients.push(client); return client;
+    } };
+    return { clients, sdk };
+}
+function track() {
+    return { readyState: 'live', contentHint: '', getSettings: () => ({ width: 480, height: 270 }),
+        async applyConstraints(constraints) { this.constraints = constraints; },
+        clone() { this.copy = track(); return this.copy; }, stop() { this.readyState = 'ended'; } };
+}
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+test('vendored SDK matches the fixed official standalone release', () => {
+    const js = fs.readFileSync(path.join(dir, 'vendor/trtc-sdk-v5.21.2.js'));
+    assert.equal(crypto.createHash('sha256').update(js).digest('hex'),
+        'ea70df9a87bcbb9a0659f16878974416c8d06a5d3ba02acf8a321608518cc921');
+});
+
+test('camera and screen publish independently, profile switches reuse the granted track and exit releases only clones', async () => {
+    const { clients, sdk } = fakeSdk();
+    const rtc = createLessonTrtc({}, async () => sdk);
+    const [audio, camera, screen] = [track(), track(), track()];
+    await rtc.setAudio(audio); await rtc.setCamera(camera); await rtc.setScreen(screen, 'preview'); await rtc.join(ticket);
+    const [c] = clients;
+    const config = (key) => c.calls.find(([action]) => action === key)[1];
+    assert.equal(config('enterRoom').privateMapKey, ticket.privateMapKey);
+    assert.equal(config('enterRoom').autoReceiveAudio, false);
+    assert.equal(config('startLocalAudio').option.audioTrack, audio.copy);
+    assert.equal(config('startLocalVideo').option.profile.frameRate, 30);
+    assert.equal(config('startScreenShare').streamType, 'sub');
+    assert.equal(config('startScreenShare').option.profile.frameRate, 3);
+    await rtc.setScreen(screen, 'detail');
+    const detail = config('updateScreenShare').option;
+    assert.equal(detail.profile.width, 1920); assert.equal(detail.profile.frameRate, 30);
+    assert.equal(screen.copy.constraints.width.ideal, 1920); assert.equal(screen.copy.constraints.frameRate.ideal, 30);
+    assert.equal(detail.qosPreference, 'clear'); assert.equal(c.count('startScreenShare'), 1);
+    await rtc.setScreen(null, 'preview');
+    assert.equal(screen.copy.readyState, 'ended'); assert.equal(screen.readyState, 'live');
+    assert.equal(camera.copy.readyState, 'live'); assert.equal(c.count('stopLocalVideo'), 0);
+    await rtc.join({ ...ticket, userSig: 'refreshed' });
+    assert.equal(c.count('enterRoom'), 1);
+    await rtc.dispose(); assert.equal(c.count('exitRoom'), 1); assert.equal(c.count('destroy'), 1);
+    assert.equal(camera.copy.readyState, 'ended'); assert.equal(audio.copy.readyState, 'ended');
+    assert.equal(camera.readyState, 'live'); assert.equal(audio.readyState, 'live');
+});
+
+test('only specified peer is subscribed, audio can suspend separately, and Safari playback resumes in a user gesture', async () => {
+    const { clients, sdk } = fakeSdk();
+    const blocked = []; const videos = []; const connection = [];
+    const rtc = createLessonTrtc({ onConnection: (v) => connection.push(v), onAutoplayBlocked: (v) => blocked.push(v),
+        onRemoteVideo: (k, v) => videos.push([k, v]) }, async () => sdk);
+    await rtc.join(ticket); const [c] = clients;
+    const camera = {}; const dock = {}; const floating = {};
+    await rtc.setRemoteView('camera', camera); await rtc.setRemoteView('screen', dock);
+    for (const id of ['stranger', 'student']) {
+        c.emit('REMOTE_AUDIO_AVAILABLE', { userId: id });
+        for (const streamType of ['main', 'sub']) c.emit('REMOTE_VIDEO_AVAILABLE', { userId: id, streamType });
+    }
+    await tick();
+    assert.equal(c.count('startRemoteVideo'), 2);
+    assert.equal(c.count('muteRemoteAudio'), 1);
+    assert.deepEqual(c.calls.find(([action]) => action === 'muteRemoteAudio').slice(1), ['student', false]);
+    assert.deepEqual(videos, [['camera', true], ['screen', true]]);
+    await rtc.setRemoteAudioMuted(true); await rtc.setRemoteAudioMuted(false);
+    assert.deepEqual(c.calls.filter(([action]) => action === 'muteRemoteAudio').map((v) => v[2]), [false, true, false]);
+    await rtc.setRemoteView('screen', floating);
+    assert.equal(c.calls.find(([action]) => action === 'updateRemoteVideo')[1].view, floating);
+    let resumes = 0; c.emit('AUTOPLAY_FAILED', { userId: 'student', mediaType: 'audio', resume: () => { resumes++; return Promise.resolve(); } });
+    const unlock = rtc.resumePlayback(); assert.equal(resumes, 1); await unlock;
+    assert.deepEqual(blocked, [true, false]);
+    c.emit('CONNECTION_STATE_CHANGED', { state: 'CONNECTING', isReconnecting: true });
+    c.emit('CONNECTION_STATE_CHANGED', { state: 'CONNECTED' });
+    assert.equal(connection.at(-1), 'connected'); assert.equal(clients.length, 1);
+    c.emit('REMOTE_USER_EXIT', { userId: 'student' }); await tick();
+    assert.deepEqual(videos.slice(-2), [['camera', false], ['screen', false]]);
+    await rtc.dispose();
+});
+
+test('loss reconnects with the newest ticket, while disposal during a pending SDK load prevents entry', async () => {
+    const { clients, sdk } = fakeSdk();
+    const rtc = createLessonTrtc({}, async () => sdk);
+    await rtc.join(ticket);
+    await rtc.join({ ...ticket, userSig: 'new-valid' });
+    clients[0].emit('CONNECTION_STATE_CHANGED', { state: 'DISCONNECTED' });
+    await new Promise((resolve) => setTimeout(resolve, 1120));
+    assert.equal(clients.length, 2);
+    assert.equal(clients[1].calls.find(([action]) => action === 'enterRoom')[1].userSig, 'new-valid');
+    await rtc.dispose();
+    let resolve; const load = new Promise((done) => { resolve = done; });
+    const slow = createLessonTrtc({}, () => load);
+    const joining = slow.join(ticket); await tick();
+    const closing = slow.dispose(); resolve(sdk);
+    await Promise.all([joining, closing]); assert.equal(clients.length, 2);
+    const invalid = createLessonTrtc({}, async () => sdk);
+    await assert.rejects(invalid.join({ ...ticket, expiresAt: 0 }));
+    assert.equal(clients.length, 2);
+});
+
+test('SDK terminal reconnect failure uses refreshed credentials and a kicked device stays out on renewal', async () => {
+    const { clients, sdk } = fakeSdk();
+    const errors = [];
+    const rtc = createLessonTrtc({ onError: (e) => errors.push(e) }, async () => sdk);
+    await rtc.join(ticket);
+    await rtc.join({ ...ticket, userSig: 'second' });
+    clients[0].emit('ERROR', { code: 5500, extraCode: 5502 });
+    await new Promise((resolve) => setTimeout(resolve, 1120));
+    assert.equal(clients[1].calls.find(([key]) => key === 'enterRoom')[1].userSig, 'second');
+    clients[1].emit('KICKED_OUT', { reason: 'duplicate-entry' });
+    await rtc.join({ ...ticket, userSig: 'third' });
+    assert.equal(clients.length, 2);
+    assert.equal(errors.length, 1);
+    await rtc.dispose();
+});
+
+test('initial network timeout retries, and leaving releases a pending capture before the network responds', async () => {
+    const { clients, sdk } = fakeSdk();
+    const original = sdk.create;
+    sdk.create = () => {
+        const client = original();
+        if (clients.length === 1) client.enterRoom = async () => { throw Object.assign(Error('private input'), { code: 5400, extraCode: -10016 }); };
+        return client;
+    };
+    const rtc = createLessonTrtc({}, async () => sdk);
+    await assert.rejects(rtc.join(ticket), (e) => e.message.includes('-10016') && !e.message.includes('private input'));
+    await new Promise((resolve) => setTimeout(resolve, 1120));
+    assert.equal(clients.length, 2);
+    let unblock;
+    clients[1].startLocalAudio = () => new Promise((r) => { unblock = r; });
+    const mic = track(); const publishing = rtc.setAudio(mic);
+    await tick(); assert.equal(mic.copy.readyState, 'live');
+    const closing = rtc.dispose();
+    assert.equal(mic.copy.readyState, 'ended'); assert.equal(mic.readyState, 'live');
+    unblock(); await Promise.all([publishing, closing]);
+});

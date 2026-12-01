@@ -17,6 +17,7 @@ function selectMonitor() {
   } as DisplayMediaStreamOptions);
 }
 export interface LessonScreenSnapshot {
+  trtcVisible: boolean;
   watching: boolean;
   requested: boolean;
   requestPending: boolean;
@@ -34,12 +35,17 @@ export interface LessonScreenSnapshot {
   delayedDetail: boolean;
 }
 interface ScreenOptions {
+  remoteVideoHost?: HTMLElement;
   send(message: any): boolean;
   openGuide(options: { onConfirm(): void; onSkip(): void; previewLessonDevices: boolean }): { close(): void };
   canSendPicture?(): boolean;
   preparePicture?(data: string): Promise<() => void>;
   displayDetail?(canvas: HTMLCanvasElement | null): void;
   onChange(): void;
+}
+interface ScreenTrtc {
+  setScreen(track: MediaStreamTrack | null, mode: 'preview' | 'detail'): Promise<void>;
+  setRemoteView(kind: 'screen', host: HTMLElement | null): Promise<void>;
 }
 type ScreenState = 'sharing' | 'stopped' | 'declined';
 
@@ -188,7 +194,54 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
   const teacher = () => !!current && config.uid === current.teacherUid;
   const learner = () => !!current && config.uid === current.studentUid;
   const available = () => !!current && !disposed && connected && peerOnline;
-  const notify = () => { if (!disposed) options.onChange(); };
+  let trtc: ScreenTrtc | null = null;
+  let trtcRemote = false;
+  let trtcVisible = false;
+  let publishedTrack: MediaStreamTrack | null | undefined = null;
+  let publishedMode: 'preview' | 'detail' = 'preview';
+  let subscribed: boolean | null = false;
+  let publishRevision = 0;
+  let viewRevision = 0;
+  let cloudRetryAt = 0;
+  let cloudError = '';
+  function syncTrtc() {
+    const rtc = trtc;
+    if (!rtc) return;
+    const track = available() && learner() && remoteWatching ? stream?.getVideoTracks()[0] || null : null;
+    const profile = mode === 'detail' ? 'detail' : 'preview';
+    const host = options.remoteVideoHost;
+    const subscribe = !!(host && available() && teacher() && watching && peerSharing && trtcRemote);
+    if (host) host.hidden = !subscribe;
+    // A revoked track or view is detached immediately, including during retry.
+    if ((publishedTrack !== track || (track && publishedMode !== profile))
+      && (track === null && publishedTrack !== undefined || Date.now() >= cloudRetryAt)) {
+      publishedTrack = track; publishedMode = profile;
+      const revision = ++publishRevision;
+      const publication = track ? constraintUpdate.then(() => {
+        if (!disposed && trtc === rtc && publishRevision === revision) return rtc.setScreen(track, profile);
+      }) : rtc.setScreen(null, profile);
+      void publication.then(() => {
+        if (trtc !== rtc || publishRevision !== revision) return;
+        if (cloudError) { cloudError = ''; options.onChange(); }
+      }).catch(() => {
+        if (trtc !== rtc || publishRevision !== revision) return;
+        publishedTrack = undefined; cloudRetryAt = Date.now() + HEARTBEAT_MS;
+        cloudError = '屏幕连接正在恢复…'; options.onChange();
+      });
+    }
+    if (subscribe === subscribed || ((subscribe || subscribed === null) && Date.now() < cloudRetryAt)) return;
+    subscribed = subscribe; trtcVisible = false;
+    const revision = ++viewRevision;
+    void rtc.setRemoteView('screen', subscribe ? host! : null).then(() => {
+      if (trtc !== rtc || viewRevision !== revision) return;
+      trtcVisible = subscribe; cloudError = ''; options.onChange();
+    }).catch(() => {
+      if (trtc !== rtc || viewRevision !== revision) return;
+      subscribed = null; cloudRetryAt = Date.now() + HEARTBEAT_MS;
+      cloudError = '屏幕连接正在恢复…'; options.onChange();
+    });
+  }
+  const notify = () => { if (!disposed) { syncTrtc(); options.onChange(); } };
   // For code at rest, JPEG strips converge on sharp text. During sustained
   // motion, a separate VP8 sequence avoids sending every pixel again at 30 Hz.
   const nativeScreen = createLessonCameraCodec(document, {
@@ -202,7 +255,7 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
       flow.sent(seq, packet.data.length + 256); return true;
     },
     publish(canvas, ticket) {
-      if (!watching || mode !== 'detail' || !peerSharing || !available()) return;
+      if (trtc || !watching || mode !== 'detail' || !peerSharing || !available()) return;
       if (!displayingVideo) {
         pendingPicture = null; decoding = null; detailReceiver.clear(true); lastBaseline = null;
         displayingVideo = true;
@@ -233,8 +286,8 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
     }
     return motionDetector.active(now);
   }
-  function viewMode(): ScreenMode { return !supportsModes ? 'legacy' : teacher() && watching && expanded ? 'detail' : 'preview'; }
-  function sharpView() { return supportsSharp && peerSharp && mode === 'detail' && !!options.displayDetail; }
+  function viewMode(): ScreenMode { return !supportsModes && !trtc ? 'legacy' : teacher() && watching && expanded ? 'detail' : 'preview'; }
+  function sharpView() { return !trtc && supportsSharp && peerSharp && mode === 'detail' && !!options.displayDetail; }
   function selectMode(next: ScreenMode) {
     if (next !== mode) {
       resetVideo(); reprobeAt = 0; detailEncoder = undefined; detailReceiver.clear(); lastBaseline = null;
@@ -246,7 +299,9 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
     const detail = learner() && sharpSending ? sharpProfiles : tiled ? tiledProfiles : detailProfiles;
     flow.setProfiles(next === 'preview' ? previewProfiles : next === 'detail' ? detail : screenProfiles);
     const track = stream?.getVideoTracks()[0];
-    const fps = remoteWatching ? (next === 'detail' ? DETAIL_FPS : next === 'legacy' ? 8 : 2) : 2;
+    // The SDK publishes an independently paced clone. Keep its input capable
+    // of full detail across docking so a 2 fps preview never limits that clone.
+    const fps = trtc ? DETAIL_FPS : remoteWatching ? (next === 'detail' ? DETAIL_FPS : next === 'legacy' ? 8 : 2) : 2;
     if (!track?.applyConstraints || appliedFps === fps) return;
     appliedFps = fps;
     const first = sharpSending && next === 'detail' ? { pending: true, oldTime: video.currentTime, until: Date.now() + 1800 } : undefined;
@@ -254,17 +309,20 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
     constraintUpdate = constraintUpdate.then(async () => {
       if (stream?.getVideoTracks()[0] !== track || appliedFps !== fps) return;
       const native = next === 'detail' && useTiles;
-      try { await track.applyConstraints({ width: { ideal: native ? 1920 : 1280 }, height: { ideal: native ? 1080 : 720 }, frameRate: { ideal: fps, max: fps } }); }
+      const width = trtc ? 2560 : native ? 1920 : 1280;
+      const height = trtc ? 1600 : native ? 1080 : 720;
+      try { await track.applyConstraints({ width: { ideal: width }, height: { ideal: height }, frameRate: { ideal: fps, max: fps } }); }
       catch { /* Keep the authorized track. The encoder also caps the cadence. */ }
       if (first) { first.pending = false; first.oldTime = video.currentTime; }
     });
   }
   function send(message: any) {
     if (!available()) return false;
-    const advertise = serverFlow && (message.type === 'screen-view' && message.watching
+    if (trtc && message.type !== 'screen-view' && message.type !== 'screen-state') return false;
+    const advertise = !trtc && serverFlow && (message.type === 'screen-view' && message.watching
       || message.type === 'screen-state' && message.state === 'sharing');
-    const viewMode: { mode?: ScreenMode; tiles?: boolean } = supportsModes && message.type === 'screen-view' && message.watching
-      ? { mode: mode === 'detail' ? 'detail' : 'preview', ...(mode === 'detail' && supportsTiles && options.displayDetail && { tiles: true }) } : {};
+    const viewMode: { mode?: ScreenMode; tiles?: boolean } = (supportsModes || trtc) && message.type === 'screen-view' && message.watching
+      ? { mode: mode === 'detail' ? 'detail' : 'preview', ...(!trtc && mode === 'detail' && supportsTiles && options.displayDetail && { tiles: true }) } : {};
     const sharp = supportsSharp && advertise && (message.type === 'screen-state' || (viewMode.tiles && peerSharp));
     try { return options.send({ ...message, ...viewMode, ...(advertise && { flow: true }), ...(sharp && { sharp: true }), lessonId: current!._id }); } catch { return false; }
   }
@@ -275,6 +333,7 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
     detailEncoder = undefined; detailReceiver.clear(); resetVideo();
   }
   function requestScreenWindow(missingKey = false) {
+    if (trtc) return;
     if (teacher() && available() && watching && peerSharing && peerFlow) {
       const sharp = sharpView();
       const video = !sharp && supportsScreenVp8 && supportsTiles && mode === 'detail' && !!options.displayDetail && nativeScreen.canDecode();
@@ -350,6 +409,7 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
     clearRemote(); peerStream = ''; retiredStreams.clear();
     connected = false; peerOnline = false; serverFlow = false; supportsModes = false; supportsTiles = false; supportsScreenVp8 = false; supportsSharp = false; useTiles = false; sharpSending = false; selectMode('legacy'); lastControl = -Infinity;
     lastCapture = -Infinity; budget = TARGET_FRAME * 2; budgetAt = Date.now(); quality = .8;
+    trtcRemote = false; cloudError = ''; cloudRetryAt = 0; syncTrtc();
   }
   function validPeer(message: any) {
     if (!available() || !message || message.lessonId !== current!._id
@@ -372,6 +432,7 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
   function statusText() {
     if (!current) return '';
     if (error) return error;
+    if (cloudError) return cloudError;
     if (teacher()) {
       if (!watching) return '';
       if (!connected || !peerOnline) return '连接恢复后继续请求学员屏幕。';
@@ -379,8 +440,8 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
         if (!remoteSource) return '正在接收首幅高清画面…';
         if (sharpDelayed) return '正在更新，当前显示上一幅高清画面。';
       }
-      if (supportsSharp && mode === 'detail' && peerSharing && !peerSharp) return '学员正在使用旧版共享。学员下次刷新课堂页面后可全程高清查看。';
-      if (remoteSource) return '正在查看学员的整个电脑屏幕。';
+      if (!trtc && supportsSharp && mode === 'detail' && peerSharing && !peerSharp) return '学员正在使用旧版共享。学员下次刷新课堂页面后可全程高清查看。';
+      if (remoteSource || trtcVisible) return '正在查看学员的整个电脑屏幕。';
       return peerSharing ? '正在接收学员屏幕…' : '已请求学员共享整个屏幕，等待学员授权。';
     }
     if (starting) return '按图示选择整个屏幕，或者点击「暂时跳过」继续上课。';
@@ -454,14 +515,14 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
         throw new Error('请选择「整个屏幕」，不能选择单个窗口或浏览器标签页。');
       }
       selected.getAudioTracks().forEach(item => item.stop());
-      stream = selected; video.srcObject = selected; reprobeAt = 0; selectMode(mode);
+      stream = selected; video.srcObject = trtc ? null : selected; reprobeAt = 0; selectMode(mode);
       track.addEventListener('ended', () => {
         if (stream !== selected) return;
         error = '屏幕共享已停止。'; stopSharing();
       }, { once: true });
       budget = TARGET_FRAME * 2; budgetAt = Date.now(); lastCapture = -Infinity; quality = .8;
       report('sharing'); notify();
-      void video.play().catch(() => {}); // A delayed first screen frame must not postpone the microphone.
+      if (!trtc) void video.play().catch(() => {});
     } catch (cause: any) {
       if (disposed || attempt !== generation || current?._id !== lessonId) return;
       needsPageAuthorization = cause?.name === 'InvalidStateError';
@@ -480,6 +541,22 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
   }
 
   const screen = {
+    setTrtc(next: ScreenTrtc | null) {
+      if (disposed || trtc === next) return;
+      const previous = trtc;
+      if (publishedTrack !== null) void previous?.setScreen(null, 'preview').catch(() => {});
+      if (subscribed !== false) void previous?.setRemoteView('screen', null).catch(() => {});
+      trtc = next; trtcRemote = false; trtcVisible = false; publishedTrack = null; subscribed = false;
+      cloudRetryAt = 0; cloudError = ''; clearRemote(); appliedFps = 0;
+      video.srcObject = trtc ? null : stream;
+      if (!trtc && stream) void video.play().catch(() => {});
+      if (options.remoteVideoHost) options.remoteVideoHost.hidden = true;
+      selectMode(viewMode()); announce(); notify();
+    },
+    setTrtcRemote(live: boolean) {
+      if (!trtc || disposed || trtcRemote === live) return;
+      trtcRemote = live; cloudRetryAt = 0; notify();
+    },
     // Show the preview on an explicit join. A separate, final learner click
     // opens the native picker. Only the confirmed class may adopt the result.
     prepareEntryScreen(room: LessonScreenRoom): LessonEntryScreen | undefined {
@@ -547,7 +624,7 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
       notify();
     },
     setExpanded(value: boolean) {
-      if (disposed || !teacher() || !watching || !supportsModes) return;
+      if (disposed || !teacher() || !watching || (!supportsModes && !trtc)) return;
       expanded = value;
       const next = viewMode();
       if (next === mode) return;
@@ -578,6 +655,7 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
     },
     receive(message: any) {
       if (!validPeer(message)) return;
+      if (trtc && message.type !== 'screen-view' && message.type !== 'screen-state') return;
       if (learner() && message.type === 'screen-view' && typeof message.watching === 'boolean') {
         if (!message.watching) {
           remoteWatching = false; dismissed = false; selectMode(viewMode());
@@ -672,6 +750,11 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
     capture() {
       if (disposed || !current) return;
       const now = Date.now();
+      if (trtc) {
+        if (available() && now - lastControl >= HEARTBEAT_MS) announce();
+        if (cloudRetryAt && now >= cloudRetryAt) { cloudRetryAt = 0; syncTrtc(); }
+        return;
+      }
       if (revealBaselineAt && window.performance.now() >= revealBaselineAt) displayDetail(null);
       if (teacher() && sharpView() && lastSharpPaint && now - lastSharpPaint > STALE_MS) {
         if (!sharpDelayed) { sharpDelayed = true; notify(); }
@@ -773,8 +856,8 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
       } catch { /* Drop undecoded or oversize frames; never queue an old desktop. */ }
     },
     snapshot(): LessonScreenSnapshot {
-      return { watching, requested: learner() && remoteWatching && !stream && !dismissed,
-        requestPending: teacher() && watching && !remoteSource, sharing: !!stream, starting, error, peerSharing,
+      return { watching, trtcVisible, requested: learner() && remoteWatching && !stream && !dismissed,
+        requestPending: teacher() && watching && !remoteSource && !trtcVisible, sharing: !!stream, starting, error: error || cloudError, peerSharing,
         remoteSource, remoteAt, needsPageAuthorization, entryRetry, permissionHelp: learner() && !!error && permissionHelp, statusText: statusText(),
         waitingForDetail: teacher() && sharpView() && !remoteSource, delayedDetail: sharpView() && sharpDelayed };
     },
