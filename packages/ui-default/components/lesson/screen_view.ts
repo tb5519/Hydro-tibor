@@ -1,8 +1,6 @@
 const css = `
 .lesson-screen-dock{position:relative;box-sizing:border-box;width:100%;min-width:0;aspect-ratio:16/9;background:#111b2d;color:#dce8f5}
 .lesson-media__tile.is-compact+.lesson-screen-dock{aspect-ratio:auto;height:40px}
-.lesson-media.is-desktop .lesson-screen-dock{flex:1 1 0;aspect-ratio:auto;min-height:58px}
-.lesson-media.is-desktop .lesson-media__tile.is-compact+.lesson-screen-dock{flex:0 0 40px;min-height:40px}
 .lesson-screen-view{box-sizing:border-box;overflow:hidden;border:1px solid #415472;border-radius:8px;background:#101826;color:#eaf2fc;font:12px/1.4 system-ui,sans-serif;text-align:left;touch-action:none;user-select:none;cursor:grab}
 .lesson-screen-view *{box-sizing:border-box}
 .lesson-screen-view[hidden],.lesson-screen-dock[hidden],.lesson-screen-view [hidden],.lesson-screen-dock [hidden]{display:none!important}
@@ -26,7 +24,6 @@ const css = `
 .lesson-screen-view button.lesson-screen-view__resize{position:absolute;bottom:0;right:0;min-width:28px;min-height:28px;cursor:nwse-resize;background:#17283bde;border-radius:7px 0 0 0;color:#fff;font-size:16px}
 .lesson-screen-dock .lesson-screen-dock__recall{position:absolute;inset:0;width:100%;height:100%;border:0;border-radius:0;background:transparent;color:transparent}
 .lesson-screen-dock .lesson-screen-dock__recall:focus-visible{color:#edf5ff}
-@media(min-aspect-ratio:3/2) and (min-width:320px){.lesson-media.is-desktop .lesson-media__grid.has-two-pictures:has(.lesson-screen-dock:not([hidden])){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:repeat(2,minmax(58px,1fr))}.lesson-media.is-desktop .lesson-media__grid.has-two-pictures:has(.lesson-screen-dock:not([hidden]))>[data-lesson-participant=teacher]{grid-row:1/span 2;grid-column:1}.lesson-media.is-desktop .lesson-media__grid.has-two-pictures:has(.lesson-screen-dock:not([hidden]))>[data-lesson-participant=student]{grid-area:1/2}.lesson-media.is-desktop .lesson-screen-dock{grid-area:2/2}}
 `;
 
 function installStyle(doc: Document) {

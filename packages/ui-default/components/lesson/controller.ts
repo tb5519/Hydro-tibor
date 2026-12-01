@@ -1,4 +1,3 @@
-import type { LessonEntryScreen } from './screen';
 import { mountLessonMedia, type LessonDesktopReservation } from './media';
 
 export interface Lesson {
@@ -114,10 +113,9 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
   let sharedLesson = '';
   let shareRetryTimer = 0;
   let shareRetryAttempt = 0;
-  let currentMode: 'broadcast' | 'assist' = 'broadcast';
+  let currentMode: RecoveryHint['mode'] = 'assist';
   let currentCardSignature = '';
   let invitationSignature = '';
-  let pendingEntryScreen: LessonEntryScreen | undefined;
   const pendingDesktop = new Set<LessonDesktopReservation>();
   const recoveryKey = `onebyone.lesson.recovery:${config.uid}`;
   // This read-only channel belongs to the account, independently of whichever
@@ -185,13 +183,12 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
   const reminderHeading = el('h2', '', '上课时间到了'); reminderHeading.id = 'lesson-reminder-title';
   const reminderName = el('p', 'lesson-reminder__name');
   const reminderTime = el('p', 'lesson-reminder__time');
-  const reminderNote = el('p', 'lesson-reminder__note', '点「点击上课」后，选择「整个屏幕」并点「共享」，这节课老师就能查看。也可以取消，照常上课。');
   const reminderError = el('p', 'lesson-error'); reminderError.hidden = true; reminderError.setAttribute('role', 'alert');
   const reminderActions = el('div', 'lesson-reminder__actions');
   const later = button('稍后提醒', 'lesson-button', snooze);
   const enter = button('点击上课', 'lesson-button is-primary', () => { if (reminderLesson) void join(reminderLesson); });
   enter.dataset.lessonReminderJoin = ''; reminderActions.append(later, enter);
-  reminder.append(reminderIcon, reminderHeading, reminderName, reminderTime, reminderNote, reminderError, reminderActions);
+  reminder.append(reminderIcon, reminderHeading, reminderName, reminderTime, reminderError, reminderActions);
   const invitationNotice = privateRoot(el('aside', 'lesson-invitations')); invitationNotice.hidden = true;
   invitationNotice.setAttribute('aria-label', '其他上课邀请'); invitationNotice.setAttribute('aria-live', 'polite');
 
@@ -202,15 +199,15 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
   const leave = button('离开课堂', 'lesson-button', () => { void leaveLesson(false); });
   const end = button('结束课堂', 'lesson-button is-danger', () => { void leaveLesson(true); });
   const shareState = el('span', 'lesson-session__share'); shareState.hidden = true;
-  const retryShare = button('重新分享', 'lesson-text-button', () => {
+  const retryShare = button('重新连接画面', 'lesson-text-button', () => {
     if (active?.teacherUid !== config.uid || !peerOnline) return;
     sharedLesson = active._id;
     requestSharing();
   });
   retryShare.hidden = true; retryShare.dataset.lessonShareRetry = '';
   const shareModes = el('div', 'lesson-session__modes'); shareModes.setAttribute('role', 'group'); shareModes.setAttribute('aria-label', '课堂画面模式');
-  const broadcastMode = button('分享我的画面', 'lesson-mode-button is-selected', () => changeMode('broadcast'));
-  const assistMode = button('共享学员页面', 'lesson-mode-button', () => changeMode('assist'));
+  const broadcastMode = button('分享我的画面', 'lesson-mode-button', () => changeMode('broadcast'));
+  const assistMode = button('共享学员页面', 'lesson-mode-button is-selected', () => changeMode('assist'));
   shareModes.append(broadcastMode, assistMode);
   lessonBarCopy.append(shareState); lessonBar.append(lessonBarCopy, shareModes, retryShare, leave, end);
   const toast = privateRoot(el('div', 'lesson-toast')); toast.hidden = true; toast.setAttribute('role', 'status');
@@ -457,9 +454,6 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
     const name = doc.createElement('strong'); name.textContent = lesson.title || '一对一课堂';
     const meta = doc.createElement('span'); meta.textContent = `${timeText(lesson.startAt)} · ${config.uid === lesson.teacherUid ? lesson.studentName : lesson.teacherName}${lesson.domainName ? ` · ${lesson.domainName}` : ''}`;
     copy.append(name, meta);
-    if (config.uid === lesson.studentUid && !active && lessonIsDue(lesson, timestamp())) {
-      const note = doc.createElement('span'); note.textContent = '入课时可选择整个屏幕给老师看，也可以取消后继续上课。'; copy.append(note);
-    }
     const joinButton = doc.createElement('button'); joinButton.type = 'button'; joinButton.className = 'lesson-button is-primary';
     joinButton.textContent = active?._id === lesson._id ? '已在课堂中' : '点击上课'; joinButton.dataset.lessonJoin = lesson._id;
     joinButton.disabled = !!active || joining || (lesson.teacherUid !== config.uid && !lessonIsDue(lesson, timestamp()));
@@ -699,7 +693,6 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
     return reservation;
   }
   function cancelPendingDesktop() {
-    pendingEntryScreen?.cancel(); pendingEntryScreen = undefined;
     for (const reservation of pendingDesktop) media.cancelDesktop(reservation);
     pendingDesktop.clear();
   }
@@ -763,7 +756,6 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
       if (active && !sameLesson) stopActive('', false);
       if (config.apiUrl !== apiUrl) { scopeGeneration++; lessons = []; students = []; }
       config = { ...config, apiUrl, socketUrl, canTeach: lesson.teacherUid === config.uid };
-      if (!sameLesson) currentMode = hint?.lessonId === lesson._id ? hint.mode : 'broadcast';
       replaceLesson(lesson);
       if (sameLesson) { active = lesson; rememberActive(); renderActive(); connect(); }
       else await enterLesson(lesson);
@@ -880,16 +872,18 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
       reconnect();
     }
   }
-  async function enterLesson(lesson: Lesson, desktop?: LessonDesktopReservation, entryScreen?: LessonEntryScreen) {
+  async function enterLesson(lesson: Lesson, desktop?: LessonDesktopReservation) {
     if (disposed) return false;
     dataRevision++;
     recoveryPaused = false;
+    const hint = readHint();
+    currentMode = hint?.lessonId === lesson._id ? hint.mode : 'assist';
     active = lesson; reminderLesson = null;
     rememberActive();
     if (reminder.open) reminder.close(); if (dialog.open) dialog.close();
     renderActive(); renderSchedules();
     // This follows either an explicit join or a server-confirmed recovery of it.
-    void media.start(lesson, desktop, entryScreen).catch(cause => { if (active?._id === lesson._id) showMessage(errorText(cause)); });
+    void media.start(lesson, desktop).catch(cause => { if (active?._id === lesson._id) showMessage(errorText(cause)); });
     connect();
     return true;
   }
@@ -904,11 +898,7 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
     joining = true; enter.disabled = true; enter.textContent = '正在进入…';
     reminderError.hidden = true; renderSchedules();
     const version = generation;
-    // The learner can review the screen steps while joining. The final button
-    // in that guide supplies the browser gesture for the native picker.
-    const entryScreen = config.uid === lesson.studentUid ? media.prepareEntryScreen?.(lesson) : undefined;
-    pendingEntryScreen = entryScreen;
-    const desktop = entryScreen ? undefined : prepareDesktop();
+    const desktop = prepareDesktop();
     let transferred = false;
     try {
       const result = await api({ operation: 'join', lessonId: lesson._id }, targetApiUrl);
@@ -917,15 +907,13 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
         scopeGeneration++; lessons = []; students = [];
         config = { ...config, apiUrl: targetApiUrl, socketUrl: `${targetApiUrl}/conn`, canTeach: result.lesson.teacherUid === config.uid };
       }
-      replaceLesson(result.lesson); transferred = await enterLesson(result.lesson, desktop, entryScreen);
+      replaceLesson(result.lesson); transferred = await enterLesson(result.lesson, desktop);
     } catch (cause) {
       if (disposed) return;
       const text = errorText(cause); showMessage(text);
       reminderError.textContent = text; reminderError.hidden = false;
     } finally {
       if (desktop) { pendingDesktop.delete(desktop); if (!transferred) media.cancelDesktop(desktop); }
-      if (pendingEntryScreen === entryScreen) pendingEntryScreen = undefined;
-      if (!transferred) entryScreen?.cancel();
       joining = false; enter.disabled = false; enter.textContent = '点击上课';
       if (!disposed) { renderSchedules(); applyPageScope(); }
       if (recoveryQueued && !active && !socket) scheduleRecovery();
@@ -1061,7 +1049,7 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
     if (disposed || active || busy || joining || (config.apiUrl === pageConfig.apiUrl
       && config.socketUrl === pageConfig.socketUrl && config.canTeach === pageConfig.canTeach)) return;
     config = { ...pageConfig }; scopeGeneration++; selection = 0; lessons = []; history = []; historyHasMore = false; students = []; skew = 0;
-    currentMode = 'broadcast'; reminderLesson = null;
+    reminderLesson = null;
     if (reminder.open) reminder.close();
     renderRoster(); renderSchedules(); updateReminder(); void refresh();
   }
@@ -1102,7 +1090,8 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
     if (detail.mode === 'broadcast' || detail.mode === 'assist') { currentMode = detail.mode; rememberActive(); }
     renderActive();
     shareState.hidden = false;
-    shareState.textContent = detail.message || ({ pending: '正在准备分享画面…', active: '画面已分享', error: '分享暂时未能开始', ended: '分享已结束' } as Record<string, string>)[detail.state] || '';
+    const activeShareText = currentMode === 'assist' ? '正在查看学员页面' : '正在分享我的画面';
+    shareState.textContent = detail.message || ({ pending: '正在连接课堂画面…', active: activeShareText, error: '画面暂时未连接', ended: '画面连接已结束' } as Record<string, string>)[detail.state] || '';
     retryShare.hidden = !['error', 'ended'].includes(detail.state);
     if (['error', 'ended'].includes(detail.state)) scheduleSharingRecovery();
     else if (detail.state === 'active') { clearTimeout(shareRetryTimer); shareRetryAttempt = 0; }

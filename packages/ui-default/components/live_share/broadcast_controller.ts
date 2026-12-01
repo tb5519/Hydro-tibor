@@ -129,7 +129,7 @@ export function installBroadcastController(config: LiveShareConfig, bridge: Broa
   }
   const lessonStart = (event: Event) => {
     const detail = (event as CustomEvent).detail;
-    if (detail?.mode === 'assist') return;
+    if (detail?.mode !== 'broadcast') return;
     if (!config.canTeach || disposed || typeof detail?.lessonId !== 'string' || detail.lessonId.length > 128
       || !Number.isSafeInteger(detail.studentUid) || detail.studentUid <= 1) return;
     if (lessonShare?.lessonId === detail.lessonId && !lessonShare.cancelled) {

@@ -3,14 +3,12 @@ import { createLessonCameraCodec } from './camera_codec';
 import { ScreenDetailEncoder, ScreenDetailReceiver, ScreenMotion, ScreenVideoPacer } from './screen_detail';
 
 export interface LessonScreenRoom { _id: string; teacherUid: number; studentUid: number }
-export interface LessonEntryScreen {
-  room: LessonScreenRoom;
-  selection: Promise<MediaStream | null>;
-  cancel(): void;
-}
-function selectMonitor() {
-  if (!window.isSecureContext || !navigator.mediaDevices?.getDisplayMedia) throw new Error('当前网页无法打开系统选屏窗口。请在电脑浏览器中通过 HTTPS 打开课堂。');
-  return navigator.mediaDevices.getDisplayMedia({
+function selectMonitor(source: Window) {
+  if (source !== window && !source.navigator.mediaDevices?.getDisplayMedia) {
+    throw new DOMException('请回到课堂页面选择屏幕。', 'InvalidStateError');
+  }
+  if (!source.isSecureContext || !source.navigator.mediaDevices?.getDisplayMedia) throw new Error('当前网页无法打开系统选屏窗口。请在电脑浏览器中通过 HTTPS 打开课堂。');
+  return source.navigator.mediaDevices.getDisplayMedia({
     audio: false,
     video: { displaySurface: 'monitor', width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 8 } },
     monitorTypeSurfaces: 'include',
@@ -28,7 +26,6 @@ export interface LessonScreenSnapshot {
   remoteSource: string | null;
   remoteAt: number;
   needsPageAuthorization: boolean;
-  entryRetry: boolean;
   permissionHelp: boolean;
   statusText: string;
   waitingForDetail: boolean;
@@ -38,7 +35,6 @@ interface ScreenOptions {
   remoteVideoHost?: HTMLElement;
   onCloudRoomNeeded?(needed: boolean): void;
   send(message: any): boolean;
-  openGuide(options: { onConfirm(): void; onSkip(): void; previewLessonDevices: boolean }): { close(): void };
   canSendPicture?(): boolean;
   preparePicture?(data: string): Promise<() => void>;
   displayDetail?(canvas: HTMLCanvasElement | null): void;
@@ -122,11 +118,7 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
   let peerStream = '';
   const retiredStreams = new Set<string>();
   let stream: MediaStream | null = null;
-  let preparedEntry: LessonEntryScreen | undefined;
-  let activeChoice: LessonEntryScreen | undefined;
   let starting = false;
-  let choosingAtEntry = false;
-  let entryRetry = false;
   let permissionHelp = false;
   let watching = false;
   let expanded = false;
@@ -429,16 +421,14 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
     video.srcObject = null;
   }
   function stopSharing(state: ScreenState = 'stopped') {
-    generation++; starting = false; choosingAtEntry = false; entryRetry = false; detachStream(); remoteWatching = false;
-    activeChoice?.cancel(); activeChoice = undefined;
+    generation++; starting = false; detachStream(); remoteWatching = false;
     clearRemote();
     dismissed = true; needsPageAuthorization = false; permissionHelp = false;
     if (learner()) report(state);
     notify();
   }
   function reset() {
-    generation++; starting = false; choosingAtEntry = false; entryRetry = false; detachStream();
-    activeChoice?.cancel(); activeChoice = undefined;
+    generation++; starting = false; detachStream();
     watching = false; expanded = false; pendingView = false; remoteWatching = false; dismissed = false; peerSharing = false;
     error = ''; needsPageAuthorization = false; permissionHelp = false; pendingState = null;
     clearRemote(); peerStream = ''; retiredStreams.clear();
@@ -484,65 +474,27 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
       if (remoteSource || trtcVisible) return '正在查看学员的整个电脑屏幕。';
       return peerSharing ? '正在接收学员屏幕…' : '已请求学员共享整个屏幕，等待学员授权。';
     }
-    if (starting) return '按图示选择整个屏幕，或者点击「暂时跳过」继续上课。';
+    if (starting) return '请在系统选择器中选择整个屏幕，或点「取消」继续上课。';
     if (stream) return connected && peerOnline && remoteWatching
       ? '正在共享整个电脑屏幕，老师可见；你可以随时停止。' : '本节课已获屏幕授权。老师查看时才会发送画面，你可以随时停止。';
     return remoteWatching && !dismissed ? '老师申请查看你的整个电脑屏幕，请点击后选择「整个屏幕」。' : '';
   }
 
-  function guidedChoice(room: LessonScreenRoom, previewLessonDevices: boolean): LessonEntryScreen {
-    let closed = false;
-    let requested = false;
-    let selected: MediaStream | null = null;
-    let guide: { close(): void } | undefined;
-    let finish: (value: MediaStream | null) => void;
-    const selection = new Promise<MediaStream | null>((resolve, reject) => {
-      finish = resolve;
-      guide = options.openGuide({ previewLessonDevices,
-        onConfirm() {
-          if (closed || requested) return;
-          requested = true;
-          // Run in the final button's click handler, before any promise/await.
-          try {
-            selectMonitor().then(value => {
-              if (closed) { value.getTracks().forEach(track => track.stop()); return; }
-              selected = value; resolve(value);
-            }, reject);
-          } catch (cause) { reject(cause); }
-        },
-        onSkip() { if (!requested && !closed) { closed = true; resolve(null); } },
-      });
-    });
-    // The preview may finish before the class join request does.
-    selection.then(() => guide?.close(), () => guide?.close());
-    const choice = { room: { ...room }, selection, cancel() {
-      guide?.close();
-      if (preparedEntry === choice) preparedEntry = undefined;
-      if (closed) return;
-      closed = true; selected?.getTracks().forEach(track => track.stop()); finish(null);
-    } };
-    return choice;
-  }
   function cancelTeacherRequest() {
-    if (!starting || choosingAtEntry) return;
-    generation++; starting = false; activeChoice?.cancel(); activeChoice = undefined;
+    if (starting) { generation++; starting = false; }
+    needsPageAuthorization = false;
   }
-  async function authorize(entry?: LessonEntryScreen) {
-    if (disposed || !learner() || starting || stream) return;
-    const atEntry = !!entry || entryRetry;
-    if (!atEntry && (!available() || !remoteWatching || dismissed)) return;
-    const attempt = ++generation; const lessonId = current!._id;
-    starting = true; choosingAtEntry = atEntry; entryRetry = false; error = ''; permissionHelp = false; needsPageAuthorization = false;
-    const choice = entry || guidedChoice(current!, false); activeChoice = choice;
+  async function authorize(source: Window) {
+    if (!learner() || !available() || !remoteWatching || dismissed || starting || stream) return;
+    const attempt = ++generation;
+    starting = true; error = ''; permissionHelp = false; needsPageAuthorization = false;
     try {
+      // Invoke the native picker in the learner's click, before crossing an await.
+      const choice = selectMonitor(source);
       notify();
-      const selected = await choice.selection;
-      if (disposed || attempt !== generation || current?._id !== lessonId || (!atEntry && (!available() || !remoteWatching || dismissed))) {
-        choice.cancel(); return;
-      }
-      if (!selected) {
-        if (remoteWatching) { dismissed = true; remoteWatching = false; report('declined'); }
-        return;
+      const selected = await choice;
+      if (attempt !== generation || !available() || !remoteWatching || dismissed) {
+        selected.getTracks().forEach(track => track.stop()); return;
       }
       const track = selected.getVideoTracks()[0];
       let surface: string | undefined;
@@ -564,7 +516,7 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
       report('sharing'); notify();
       if (!trtc) void video.play().catch(() => {});
     } catch (cause: any) {
-      if (disposed || attempt !== generation || current?._id !== lessonId) return;
+      if (disposed || attempt !== generation) return;
       needsPageAuthorization = cause?.name === 'InvalidStateError';
       permissionHelp = cause?.name === 'NotAllowedError' || cause?.name === 'PermissionDeniedError';
       error = needsPageAuthorization ? '请回到课堂页面，点击「选择整个屏幕」授权共享。'
@@ -572,11 +524,8 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
           ? '尚未获得屏幕共享授权。' : cause?.message || '屏幕共享未能开启，请重试。';
       // A focus error keeps the request so the learner can continue on the page.
       if (!needsPageAuthorization && remoteWatching) { remoteWatching = false; dismissed = true; report('declined'); }
-      entryRetry = atEntry || permissionHelp;
-      if (atEntry && permissionHelp) error = '已进入课堂，本次尚未共享屏幕。';
     } finally {
-      if (activeChoice === choice) activeChoice = undefined;
-      if (attempt === generation) { starting = false; choosingAtEntry = false; notify(); }
+      if (attempt === generation) { starting = false; notify(); }
     }
   }
 
@@ -597,29 +546,14 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
       if (!trtc || disposed || trtcRemote === live) return;
       trtcRemote = live; cloudRetryAt = 0; notify();
     },
-    // Show the preview on an explicit join. A separate, final learner click
-    // opens the native picker. Only the confirmed class may adopt the result.
-    prepareEntryScreen(room: LessonScreenRoom): LessonEntryScreen | undefined {
-      if (disposed || current || !room?._id || room.studentUid !== config.uid || room.teacherUid === config.uid
-        || !window.isSecureContext || !navigator.mediaDevices?.getDisplayMedia) return;
-      preparedEntry?.cancel();
-      preparedEntry = guidedChoice(room, true); return preparedEntry;
-    },
-    start(room: LessonScreenRoom, entry?: LessonEntryScreen) {
-      if (preparedEntry !== entry) preparedEntry?.cancel();
-      preparedEntry = undefined;
+    start(room: LessonScreenRoom) {
       reset(); current = null;
       if (!disposed && room && typeof room._id === 'string' && room._id
         && room.teacherUid !== room.studentUid && [room.teacherUid, room.studentUid].includes(config.uid)) current = room;
       notify();
-      if (!entry) return;
-      if (!learner() || entry.room._id !== room._id || entry.room.studentUid !== room.studentUid || entry.room.teacherUid !== room.teacherUid) {
-        entry.cancel(); return;
-      }
-      return authorize(entry);
     },
-    stop(preserve?: LessonEntryScreen) { if (preparedEntry !== preserve) preparedEntry?.cancel(); reset(); current = null; notify(); },
-    dispose() { if (disposed) return; preparedEntry?.cancel(); reset(); current = null; disposed = true; nativeScreen.dispose(); },
+    stop() { reset(); current = null; notify(); },
+    dispose() { if (disposed) return; reset(); current = null; disposed = true; nativeScreen.dispose(); },
     setConnected(value: boolean) {
       if (disposed) return;
       const next = !!value && !!current;
@@ -688,7 +622,7 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
       }
       watching = true; pendingView = false; peerSharing = false; clearRemote(); lastControl = Date.now(); notify();
     },
-    startSharing() { return authorize(); },
+    startSharing(source: Window = window) { return authorize(source); },
     isSendingDetail() { return learner() && available() && !!stream && remoteWatching && mode === 'detail'; },
     stopSharing() { if (!disposed && learner()) { error = ''; stopSharing(); } },
     declineSharing() {
@@ -910,7 +844,7 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
     snapshot(): LessonScreenSnapshot {
       return { watching, trtcVisible, requested: learner() && remoteWatching && !stream && !dismissed,
         requestPending: teacher() && watching && !remoteSource && !trtcVisible, sharing: !!stream, starting, error: error || cloudError, peerSharing,
-        remoteSource, remoteAt, needsPageAuthorization, entryRetry, permissionHelp: learner() && !!error && permissionHelp, statusText: statusText(),
+        remoteSource, remoteAt, needsPageAuthorization, permissionHelp: learner() && !!error && permissionHelp, statusText: statusText(),
         waitingForDetail: teacher() && sharpView() && !remoteSource, delayedDetail: sharpView() && sharpDelayed };
     },
   };

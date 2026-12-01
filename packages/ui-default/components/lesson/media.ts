@@ -1,12 +1,11 @@
 import { microphoneError, VoiceAudio } from '../voice_call/audio';
-import { macBrowser, macSystemPermission, mountLessonDeviceGuides, permissionDenied } from '../voice_call/permission_guide';
+import { macBrowser, macSystemPermission, permissionDenied } from '../voice_call/permission_guide';
 import { watchLostDevice } from './device_recovery';
 import { createTeacherCameraBeauty, DEFAULT_TEACHER_BEAUTY, normalizeBeautySettings, type CameraBeautySettings } from './beauty';
 import { CAMERA_TARGET_FPS, LessonCameraFlow, LessonDisplayStats } from './camera_flow';
 import { createLessonCameraCodec } from './camera_codec';
-import { mountLessonScreen, SCREEN_INTERVAL, type LessonEntryScreen } from './screen';
+import { mountLessonScreen, SCREEN_INTERVAL } from './screen';
 import { mountLessonScreenView } from './screen_view';
-import { openPermissionWalkthrough } from '../voice_call/permission_walkthrough';
 import { createLessonDirect } from './direct';
 import { createLessonTrtc, type TrtcTicket } from './trtc';
 
@@ -56,27 +55,26 @@ const STALE_VIDEO_MS = 1800;
 const PIP_STYLE = `
 *{box-sizing:border-box}body{margin:0;background:#111827;color:#f8fafc;font:13px system-ui,sans-serif}
 .lesson-media{position:relative!important;inset:auto!important;transform:none!important;display:flex;flex-direction:column;width:100%!important;max-width:none!important;height:100vh;max-height:100vh;overflow:hidden;border:0!important;border-radius:0!important;box-shadow:none!important;background:#111827;color:#f8fafc}
-.lesson-media__header{display:flex;flex-shrink:0;align-items:center;justify-content:space-between;gap:8px;padding:5px 8px;font-size:12px}.lesson-media__header strong{font-size:13px}.lesson-media__content{display:flex;flex-direction:column;min-height:0;overflow:auto;flex:1 1 auto;scrollbar-width:thin}.lesson-media__content>*{flex-shrink:0}
-.lesson-media__eyebrow{color:#a5b4fc;font-size:10px;margin-right:6px}.lesson-media__peer{font-size:10px;color:#cbd5e1}.lesson-media__grid{display:flex;flex-direction:column;flex:1 0 auto;gap:1px;width:100%}
-.lesson-media__tile{position:relative;flex:1 1 0;min-width:0;min-height:58px;background:#243044;overflow:hidden;display:grid;place-items:center}
-.lesson-media__tile video,.lesson-media__tile img,.lesson-media__tile canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}.lesson-media__tile video,.lesson-media__preview{transform:scaleX(-1)}
+.lesson-media__header{display:flex;flex-shrink:0;align-items:center;justify-content:space-between;gap:8px;padding:5px 8px;font-size:12px}.lesson-media__header strong{font-size:13px}.lesson-media__content{display:flex;flex-direction:column;min-height:0;overflow:auto;flex:0 1 auto;scrollbar-width:thin}.lesson-media__content>*{flex-shrink:0}
+.lesson-media__eyebrow{color:#a5b4fc;font-size:10px;margin-right:6px}.lesson-media__peer{font-size:10px;color:#cbd5e1}.lesson-media__grid{display:grid;grid-template-columns:minmax(0,1fr);align-items:start;gap:1px;width:100%}
+.lesson-media__tile{position:relative;width:100%;min-width:0;aspect-ratio:16/9;background:#243044;overflow:hidden;display:grid;place-items:center}
+.lesson-media__tile video,.lesson-media__tile img,.lesson-media__tile canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}.lesson-media__tile video,.lesson-media__preview{transform:scaleX(-1)}
 .lesson-media__tile [data-lesson-rtc-camera] video{transform:none}
 .lesson-media__tile img[data-lesson-remote-screen]{object-fit:contain;transform:none;background:#0b1220}.lesson-media__tile.is-screen .lesson-media__name{max-width:calc(100% - 42px)}
 .lesson-media__name{z-index:2;max-width:calc(100% - 90px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .lesson-media__screen-consent{margin:6px 8px;padding:8px;border:1px solid #64748b;border-radius:8px;background:#1e293b;font-size:11px;line-height:1.5}.lesson-media__screen-consent strong{display:block;font-size:12px}.lesson-media__screen-consent p{margin:4px 0 6px;color:#cbd5e1}.lesson-media__screen-actions{display:flex;gap:5px;flex-wrap:wrap}.lesson-media__screen-actions button{border:1px solid #64748b;border-radius:6px;background:#334155;color:#f8fafc;padding:5px 7px;font:inherit;cursor:pointer}.lesson-media__screen-actions button:first-child{background:#4338ca}.lesson-media__screen-status{font-size:10px;line-height:1.5;margin:5px 10px;color:#cbd5e1}.lesson-media__icon[data-lesson-screen-toggle][aria-pressed="true"]{background:#4338ca}.lesson-media__icon[data-lesson-screen-stop]{background:#7f1d1de8;color:#fecaca}
 .lesson-media__placeholder{color:#cbd5e1;font-size:12px;padding:16px;text-align:center}.lesson-media__name{position:absolute;bottom:5px;left:5px;border-radius:5px;background:#111827cc;padding:3px 6px;font-size:11px}
-.lesson-media__status{font-size:11px;color:#cbd5e1;padding:6px 10px;margin:0;line-height:1.5}.lesson-media__controls{position:relative;z-index:5;flex-shrink:0;padding:8px;display:flex;gap:5px;flex-wrap:wrap;background:#111827;border-top:1px solid #34435b}
+.lesson-media__status{font-size:11px;color:#cbd5e1;padding:6px 10px;margin:0;line-height:1.5}.lesson-media__controls{position:relative;z-index:5;flex:1 0 auto;align-content:flex-start;align-items:flex-start;padding:8px;display:flex;gap:5px;flex-wrap:wrap;background:#111827;border-top:1px solid #34435b}
 .lesson-media__tile-controls{position:absolute;bottom:5px;right:5px;z-index:4;display:flex;gap:4px}.lesson-media__icon{display:grid;place-items:center;width:28px;height:28px;padding:5px;margin:0;border:1px solid #ffffff40;border-radius:7px;background:#111827db;color:#f8fafc;cursor:pointer}.lesson-media__icon svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}.lesson-media__icon[data-state="off"]{color:#fecaca;background:#7f1d1de8;border-color:#f8717180}.lesson-media__icon[data-state="on"] .lesson-media__icon-slash{display:none}.lesson-media__icon[aria-expanded="true"]{background:#4338ca}.lesson-media__icon:disabled{opacity:.55;cursor:wait}
 .lesson-media__beauty{display:grid;gap:5px;padding:8px;border:1px solid #475569;border-radius:8px;background:#1e293b}.lesson-media__beauty-title{font-size:11px;color:#e2e8f0}.lesson-media__beauty label{display:grid;grid-template-columns:26px 1fr 22px;align-items:center;gap:5px;font-size:11px;color:#f8fafc}.lesson-media__beauty input{min-width:0;width:100%;height:18px;margin:0;accent-color:#a5b4fc}.lesson-media__beauty output{text-align:right;color:#cbd5e1}
 .lesson-media__controls button,.lesson-media__exit-actions button{border:1px solid #475569;background:#263449;color:#f8fafc;font:inherit;border-radius:6px;padding:6px 8px;cursor:pointer;font-size:11px}.lesson-media .is-danger{background:#b91c1c;border-color:#dc2626}.lesson-media button:focus-visible{outline:2px solid #a5b4fc;outline-offset:2px}
 .lesson-media__exit{position:absolute;inset:0;z-index:20;display:grid;place-items:center;padding:14px;background:#0f172aeb}.lesson-media__exit-card{width:100%;padding:16px 12px;border:1px solid #64748b;border-radius:12px;background:#1e293b}.lesson-media__exit-card strong{font-size:16px}.lesson-media__exit-card p{font-size:12px;line-height:1.7;color:#cbd5e1;margin:12px 0 18px}.lesson-media__exit-actions{display:flex;gap:8px;justify-content:flex-end}
-.lesson-media__tile.is-compact{flex:0 0 40px;min-height:40px}.is-compact .lesson-media__name,.is-compact .lesson-media__placeholder{position:absolute;left:6px;right:var(--controls-space,6px);max-width:none;padding:0;line-height:14px;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.is-compact .lesson-media__name{top:4px;bottom:auto;background:transparent}.is-compact .lesson-media__placeholder{bottom:4px;font-size:10px}
-@media(min-aspect-ratio:3/2) and (min-width:320px){.lesson-media__grid.has-two-pictures{flex-direction:row}.lesson-media__grid.has-two-pictures .lesson-media__tile{min-width:0}}
+.lesson-media__tile.is-compact{height:40px;aspect-ratio:auto}.is-compact .lesson-media__name,.is-compact .lesson-media__placeholder{position:absolute;left:6px;right:var(--controls-space,6px);max-width:none;padding:0;line-height:14px;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.is-compact .lesson-media__name{top:4px;bottom:auto;background:transparent}.is-compact .lesson-media__placeholder{bottom:4px;font-size:10px}
+@media(min-aspect-ratio:3/2) and (min-width:320px){.lesson-media__grid.has-two-pictures{grid-template-columns:repeat(2,minmax(0,1fr))}.lesson-media__grid.has-two-pictures>.lesson-screen-dock{grid-column:2}}
 [hidden]{display:none!important}.lesson-media__pip-composite{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
 `;
 
 function cameraError(cause: any) {
-  if (cause?.name === 'NotAllowedError' || cause?.name === 'PermissionDeniedError') return '摄像头权限未开启，可在地址栏允许后重试。';
   if (cause?.name === 'NotFoundError') return '没有找到摄像头，请连接设备后重试。';
   if (cause?.name === 'NotReadableError') return '摄像头暂时无法使用，请检查是否被其他软件占用。';
   return cause?.message || '摄像头未能开启，请重试。';
@@ -169,7 +167,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
   icon(screenStop, 'M3 4h18v13H3zM12 17v4m-4 0h8M4 3l16 18'); tileControls.append(screenStop);
   const screenConsent = el('div', 'lesson-media__screen-consent'); screenConsent.dataset.lessonScreenConsent = ''; screenConsent.hidden = true;
   screenConsent.setAttribute('role', 'group'); screenConsent.setAttribute('aria-label', '学员屏幕共享授权');
-  const screenHeading = el('strong');
+  const screenHeading = el('strong', '', '老师请求查看你的整个屏幕');
   screenConsent.append(screenHeading, el('p', '', '点击后请选择“整个屏幕”。你可以随时停止共享。'));
   const screenActions = el('div', 'lesson-media__screen-actions');
   const shareScreen = el('button', '', '选择整个屏幕'); shareScreen.type = 'button'; shareScreen.dataset.lessonScreenShare = '';
@@ -199,10 +197,6 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     macScreenHelp.append(el('p', '', macSystemPermission(browser, '屏幕录制')), el('p', '', '设置好后回到课堂，点「选择整个屏幕」。'));
     screenStatus.after(macScreenHelp);
   }
-  const deviceHelp = el('div'); content.insertBefore(deviceHelp, status);
-  const deviceGuides = mountLessonDeviceGuides(deviceHelp,
-    () => { recoverAudio.clear(); void startAudio(); },
-    () => { recoverCamera.clear(); void startCamera(); });
   root.append(header, content, controls, exitOverlay); doc.body.append(root);
 
   let current: LessonMediaRoom | null = null;
@@ -230,7 +224,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
   let rtcState = '';
   let rtcFailure = '';
   let rtcGrace = 0;
-  let pendingMicrophone: { preview: boolean } | null = null;
+  let pendingMicrophone = false;
   let sentCamera: MediaStreamTrack | null = null;
   let beautyTrack: MediaStreamTrack | null = null;
   let triedBeautyCapture = false;
@@ -244,7 +238,6 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
   let audioFailure = '';
   let inputPaused = false;
   let desktopFailure = '';
-  let openDesktopManually = false;
   let beautyFailure = '';
   let beautySettings: CameraBeautySettings = { ...DEFAULT_TEACHER_BEAUTY };
   let beautyProcessor: ReturnType<typeof createTeacherCameraBeauty> | null = null;
@@ -337,10 +330,6 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
       }
       screenView.setDetail(!!canvas);
     },
-    openGuide(settings) {
-      if (root.ownerDocument !== doc) win.focus();
-      return openPermissionWalkthrough(doc, 'screen', { ...settings, keepStepsWhileWaiting: true });
-    },
     async preparePicture(data) {
       const image = createScreenImage();
       const owner = image.ownerDocument;
@@ -386,11 +375,6 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
       const ticket = negotiatedFlow ? cameraFlow.speechTicket() : undefined;
       if (ticket !== null) options.send({ type: 'audio', lessonId: current._id, seq: sequence++, data, ...(ticket !== undefined && { ticket }) });
       advanceBackgroundMedia();
-    },
-    onSetupState(state: string) {
-      if (!current || disposed) return;
-      if (state === 'microphone-pending') deviceGuides.microphone.begin();
-      if (state === 'microphone-granted') deviceGuides.microphone.granted();
     },
     onError(cause: Error) {
       audioFailure = microphoneError(cause); audio.stop(); outputRetry.hidden = !current; render();
@@ -603,13 +587,17 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
   }
   win.addEventListener('onebyone:voice-audio-change', syncCallAudio);
   const canRecover = () => !!current && connected && !disposed && (!doc.hidden || !!pip && !pip.closed);
+  function devicePermissionHint(device: '麦克风' | '摄像头') {
+    const settings = browser === 'Safari' ? 'Safari 设置中的「网站」' : '地址栏的网站设置';
+    return `${device}权限未开启。请在${settings}中允许${device}，然后重试。`;
+  }
   const recoverCamera = watchLostDevice('camera', {
     active: () => canRecover() && cameraWanted && !cameraStream,
-    restart: async () => { await startCamera(); return !!cameraStream; }, denied: deviceGuides.camera.blocked,
+    restart: async () => { await startCamera(); return !!cameraStream; }, denied() { cameraFailure = devicePermissionHint('摄像头'); render(); },
   });
   const recoverAudio = watchLostDevice('microphone', {
     active: () => canRecover() && !muted && !microphoneReady(),
-    restart: async () => { await startAudio(); return microphoneReady(); }, denied: deviceGuides.microphone.blocked,
+    restart: async () => { await startAudio(); return microphoneReady(); }, denied() { audioFailure = devicePermissionHint('麦克风'); render(); },
   });
 
   function cameraLost(stream: MediaStream) {
@@ -699,7 +687,6 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
 
   function render() {
     if (disposed) return;
-    deviceGuides.refresh();
     const cameraOn = !!cameraStream;
     localVideo.hidden = !cameraOn || beautyPreview; localPreview.hidden = !cameraOn || !beautyPreview; localPlaceholder.hidden = cameraOn;
     const isTeacher = !!current && config.uid === current.teacherUid;
@@ -727,9 +714,8 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     screenStop.hidden = isTeacher || !screenState.sharing;
     localTile.style.setProperty('--controls-space', isTeacher || screenState.sharing ? '102px' : '70px');
     remoteTile.style.setProperty('--controls-space', isTeacher ? '38px' : '6px');
-    screenHeading.textContent = screenState.requested ? '老师请求查看你的整个屏幕' : '为这节课准备屏幕共享';
-    screenConsent.hidden = isTeacher || (!screenState.requested && !screenState.starting && !screenState.entryRetry && !screenState.needsPageAuthorization);
-    shareScreen.disabled = screenState.starting || (!screenState.entryRetry && (!connected || !peerOnline));
+    screenConsent.hidden = isTeacher || !screenState.requested;
+    shareScreen.disabled = screenState.starting || !connected || !peerOnline;
     shareScreen.textContent = screenState.starting ? '正在等待授权…' : '选择整个屏幕';
     declineScreen.disabled = screenState.starting;
     screenPage.hidden = !pip || !screenState.needsPageAuthorization;
@@ -747,8 +733,8 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     const microphoneLabel = !microphoneReady() ? '麦克风未开启，点击开启' : muted ? '麦克风已静音，点击取消静音' : '麦克风已开启，点击静音';
     microphone.title = microphoneLabel; microphone.setAttribute('aria-label', microphoneLabel); microphone.dataset.state = microphoneReady() && !muted ? 'on' : 'off';
     microphone.setAttribute('aria-pressed', String(microphoneReady() && !muted)); microphone.disabled = audioStarting;
-    desktop.hidden = !!pip || !!fallbackVideo || pipPending || (!openDesktopManually && !desktopFailure);
-    desktop.textContent = openDesktopManually && !desktopFailure ? '打开悬浮窗' : '重新打开悬浮窗'; desktop.disabled = pipPending;
+    desktop.hidden = !!pip || !!fallbackVideo || pipPending || !desktopFailure;
+    desktop.disabled = pipPending;
     retry.hidden = !rtcFailure && !cameraFailure && !audioFailure && (!!cameraStream || !cameraWanted) && microphoneReady();
     peerLabel.textContent = peerOnline ? '双方已连接' : '等待对方';
     const base = !connected ? '正在恢复连接…' : separateCallActive ? '独立语音通话中，挂断后自动恢复课堂声音。' : '';
@@ -780,51 +766,43 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     const previous = cameraStream; cameraStream = null;
     previous?.getTracks().forEach((track) => track.stop()); localVideo.srcObject = null; localVideo.hidden = true;
   }
-  async function startCamera(attempt = generation, preview = false) {
+  async function startCamera(attempt = generation) {
     if (!current || disposed || cameraStream || cameraStarting || !cameraWanted) return;
     cameraStarting = true; cameraFailure = ''; render();
     try {
       if (!win.isSecureContext || !navigator.mediaDevices?.getUserMedia) throw new Error('摄像头需要 HTTPS 或本机 localhost 安全连接。');
-      if (preview && win.navigator.permissions?.query && !await deviceGuides.camera.beforeRequest()) return;
-      if (attempt !== generation || disposed || !current || !cameraWanted) return;
-      deviceGuides.camera.begin();
       const stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: {
         width: { ideal: VIDEO_WIDTH }, height: { ideal: VIDEO_HEIGHT }, frameRate: { ideal: VIDEO_FPS, max: VIDEO_FPS }, facingMode: 'user',
       } });
       if (attempt !== generation || disposed || !current || !cameraWanted) { stream.getTracks().forEach((track) => track.stop()); return; }
-      deviceGuides.camera.granted();
       cameraStream = stream; localVideo.srcObject = stream; publishCamera(stream.getVideoTracks()[0] || null);
       for (const track of stream.getVideoTracks()) track.addEventListener('ended', () => cameraLost(stream));
-      try { await localVideo.play(); } catch { /* A muted preview may become ready after metadata arrives. */ }
+      // WebKit can defer playback until a video is visible and has a frame.
+      // The device is available as soon as its track is attached.
+      void localVideo.play().catch(() => {});
     } catch (cause) {
       if (attempt === generation && current) {
-        cameraFailure = browser && permissionDenied(cause) ? '摄像头还没有打开。' : cameraError(cause);
-        if (permissionDenied(cause)) deviceGuides.camera.blocked(); else deviceGuides.camera.hide();
+        cameraFailure = permissionDenied(cause) ? devicePermissionHint('摄像头') : cameraError(cause);
       }
     }
     finally { if (attempt === generation) { cameraStarting = false; render(); } }
   }
-  async function startAudio(attempt = generation, preview = false) {
+  async function startAudio(attempt = generation) {
     if (!current || disposed || audioStarting || audioResuming) return;
-    if (provider === 'pending') { pendingMicrophone = { preview }; return; }
-    pendingMicrophone = null;
+    if (provider === 'pending') { pendingMicrophone = true; return; }
+    pendingMicrophone = false;
     if (provider === 'legacy' && !audio.ready) void restoreOutput();
     if (microphoneReady()) audioResuming = true; else audioStarting = true;
     audio.setTransmitting(false); audioFailure = ''; render();
     try {
-      if (preview && !microphoneReady() && win.navigator.permissions?.query && !await deviceGuides.microphone.beforeRequest()) return;
-      if (attempt !== generation || disposed || !current) return;
       await audio.start(provider === 'trtc');
       if (attempt !== generation || disposed || !current || !microphoneReady()) return;
-      deviceGuides.microphone.granted();
       audio.setMuted(muted); audio.setTransmitting(provider === 'legacy' && connected && !separateCallActive);
       publishMicrophone();
     } catch (cause) {
       if (attempt === generation && current) {
-        audioFailure = browser && permissionDenied(cause) ? '麦克风还没有打开。' : microphoneError(cause);
-        if (permissionDenied(cause)) deviceGuides.microphone.blocked();
-        else if ((cause as Error)?.name === 'VoicePlaybackBlockedError') deviceGuides.microphone.playbackBlocked();
-        else deviceGuides.microphone.hide();
+        audioFailure = permissionDenied(cause) ? devicePermissionHint('麦克风') : microphoneError(cause);
+        if ((cause as Error)?.name === 'VoicePlaybackBlockedError') outputRetry.hidden = false;
       }
     }
     finally { if (attempt === generation) { audioStarting = false; audioResuming = false; render(); } }
@@ -878,13 +856,13 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
       const top = 180 * index;
       if (!source) return;
       try {
-        if (source && source === sharedScreen) {
-          const sw = rtcScreen?.videoWidth || detailCanvas?.width || remoteScreen.naturalWidth;
-          const sh = rtcScreen?.videoHeight || detailCanvas?.height || remoteScreen.naturalHeight;
+        const sw = 'videoWidth' in source ? source.videoWidth : 'naturalWidth' in source ? source.naturalWidth : source.width;
+        const sh = 'videoHeight' in source ? source.videoHeight : 'naturalHeight' in source ? source.naturalHeight : source.height;
+        if (sw && sh) {
           const scale = Math.min(320 / sw, 180 / sh);
           const width = sw * scale; const h = sh * scale;
           context.drawImage(source, (320 - width) / 2, top + (180 - h) / 2, width, h);
-        } else context.drawImage(source!, 0, top, 320, 180);
+        }
       } catch { /* First frame may still be decoding. */ }
       context.fillStyle = '#111827cc'; context.fillRect(5, top + 154, Math.min(310, context.measureText(label).width + 12), 21);
       context.fillStyle = '#f8fafc'; context.fillText(label, 11, top + 169, 298);
@@ -1006,18 +984,17 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
         : cause?.message || '桌面悬浮未能开启，请点击重新打开悬浮窗。';
     } finally { if (attempt === generation) { pipPending = false; render(); } }
   }
-  function release(preserve?: LessonDesktopReservation, entryScreen?: LessonEntryScreen) {
+  function release(preserve?: LessonDesktopReservation) {
     outputRetry.hidden = true;
     recoverCamera.clear(); recoverAudio.clear();
-    deviceGuides.microphone.hide(); deviceGuides.camera.hide();
     for (const reservation of reservations) if (reservation !== preserve) cancelDesktop(reservation);
     generation++; cameraStarting = false; audioStarting = false; audioResuming = false; pipPending = false;
-    closeRtc(); rtcTicket = undefined; pendingMicrophone = null; provider = options.negotiateTransport ? 'pending' : 'legacy';
-    authoritativePeer = ''; negotiatedFlow = false; screen?.stop(entryScreen); stopCamera(); audio.stop(); clearRemote(); closeDesktop();
+    closeRtc(); rtcTicket = undefined; pendingMicrophone = false; provider = options.negotiateTransport ? 'pending' : 'legacy';
+    authoritativePeer = ''; negotiatedFlow = false; screen?.stop(); stopCamera(); audio.stop(); clearRemote(); closeDesktop();
   }
-  function stop(preserve?: LessonDesktopReservation, entryScreen?: LessonEntryScreen) {
+  function stop(preserve?: LessonDesktopReservation) {
     dismissExit(); beautyExpanded = false;
-    release(preserve, entryScreen); current = null; connected = false; peerOnline = false; root.hidden = true;
+    release(preserve); current = null; connected = false; peerOnline = false; root.hidden = true;
   }
   function dismissExit() {
     exitLessonId = ''; exitOverlay.hidden = true;
@@ -1067,7 +1044,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     beautyExpanded = !beautyExpanded; render(); resizeBeautyDesktop(beautyExpanded);
   });
   screenToggle.addEventListener('click', () => screen?.toggleView());
-  shareScreen.addEventListener('click', () => { void screen?.startSharing(); });
+  shareScreen.addEventListener('click', () => { void screen?.startSharing(shareScreen.ownerDocument.defaultView || win); });
   declineScreen.addEventListener('click', () => screen?.declineSharing());
   screenStop.addEventListener('click', () => screen?.stopSharing());
   screenPage.addEventListener('click', () => { closeDesktop(); win.focus(); shareScreen.focus(); });
@@ -1167,7 +1144,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     try {
       let data = '';
       let quality = jpegQuality;
-      const profileWidth = Math.min(sharingDetail ? 480 : VIDEO_WIDTH, mode?.profile.width ?? VIDEO_WIDTH);
+      const profileWidth = Math.min(VIDEO_WIDTH, mode?.profile.width ?? VIDEO_WIDTH);
       const probe = profileWidth !== lastProfileWidth || now >= nextResolutionProbe;
       const maxWidth = probe ? profileWidth : lastEncodedWidth;
       // Hair, foliage and other fine textures can exceed the low-link budget
@@ -1270,12 +1247,11 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
   return {
     configureTransport,
     takeDisplayStats() { return provider === 'legacy' && visibleCamera() && peerOnline ? displayStats.sample(win.performance.now()) : undefined; },
-    async start(lesson: LessonMediaRoom, reservation?: LessonDesktopReservation, entryScreen?: LessonEntryScreen) {
+    async start(lesson: LessonMediaRoom, reservation?: LessonDesktopReservation) {
       if (disposed) return;
-      stop(reservation, entryScreen); current = lesson;
+      stop(reservation); current = lesson;
       const attempt = generation;
-      const screenChoice = screen?.start(lesson, entryScreen);
-      openDesktopManually = !!entryScreen;
+      screen?.start(lesson);
       const preferences = devicePreferences(lesson);
       cameraWanted = preferences?.cameraWanted ?? true; muted = preferences?.muted ?? false;
       cameraFailure = ''; audioFailure = ''; desktopFailure = ''; root.hidden = false;
@@ -1289,16 +1265,8 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
       captureBudget = VIDEO_FRAME_TARGET * 2; captureBudgetAt = Date.now(); jpegQuality = .72;
       lastEncodedWidth = 0; lastProfileWidth = 0; nextResolutionProbe = 0;
       leave.textContent = config.uid === lesson.teacherUid ? '结束上课' : '离开课堂'; render();
-      if (reservation) void adoptDesktop(reservation); else if (!openDesktopManually) void openDesktop();
-      if (screenChoice) {
-        // The teacher can guide the learner by voice while the system picker is open.
-        // Listening opens no microphone or camera prompt.
-        void restoreOutput();
-        await screenChoice;
-      }
-      if (attempt !== generation || disposed || current?._id !== lesson._id) return;
-      const previewDevices = !screenChoice;
-      await Promise.all([startAudio(attempt, previewDevices), startCamera(attempt, previewDevices)]);
+      if (reservation) void adoptDesktop(reservation); else void openDesktop();
+      await Promise.all([startAudio(attempt), startCamera(attempt)]);
     },
     receive(message: any) {
       if (disposed || !current) return;
@@ -1377,7 +1345,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
         if (connected) {
           if (!wasConnected) {
             checkDevices();
-            if (pendingMicrophone) void startAudio(generation, pendingMicrophone.preview);
+            if (pendingMicrophone) void startAudio();
           }
         } else if (rtc || direct) {
           // Brief signaling gaps leave the independent cloud media connection intact.
@@ -1391,12 +1359,11 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
       if (!connected) { peerOnline = false; authoritativePeer = ''; negotiatedFlow = false; supportsNativeCamera = false; audio.setTransmitting(false); clearRemote(); }
       else {
         if (!wasConnected) checkDevices();
-        if (!wasConnected && (audio.ready || pendingMicrophone)) void startAudio(generation, pendingMicrophone?.preview || false);
+        if (!wasConnected && (audio.ready || pendingMicrophone)) void startAudio();
         else if (!audioResuming) audio.setTransmitting(audio.ready && !separateCallActive);
       }
       render();
     },
-    prepareEntryScreen: screen.prepareEntryScreen,
     prepareDesktop,
     cancelDesktop,
     openDesktop,
@@ -1405,7 +1372,6 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
       if (disposed) return;
       stop(); disposed = true;
       win.removeEventListener('onebyone:voice-audio-change', syncCallAudio);
-      deviceGuides.dispose();
       doc.removeEventListener('visibilitychange', resetHiddenStats);
       doc.removeEventListener('visibilitychange', checkDevices);
       win.removeEventListener('pageshow', checkDevices); win.removeEventListener('focus', checkDevices);

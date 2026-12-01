@@ -34,7 +34,7 @@ function fixture(t, options = {}) {
     const dom = new JSDOM('<main>课堂</main>', { url: 'https://onebyone.test/', pretendToBeVisual: true });
     const { window } = dom;
     const sent = []; const captures = []; const streams = []; const encodes = []; const draws = [];
-    const resolvers = []; const previews = [];
+    const resolvers = [];
     let changes = 0; let now = 1000000; let blocked = false; let userMediaCalls = 0;
     function stream() {
         const surface = Object.hasOwn(options, 'surface') ? options.surface : 'monitor';
@@ -85,19 +85,13 @@ function fixture(t, options = {}) {
     Object.defineProperty(window.performance, 'now', { value: () => now });
     vm.runInNewContext(screenCode, {
         module, exports: module.exports, window, document: window.document, navigator: window.navigator,
-        HTMLVideoElement: window.HTMLVideoElement, Image: window.Image, console,
+        HTMLVideoElement: window.HTMLVideoElement, Image: window.Image, DOMException: window.DOMException, console,
         Date: fixtureDate,
         setTimeout: window.setTimeout.bind(window), clearTimeout: window.clearTimeout.bind(window),
         setInterval: window.setInterval.bind(window), clearInterval: window.clearInterval.bind(window),
     });
     const screen = module.exports.mountLessonScreen({ uid: options.teacher ? lesson.teacherUid : lesson.studentUid }, {
         send(message) { if (blocked) return false; sent.push(message); return true; },
-        openGuide(settings) {
-            const preview = { ...settings, closed: false, close() { this.closed = true; } };
-            previews.push(preview);
-            if (!options.manualPreview) settings.onConfirm();
-            return preview;
-        },
         canSendPicture: options.canSendPicture,
         preparePicture: options.preparePicture,
         remoteVideoHost: options.remoteVideoHost,
@@ -106,7 +100,7 @@ function fixture(t, options = {}) {
     });
     screen.start(lesson); screen.setConnected(true); screen.setPeerOnline(true);
     t.after(() => { screen.dispose(); window.close(); });
-    return { screen, window, sent, captures, streams, encodes, draws, previews, resolve: () => resolvers.shift()?.(),
+    return { screen, window, sent, captures, streams, encodes, draws, resolve: () => resolvers.shift()?.(),
         advance(ms) { now += ms; }, block(value) { blocked = value; },
         get changes() { return changes; }, get userMediaCalls() { return userMediaCalls; } };
 }
@@ -194,63 +188,39 @@ it('publishes only fresh decoded desktop images and cancels pending decodes on a
     assert.deepEqual(displayed, [latest]); assert.equal(f.screen.snapshot().remoteSource, null);
 });
 
-it('a teacher request keeps devices idle until a learner reviews the steps and confirms in a fresh click', async t => {
-    const f = fixture(t, { manualPreview: true });
-    await f.screen.startSharing(); assert.equal(f.captures.length, 0, 'cannot share without teacher request');
+it('only a fresh learner click after a teacher request opens the native screen picker', async t => {
+    const f = fixture(t);
+    await f.screen.startSharing(); assert.equal(f.captures.length, 0);
     f.screen.receive(request());
     assert.equal(f.captures.length, 0); assert.equal(f.screen.snapshot().requested, true);
     const pending = f.screen.startSharing();
-    assert.equal(f.captures.length, 0); assert.equal(f.previews[0].previewLessonDevices, false);
-    f.previews[0].onConfirm();
-    assert.equal(f.captures.length, 1, 'picker call must retain transient click activation');
+    assert.equal(f.captures.length, 1, 'picker opens in the approving click');
     await pending;
-    assert.equal(f.captures[0].audio, false);
-    assert.equal(f.captures[0].video.displaySurface, 'monitor');
+    assert.equal(f.captures[0].audio, false); assert.equal(f.captures[0].video.displaySurface, 'monitor');
     assert.equal(f.screen.snapshot().sharing, true);
     assert(f.sent.some(message => message.type === 'screen-state' && message.state === 'sharing'));
     assert.equal(f.userMediaCalls, 0);
 });
 
-it('skipping the entry walkthrough opens no device, and withdrawn or expired requests cannot open a picker', async t => {
-    const f = fixture(t, { manualPreview: true }); f.screen.stop();
-    const entry = f.screen.prepareEntryScreen(lesson);
-    assert.equal(f.previews[0].previewLessonDevices, true);
-    const admitted = f.screen.start(lesson, entry); f.previews[0].onSkip(); await admitted;
-    assert.equal(f.screen.snapshot().starting, false); assert.equal(f.screen.snapshot().sharing, false);
-    f.screen.setConnected(true); f.screen.setPeerOnline(true); f.screen.receive(request());
-    const pending = f.screen.startSharing(); const guide = f.previews.at(-1);
-    f.screen.receive(request(false)); await pending;
-    assert.equal(guide.closed, true); guide.onConfirm(); assert.equal(f.captures.length, 0);
-    f.screen.stop(); f.screen.prepareEntryScreen(lesson); f.screen.stop();
-    assert.equal(f.previews.at(-1).closed, true);
-    f.previews.at(-1).onConfirm(); assert.equal(f.captures.length, 0);
-});
-
-it('a join picker resolving after cancellation or for different participants releases its desktop track', async t => {
-    const f = fixture(t, { delayed: true });
-    f.screen.stop();
-    const failedJoin = f.screen.prepareEntryScreen(lesson);
-    failedJoin.cancel(); f.resolve(); await tick();
-    assert(f.streams[0].track.stopped);
-    const differentTeacher = f.screen.prepareEntryScreen(lesson);
-    f.screen.start({ ...lesson, teacherUid: lesson.teacherUid + 1 }, differentTeacher);
-    f.resolve(); await tick();
-    assert(f.streams[1].track.stopped);
-    assert.equal(f.screen.snapshot().sharing, false);
-    assert.equal(f.sent.filter(message => message.type === 'screen').length, 0);
-});
-
-it('a learner can retry a cancelled join picker before the teacher arrives and revoke it on leaving', async t => {
-    const options = { denied: true }; const f = fixture(t, options);
-    f.screen.stop();
-    await f.screen.start(lesson, f.screen.prepareEntryScreen(lesson));
-    assert.equal(f.screen.snapshot().entryRetry, true);
-    assert.equal(f.screen.snapshot().sharing, false);
-    options.denied = false;
+it('entering, reconnecting and withdrawing a request never open the display picker', async t => {
+    const f = fixture(t);
+    assert.equal(f.screen.snapshot().requested, false);
+    f.screen.receive(request()); f.screen.receive(request(false)); await f.screen.startSharing();
+    f.screen.setConnected(false); f.screen.setConnected(true); f.screen.setPeerOnline(true);
     await f.screen.startSharing();
-    assert.equal(f.screen.snapshot().sharing, true);
-    assert.equal(f.screen.snapshot().entryRetry, false);
-    f.screen.capture(); assert.equal(f.sent.filter(message => message.type === 'screen').length, 0);
+    assert.equal(f.captures.length, 0);
+    assert.equal(f.screen.snapshot().requested, false);
+});
+
+it('a cancelled native chooser needs a new teacher request and learner click before retry', async t => {
+    const options = { denied: true }; const f = fixture(t, options);
+    f.screen.receive(request()); await f.screen.startSharing();
+    assert.equal(f.screen.snapshot().requested, false); assert.equal(f.captures.length, 1);
+    options.denied = false;
+    f.screen.receive(request()); await f.screen.startSharing(); assert.equal(f.captures.length, 1);
+    f.screen.receive(request(false)); f.screen.receive(request());
+    assert.equal(f.captures.length, 1);
+    await f.screen.startSharing(); assert.equal(f.screen.snapshot().sharing, true);
     f.screen.stop(); assert(f.streams[0].track.stopped);
 });
 
@@ -274,6 +244,16 @@ it('a focus error keeps the page-authorization action visible across teacher hea
     await f.screen.startSharing();
     assert.equal(f.captures.length, 2); assert.equal(f.screen.snapshot().sharing, true);
     assert.equal(f.screen.snapshot().needsPageAuthorization, false);
+});
+
+it('a floating window without its own picker retains the request for the main page', async t => {
+    const f = fixture(t); f.screen.receive(request());
+    await f.screen.startSharing({ isSecureContext: true, navigator: {} });
+    assert.equal(f.screen.snapshot().needsPageAuthorization, true);
+    assert.equal(f.screen.snapshot().requested, true);
+    assert.equal(f.captures.length, 0);
+    await f.screen.startSharing();
+    assert.equal(f.screen.snapshot().sharing, true);
 });
 
 it('a refused learner is not prompted again by repeated teacher viewing heartbeats', async t => {

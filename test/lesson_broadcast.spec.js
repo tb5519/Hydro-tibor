@@ -61,7 +61,7 @@ function fixture(t, options = {}) {
     });
     window.addEventListener('onebyone:lesson-share-state', (event) => states.push({ ...event.detail }));
     const dispatch = (name, lessonId = 'lesson-one', studentUid = 10, detail = {}) => {
-        window.dispatchEvent(new window.CustomEvent(`onebyone:lesson-share-${name}`, { detail: { lessonId, studentUid, ...detail } }));
+        window.dispatchEvent(new window.CustomEvent(`onebyone:lesson-share-${name}`, { detail: { lessonId, studentUid, mode: 'broadcast', ...detail } }));
     };
     const started = (sessionId = 'own-broadcast-123', studentUids = [10]) => controller.receive({ type: 'broadcast:started',
         sessionId, pageId: 'teacher-page-123', teacherUid: 2, teacherName: '唐老师', studentUids });

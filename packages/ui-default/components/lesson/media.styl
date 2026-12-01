@@ -54,6 +54,7 @@
   &__grid
     display: grid
     grid-template-columns: minmax(0, 1fr)
+    align-items: start
     gap: 1px
 
   &__content
@@ -66,6 +67,7 @@
     position: relative
     display: grid
     place-items: center
+    width: 100%
     aspect-ratio: 16 / 9
     overflow: hidden
     background: #243044
@@ -76,7 +78,7 @@
       width: 100%
       height: 100%
       max-width: none
-      object-fit: cover
+      object-fit: contain
 
     video, .lesson-media__preview
       transform: scaleX(-1)
@@ -382,83 +384,3 @@
 @media (prefers-reduced-motion: reduce)
   .lesson-media
     transition: none
-
-// Device prompts belong to the lesson tab, even when the video tiles live in PiP.
-.lesson-device-guides
-  position: fixed
-  z-index: 2147483010
-  inset-block-start: unquote('max(8px, env(safe-area-inset-top))')
-  inset-inline-end: 10px
-  display: flex
-  align-items: flex-start
-  gap: 8px
-  max-width: calc(100vw - 20px)
-  max-height: calc(100vh - 16px)
-  max-height: calc(100dvh - 16px)
-  overflow-y: auto
-  overscroll-behavior: contain
-  border-radius: 12px
-  font: 14px/1.5 system-ui, sans-serif
-  color: #20354e
-  text-align: left
-  &[hidden], [hidden]
-    display: none !important
-  *, *::before, *::after
-    box-sizing: border-box
-
-.lesson-device-guide
-  position: relative
-  flex: 0 1 318px
-  width: 318px
-  max-width: 100%
-  padding: 13px 15px
-  border: 1px solid #b2c8e1
-  border-top: 4px solid #376ab0
-  border-radius: 12px
-  background: #fff
-  box-shadow: 0 6px 22px rgba(25, 54, 85, .2)
-
-  &__browser-arrow
-    position: absolute
-    top: 11px
-    left: 12px
-    width: 21px
-    height: 22px
-    fill: none
-    stroke: #376ab0
-    stroke-width: 11
-    stroke-linecap: round
-    stroke-linejoin: round
-
-  &__title
-    margin: 0 0 5px 26px
-    font: 700 16px/1.4 system-ui, sans-serif
-    color: #193956
-  &__copy, &__hint
-    margin: 5px 0
-    font: 400 13px/1.5 system-ui, sans-serif
-    color: #37516e
-  button
-    margin: 5px 6px 0 0
-    padding: 6px 10px
-    min-height: 34px
-    border: 1px solid #7e99b5
-    border-radius: 6px
-    background: #fff
-    color: #244361
-    font: 600 13px/1.45 system-ui,sans-serif
-    cursor: pointer
-  &__retry
-    background: #244f7b !important
-    color: white !important
-  button:focus-visible, summary:focus-visible
-    outline: 2px solid #24578e
-    outline-offset: 2px
-
-@media (max-width: 680px)
-  .lesson-device-guides
-    flex-direction: column
-    align-items: stretch
-  .lesson-device-guide
-    flex-basis: auto
-    width: unquote('min(360px, calc(100vw - 20px))')

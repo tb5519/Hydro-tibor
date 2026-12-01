@@ -86,6 +86,9 @@ test('only specified peer is subscribed, audio can suspend separately, and Safar
     }
     await tick();
     assert.equal(c.count('startRemoteVideo'), 2);
+    for (const [, playback] of c.calls.filter(([action]) => action === 'startRemoteVideo')) {
+        assert.equal(playback.option.fillMode, 'contain', 'the entire remote camera and desktop stay visible');
+    }
     assert.equal(c.count('muteRemoteAudio'), 1);
     assert.deepEqual(c.calls.find(([action]) => action === 'muteRemoteAudio').slice(1), ['student', false]);
     assert.deepEqual(videos, [['camera', true], ['screen', true]]);

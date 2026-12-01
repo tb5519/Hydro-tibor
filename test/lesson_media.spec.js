@@ -300,12 +300,12 @@ it('a revoked or absent camera never prompts on wake; permission changes or user
     assert.equal(f.streams.length, 2);
     permission = 'denied';
     f.streams[1].track.end(); await tick();
-    const help = f.window.document.querySelector('[data-lesson-device-permission=camera]');
-    assert.equal(help.dataset.state, 'blocked'); assert.equal(help.hidden, false);
+    assert.equal(f.window.document.querySelector('[data-lesson-device-permission]'), null);
+    assert.match(f.root.textContent, /摄像头权限未开启/);
     f.media.setConnected(false); f.media.setConnected(true);
     assert.equal(f.streams.length, 2);
     f.media.stop(); f.window.dispatchEvent(new f.window.Event('pageshow')); await tick();
-    assert.equal(f.streams.length, 2); assert.equal(help.hidden, true);
+    assert.equal(f.streams.length, 2); assert.equal(f.root.hidden, true);
 });
 
 it('a delayed OS permission check from a lost camera cannot reopen input in a later lesson', async t => {
@@ -905,10 +905,12 @@ it('video picture-in-picture composes the same processed teacher preview that is
     const f = fixture(t, { filteredBeauty: true, manualClock: true });
     f.window.HTMLCanvasElement.prototype.captureStream = () => ({ getTracks: () => [{ stop() {} }] });
     f.window.HTMLVideoElement.prototype.requestPictureInPicture = async () => {};
-    await f.media.start(lesson); f.media.setConnected(true); await tick(); f.advance(33);
     const preview = f.root.querySelector('[data-lesson-local-preview]');
+    preview.width = 320; preview.height = 240;
+    await f.media.start(lesson); f.media.setConnected(true); await tick(); f.advance(33);
     assert(f.draws.some(args => args[0] === preview && args[3] === 960 && args[4] === 540), 'outgoing JPEG uses the filtered source');
-    assert(f.draws.some(args => args[0] === preview && args[3] === 320 && args[4] === 180), 'the desktop composite uses that same filtered source');
+    assert(f.draws.some(args => args[0] === preview && args[1] === 40 && args[2] === 0 && args[3] === 240 && args[4] === 180),
+        'native PiP centers the complete 4:3 camera frame without stretching its width');
 });
 
 it('opens Safari video PiP when the standard API rejects the format and keeps an older close event out of a new window', async t => {
@@ -1191,18 +1193,15 @@ it('camera toggling never restarts permitted media and remote desktop pixels dis
     assert.equal(f.captures.length, 1); assert.equal(f.audioStarts, 1); assert.equal(f.streams[0].track.stopped, 0);
 });
 
-it('a learner can hear the teacher while the native entry screen picker is still open', async t => {
-    const f = fixture(t, { uid: lesson.studentUid, delayedScreen: true });
-    let listening = false;
-    f.audio.listen = async () => { listening = true; };
-    const entry = f.media.prepareEntryScreen(lesson);
-    const entering = f.media.start(lesson, undefined, entry); f.media.setConnected(true);
-    await tick();
-    assert.equal(listening, true); assert.equal(f.audioStarts, 0); assert.equal(f.captures.length, 0);
-    f.media.receive({ type: 'audio', uid: lesson.teacherUid, lessonId: lesson._id, streamId: 'teacher', seq: 1, data: 'guide' });
-    assert.deepEqual(f.audioFrames, [[1, 'guide']]);
-    f.resolveScreen(); await entering;
-    assert.equal(f.audioStarts, 1); assert.equal(f.captures.length, 1);
+it('entry starts camera and voice immediately and both stay active during a later native screen request', async t => {
+    const f = fixture(t, { uid: lesson.studentUid, delayedScreen: true }); await connectScreenFixture(f);
+    assert.equal(f.screenCaptures.length, 0); assert.equal(f.audioStarts, 1); assert.equal(f.captures.length, 1);
+    f.media.receive(screenMessage('screen-view', { watching: true }));
+    f.root.querySelector('[data-lesson-screen-share]').click();
+    assert.equal(f.screenCaptures.length, 1);
+    f.media.receive(screenMessage('audio', { seq: 1, data: 'teacher' }));
+    assert.deepEqual(f.audioFrames, [[1, 'teacher']]); assert.equal(f.streams[0].track.stopped, 0);
+    f.resolveScreen(); await tick(); assert.equal(f.audioStarts, 1); assert.equal(f.captures.length, 1);
 });
 
 it('a screen picker resolving after class exit cannot revive capture or retain its track', async t => {
@@ -1250,7 +1249,10 @@ for (const [browser, ua] of [['Safari', 'Version/18.4 Safari/605.1.15'], ['Chrom
             assert.match(help.textContent, /Safari 浏览器 → 设置 → 网站 → 屏幕共享/);
             assert.doesNotMatch(help.textContent, /设为「允许」/);
         }
-        options.screenDenied = false; share.click(); await tick();
+        options.screenDenied = false; share.click(); assert.equal(f.screenCaptures.length, 1);
+        f.media.receive(screenMessage('screen-view', { watching: false }));
+        f.media.receive(screenMessage('screen-view', { watching: true }));
+        share.click(); await tick();
         assert.equal(f.screenCaptures.length, 2); assert.equal(help.hidden, true); assert.equal(help.open, false);
         assert.equal(f.audio.ready, true); assert.equal(f.streams[0].track.stopped, 0);
         const teacher = fixture(t, { mac: ua, manualClock: true }); await connectScreenFixture(teacher);

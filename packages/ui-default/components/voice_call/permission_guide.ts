@@ -12,30 +12,6 @@ export interface VoicePermissionGuideOptions {
 
 let guideId = 0;
 
-// Keep device instructions in the document that owns the browser prompts, even
-// when the teacher moves the video panel to a desktop picture-in-picture window.
-export function mountLessonDeviceGuides(container: HTMLElement, retryAudio: () => void, retryCamera: () => void) {
-  const doc = container.ownerDocument;
-  const region = doc.createElement('section');
-  region.className = 'lesson-device-guides'; region.dataset.lessonDeviceGuides = '';
-  region.dataset.liveSharePrivate = ''; region.dataset.lessonUi = ''; region.hidden = true;
-  region.setAttribute('aria-label', '课堂设备授权'); doc.body.append(region);
-  const back = doc.createElement('button');
-  back.type = 'button'; back.className = 'lesson-device-guides-back'; back.hidden = true;
-  back.textContent = '回课堂页查看设备授权步骤'; container.append(back);
-  const returnToPage = () => { doc.defaultView?.focus(); region.querySelector<HTMLButtonElement>('.lesson-device-guide:not([hidden]) button:not([hidden])')?.focus(); };
-  back.addEventListener('click', returnToPage);
-  const refresh = () => {
-    region.hidden = !region.querySelector('.lesson-device-guide:not([hidden])');
-    back.hidden = region.hidden || container.ownerDocument === doc;
-  };
-  const microphone = mountVoicePermissionGuide(doc, { container: region, device: 'microphone', onRetry: retryAudio, onVisibility: refresh });
-  const camera = mountVoicePermissionGuide(doc, { container: region, device: 'camera', onRetry: retryCamera, onVisibility: refresh });
-  return { microphone, camera, refresh, dispose() {
-    microphone.dispose(); camera.dispose(); back.removeEventListener('click', returnToPage); back.remove(); region.remove();
-  } };
-}
-
 // The student can read these steps before Accept, and the teacher before Dial.
 // Neither opening the picker nor receiving a ring can request a microphone.
 export function mountVoicePermissionPreview(doc: Document) {

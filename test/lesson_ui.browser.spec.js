@@ -212,22 +212,24 @@ const watchScreen = (page, watching) => page.evaluate(flag => connections[0].del
     type: 'screen-view', lessonId: rows[0]._id, uid: rows[0].teacherUid, streamId: 'teacher-stream', watching: flag,
 }), watching);
 
-it('opens the screen picker in the learner guide confirmation and reuses the authorized track only when the teacher is watching', async t => {
+it('opens the native picker from the requested learner click and reuses the authorized track only while the teacher is watching', async t => {
     const { page, errors } = await fixture(t, { student: true, realMedia: true, lessons: [activeLesson()], holdMutation: true, peerOnline: true });
     const join = page.locator('[data-lesson-reminder-join]'); await join.waitFor();
     assert.deepEqual(await page.evaluate(() => [screenRequests.length, deviceTracks.length, messages.length]), [0, 0, 0]);
     await join.click(); await page.waitForFunction(() => !!window.releaseMutation);
     assert.equal(await page.evaluate(() => screenRequests.length), 0);
-    await page.locator('[data-permission-continue]').click();
+    assert.equal(await page.locator('[data-permission-walkthrough="screen"]').count(), 0);
+    await page.evaluate(() => { rows[0].studentJoined = true; releaseMutation({ lesson: rows[0] }); });
+    await page.waitForFunction(() => messages.some(m => m.type === 'video') && messages.some(m => m.type === 'audio'));
+    assert.equal(await page.evaluate(() => screenRequests.length), 0);
+    await watchScreen(page, true);
+    const share = page.locator('[data-lesson-screen-share]'); await share.waitFor();
+    assert.equal(await page.evaluate(() => screenRequests.length), 0);
+    await share.click();
     const calls = await page.evaluate(() => screenRequests);
     assert.equal(calls.length, 1); assert.equal(calls[0].activeClick, true); assert.equal(calls[0].joinRequested, true);
     assert.equal(calls[0].constraints.video.displaySurface, 'monitor'); assert.equal(calls[0].constraints.audio, false);
     await page.evaluate(() => selectScreen());
-    assert.deepEqual(await page.evaluate(() => [screenTrack.readyState, deviceTracks.length, messages.length]), ['live', 0, 0]);
-    await page.evaluate(() => { rows[0].studentJoined = true; releaseMutation({ lesson: rows[0] }); });
-    await page.waitForFunction(() => messages.some(m => m.type === 'video') && messages.some(m => m.type === 'audio'));
-    assert.equal(await page.evaluate(() => messages.some(m => m.type === 'screen')), false);
-    await watchScreen(page, true);
     await page.waitForFunction(() => messages.some(m => m.type === 'screen' && m.data.startsWith('data:image/jpeg;base64,')));
     await watchScreen(page, false);
     const count = await page.evaluate(() => messages.filter(m => m.type === 'screen').length);
@@ -241,16 +243,17 @@ it('opens the screen picker in the learner guide confirmation and reuses the aut
     assert.deepEqual(errors, []);
 });
 
-it('joins via the course card after screen consent is cancelled and leaves camera and microphone available', async t => {
+it('joins via the course card without desktop consent and keeps camera and voice available after cancelling a later request', async t => {
     const { page, errors } = await fixture(t, { student: true, realMedia: true, lessons: [activeLesson()], peerOnline: true });
     await page.getByRole('button', { name: '稍后提醒' }).click();
     await page.locator('[data-lesson-home] [data-lesson-join]').click();
-    await page.locator('[data-permission-continue]').click();
+    await page.waitForFunction(() => messages.some(m => m.type === 'audio') && messages.some(m => m.type === 'video'));
+    assert.equal(await page.evaluate(() => screenRequests.length), 0);
+    await watchScreen(page, true);
+    await page.locator('[data-lesson-screen-share]').click();
     assert.equal(await page.evaluate(() => screenRequests.length), 1);
     await page.evaluate(() => selectScreen('cancel'));
-    await page.waitForFunction(() => messages.some(m => m.type === 'audio') && messages.some(m => m.type === 'video'));
-    await watchScreen(page, true);
-    await page.locator('[data-lesson-screen-share]').waitFor();
+    await page.waitForFunction(() => messages.some(m => m.type === 'screen-state' && m.state === 'declined'));
     assert.deepEqual(await page.evaluate(() => [screenRequests.length, messages.some(m => m.type === 'screen')]), [1, false]);
     await page.locator('[data-lesson-media-leave]').click();
     await page.locator('[data-lesson-exit-confirm]').click();
@@ -258,17 +261,17 @@ it('joins via the course card after screen consent is cancelled and leaves camer
     assert.deepEqual(errors, []);
 });
 
-it('releases a late screen selection when the learner leaves the classroom host before admission', async t => {
+it('does not touch the screen when the learner leaves before admission', async t => {
     const { page, errors } = await fixture(t, { student: true, realMedia: true, lessons: [activeLesson()], holdMutation: true });
     await page.locator('[data-lesson-reminder-join]').click();
     await page.waitForFunction(() => !!window.releaseMutation);
-    await page.locator('[data-permission-continue]').click();
+    assert.equal(await page.evaluate(() => screenRequests.length), 0);
     await page.evaluate(() => {
         window.dispatchEvent(new PageTransitionEvent('pagehide'));
-        selectScreen(); releaseMutation({ lesson: { ...rows[0], studentJoined: true } });
+        releaseMutation({ lesson: { ...rows[0], studentJoined: true } });
     });
-    await page.waitForFunction(() => window.mutationReplyDelivered && screenTrack.readyState === 'ended');
-    assert.deepEqual(await page.evaluate(() => [deviceTracks.length, connections.length, messages.length]), [0, 0, 0]);
+    await page.waitForFunction(() => window.mutationReplyDelivered);
+    assert.deepEqual(await page.evaluate(() => [screenRequests.length, deviceTracks.length, connections.length, messages.length]), [0, 0, 0, 0]);
     assert.deepEqual(errors, []);
 });
 
@@ -318,17 +321,17 @@ it('a teacher enters immediately, waits for learner consent, and switches sharin
         connections[0].deliver({ type: 'peer', online: true });
     });
     await page.waitForFunction(() => shareEvents.some(x => x.type.endsWith('share-start')));
-    assert.equal(await page.evaluate(() => shareEvents.find(x => x.type.endsWith('share-start')).detail.mode), 'broadcast');
+    assert.equal(await page.evaluate(() => shareEvents.find(x => x.type.endsWith('share-start')).detail.mode), 'assist');
     const starts = await page.evaluate(() => mediaStarts);
     const stops = await page.evaluate(() => mediaStops);
-    await page.getByRole('button', { name: '共享学员页面', exact: true }).click();
-    assert.equal(await page.evaluate(() => shareEvents.at(-1).detail.mode), 'assist');
-    await page.evaluate(() => { refreshLessons(); });
-    await page.waitForTimeout(100);
-    assert.equal(await page.getByRole('button', { name: '共享学员页面', exact: true }).getAttribute('aria-pressed'), 'true');
-    assert.equal(await page.evaluate(() => shareEvents.filter(x => x.type.endsWith('share-start')).length), 2);
     await page.getByRole('button', { name: '分享我的画面', exact: true }).click();
     assert.equal(await page.evaluate(() => shareEvents.at(-1).detail.mode), 'broadcast');
+    await page.evaluate(() => { refreshLessons(); });
+    await page.waitForTimeout(100);
+    assert.equal(await page.getByRole('button', { name: '分享我的画面', exact: true }).getAttribute('aria-pressed'), 'true');
+    assert.equal(await page.evaluate(() => shareEvents.filter(x => x.type.endsWith('share-start')).length), 2);
+    await page.getByRole('button', { name: '共享学员页面', exact: true }).click();
+    assert.equal(await page.evaluate(() => shareEvents.at(-1).detail.mode), 'assist');
     assert.equal(await page.evaluate(() => mediaStarts), starts);
     assert.equal(await page.evaluate(() => mediaStops), stops);
     await page.evaluate(() => connections[0].deliver({ type: 'peer', online: false }));

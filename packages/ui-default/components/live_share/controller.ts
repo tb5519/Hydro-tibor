@@ -352,7 +352,7 @@ export function installLiveShare(config: LiveShareConfig, options: {
     if (lessonLink && !lessonLink.cancelled && (viewing || room)) {
       const participant = viewing?.studentUid ?? (room?.studentUids?.length === 1 ? room.studentUids[0] : undefined);
       if (participant === lessonLink.studentUid) window.dispatchEvent(new CustomEvent('onebyone:lesson-share-state', {
-        detail: { lessonId: lessonLink.lessonId, state: 'active', mode: viewing ? 'assist' : 'broadcast' },
+        detail: { lessonId: lessonLink.lessonId, state: switching ? 'pending' : 'active', mode: switching?.mode ?? (viewing ? 'assist' : 'broadcast') },
       }));
     }
   }
@@ -823,8 +823,8 @@ export function installLiveShare(config: LiveShareConfig, options: {
       }
     }
     if (message.type === 'error' || message.error) {
-      pendingStart = 0;
       const text = message.message || '共享连接暂时不可用，请稍后重试';
+      reportLessonStartError(pendingStart, text); pendingStart = 0;
       if (rosterList) { rosterList.replaceChildren(el('p', 'live-share-empty', text)); }
       else if (viewing) setStatus(text, true);
       if (/permission|forbidden|expired|scope/i.test(message.code || message.error || '')) {
@@ -876,6 +876,7 @@ export function installLiveShare(config: LiveShareConfig, options: {
     });
     ws.addEventListener('close', (event: CloseEvent) => {
       if (socket !== ws || disposed) return;
+      reportLessonStartError(pendingStart, '连接中断，正在重新连接学员页面…');
       ready = false; socket = null; pendingStart = 0; clearInterval(pulseTimer); clearTimeout(pageRetryTimer); connected(false);
       // A copied or restored window can miss the initial BroadcastChannel claim.
       // Only a confirmed identity collision changes this live document's tab id.
@@ -894,6 +895,12 @@ export function installLiveShare(config: LiveShareConfig, options: {
     });
     ws.addEventListener('error', () => { /* close drives reconnection and visible state. */ });
   }
+  function reportLessonStartError(studentUid: number, message: string) {
+    if (!lessonLink || lessonLink.cancelled || lessonLink.studentUid !== studentUid || viewing || broadcast?.active) return;
+    window.dispatchEvent(new CustomEvent('onebyone:lesson-share-state', {
+      detail: { lessonId: lessonLink.lessonId, state: 'error', message },
+    }));
+  }
   async function chooseStudent(studentUid: number, selectedTabId?: string, skipWait = false) {
     if (broadcast?.active) { broadcast.showMessage('请先结束分享，再协助学员。'); return; }
     if (!ready) {
@@ -911,7 +918,8 @@ export function installLiveShare(config: LiveShareConfig, options: {
       if (disposed || pendingStart !== studentUid) return;
       if (!send({ type: 'start', studentUid, mode: 'assist', ...(selectedTabId ? { tabId: selectedTabId } : {}) })) throw new Error('offline');
     } catch {
-      pendingStart = 0;
+      if (pendingStart !== studentUid) return;
+      reportLessonStartError(studentUid, '暂时无法连接学员页面，正在重试…'); pendingStart = 0;
       rosterList?.replaceChildren(el('p', 'live-share-empty', '连接准备失败，请稍后重试。'));
     }
   }
@@ -983,7 +991,7 @@ export function installLiveShare(config: LiveShareConfig, options: {
     const participant = viewing?.studentUid ?? (broadcast?.teacherRoom?.studentUids?.length === 1 ? broadcast.teacherRoom.studentUids[0] : undefined);
     const same = lessonLink?.lessonId === detail.lessonId && !lessonLink.cancelled;
     if (!same) lessonLink = { lessonId: detail.lessonId, studentUid: detail.studentUid, owns: !current };
-    const target = detail.mode === 'assist' ? 'assist' : 'broadcast';
+    const target = detail.mode === 'broadcast' ? 'broadcast' : 'assist';
     if (current && participant !== detail.studentUid) {
       event.stopImmediatePropagation();
       window.dispatchEvent(new CustomEvent('onebyone:lesson-share-state', { detail: {

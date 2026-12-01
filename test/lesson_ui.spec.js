@@ -184,17 +184,17 @@ it('an accepted unfinished lesson resumes on another classroom page without a ne
     const row = makeLesson({ status: 'active', teacherJoined: false, studentJoined: false, startAt: new Date(initialNow - 60000).toISOString() });
     const copiedTabId = 'a'.repeat(32);
     const f = await fixture(t, { lessons: [row], resumeLessonId: row._id, pageDomain: 'C0002', copiedTabId, peerOnline: true,
-        savedHint: { lessonId: row._id, apiUrl: '/d/C0001/lesson', socketUrl: '/d/C0001/lesson/conn', mode: 'assist' } });
+        savedHint: { lessonId: row._id, apiUrl: '/d/C0001/lesson', socketUrl: '/d/C0001/lesson/conn', mode: 'broadcast' } });
     await f.advance();
     assert.equal(f.mediaStarts, 1); assert.equal(f.desktopReservations.length, 0);
     assert.equal(f.sockets[0].url, 'wss://onebyone.test/d/C0001/lesson/conn');
     assert(f.requests.some(item => item.url === '/d/C0002/lesson/resume'));
     assert.notEqual(f.requests.find(item => item.url.endsWith('/resume')).body.tabId, copiedTabId, 'a copied session tab must get a fresh owner identity');
     assert.equal(f.requests.some(item => ['create', 'join'].includes(item.body?.operation)), false);
-    assert.equal(f.document.querySelectorAll('.lesson-mode-button')[1].getAttribute('aria-pressed'), 'true');
-    assert.equal(f.shareEvents.at(-1).detail.mode, 'assist');
+    assert.equal(f.document.querySelectorAll('.lesson-mode-button')[0].getAttribute('aria-pressed'), 'true');
+    assert.equal(f.shareEvents.at(-1).detail.mode, 'broadcast');
     f.window.dispatchEvent(new f.window.Event('onebyone:lesson-share-ready'));
-    assert.equal(f.shareEvents.at(-1).detail.mode, 'assist', 'late-loaded sharing receives an idempotent start');
+    assert.equal(f.shareEvents.at(-1).detail.mode, 'broadcast', 'late-loaded sharing receives an idempotent start');
     assert.equal(f.mediaStarts, 1);
 });
 
@@ -481,14 +481,14 @@ it('sharing waits for the invited learner, switches both directions without medi
     assert.equal(f.mediaStarts, 1); assert.equal(f.shareEvents.length, 0);
     const socket = f.sockets[0];
     f.rows[0].studentJoined = true; socket.deliver({ type: 'lesson', lesson: f.rows[0] }); socket.deliver({ type: 'peer', online: true });
-    assert.equal(f.shareEvents.at(-1).detail.mode, 'broadcast');
-    const [broadcast, assist] = f.document.querySelectorAll('.lesson-mode-button');
-    assist.click(); await settle();
     assert.equal(f.shareEvents.at(-1).detail.mode, 'assist');
+    const [broadcast, assist] = f.document.querySelectorAll('.lesson-mode-button');
+    broadcast.click(); await settle();
+    assert.equal(f.shareEvents.at(-1).detail.mode, 'broadcast');
     await f.refresh();
-    assert.equal(assist.getAttribute('aria-pressed'), 'true');
+    assert.equal(broadcast.getAttribute('aria-pressed'), 'true');
     assert.equal(f.shareEvents.filter(event => event.type.endsWith('share-start')).length, 2, 'polling never switches the chosen mode');
-    broadcast.click(); await settle(); assert.equal(f.shareEvents.at(-1).detail.mode, 'broadcast');
+    assist.click(); await settle(); assert.equal(f.shareEvents.at(-1).detail.mode, 'assist');
     assert.equal(f.mediaStarts, 1); assert.equal(f.mediaStops, 0);
     socket.deliver({ type: 'peer', online: false });
     assert.equal(f.shareEvents.filter(event => event.type.endsWith('share-stop')).length, 0);

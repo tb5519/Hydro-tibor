@@ -109,6 +109,25 @@ async function fixture(t) {
     };
 }
 
+test('opening a lesson without a saved direction attaches the student workspace and never publishes the teacher page', async (t) => {
+    const h = await fixture(t);
+    h.dispatch('start', null); await h.connect();
+    assert.equal(h.sent.filter(message => message.type === 'start' && message.mode === 'assist' && message.studentUid === 10).length, 1);
+    h.assist('learner-assistance-123', 1); await flush();
+    assert.equal(h.overlay, true); assert.equal(h.mirrors.length, 1);
+    assert.equal(h.sent.some(message => message.type === 'broadcast:start'), false);
+    assert.equal(h.sources.length, 0);
+});
+
+test('a learner workspace registering after the classroom can retry the same lesson request', async (t) => {
+    const h = await fixture(t);
+    h.dispatch('start', 'assist'); await h.connect();
+    h.deliver({ type: 'error', code: 'OFFLINE', message: '学员正在切换页面，请稍后重试。' });
+    assert.equal(h.states.at(-1).state, 'error'); assert.equal(h.states.at(-1).lessonId, 'lesson-one');
+    h.dispatch('start', 'assist'); await flush(); h.assist('learner-assistance-123', 1); await flush();
+    assert.equal(h.overlay, true); assert.equal(h.sources.length, 0);
+});
+
 test('a live lesson switches teacher demonstration to learner assistance and back on one stable connection', async (t) => {
     const h = await fixture(t);
     h.dispatch('start'); await h.connect();
@@ -116,6 +135,7 @@ test('a live lesson switches teacher demonstration to learner assistance and bac
     h.broadcast('teacher-demonstration-123'); await flush();
     assert.equal(h.sources.length, 1); assert.equal(h.overlay, false);
     h.dispatch('start', 'assist'); await flush();
+    assert.equal(h.states.at(-1).state, 'pending'); assert.equal(h.states.at(-1).mode, 'assist');
     assert.deepEqual(h.sent.filter((message) => message.type === 'switch').map(({ mode, studentUid }) => ({ mode, studentUid })), [{ mode: 'assist', studentUid: 10 }]);
     h.ended('broadcast:ended', 'teacher-demonstration-123', 2); h.assist('learner-assistance-123'); await flush();
     assert.equal(h.overlay, true); assert.equal(h.mirrors.length, 1);

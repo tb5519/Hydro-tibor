@@ -493,7 +493,6 @@ it('recovers both participants three times across real background/frozen tabs, t
     await teacher.locator('[data-lesson-screen-toggle]').click();
     await learner.bringToFront();
     await learner.locator('[data-lesson-screen-share]').click();
-    await learner.locator('[data-permission-continue]').click();
     assert(await learner.evaluate(() => screenCaptureTracks.length === 1 && screenCaptureTracks[0].readyState === 'live'));
     await teacher.waitForFunction(start => document.hidden && lastPlayableAt > start, Date.now(), eventually);
     // Chromium can defer image decoding in a background tab. Check a newly
@@ -519,9 +518,8 @@ it('recovers both participants three times across real background/frozen tabs, t
     assert.equal(peers.has(5), false);
     await allReleased(learner);
     await learner.locator('[data-lesson-home] [data-lesson-join]').click();
-    await learner.locator('[data-permission-continue]').click();
-    await learner.waitForFunction(() => deviceTracks.filter(track => track.readyState === 'live').length === 2
-        && screenCaptureTracks.length === 2 && screenCaptureTracks[1].readyState === 'live', null, eventually);
+    await learner.waitForFunction(() => deviceTracks.filter(track => track.readyState === 'live').length === 2, null, eventually);
+    assert.equal(await learner.evaluate(() => screenCaptureTracks.length), 1, 'rejoining must not open a screen picker');
     assert(await learner.evaluate(() => originalTracks.every(track => track.readyState === 'ended') && screenCaptureTracks[0].readyState === 'ended'));
     assert.equal(actions.filter(item => item.operation === 'join' && item.uid === 5).length, 1);
     await teacher.bringToFront();
@@ -615,7 +613,6 @@ it('limits a complex whole-screen stream beside camera and audio on one ordered 
     const { teacher, learner, link, frames, screenFrames, audioTimes, errors, deliver } = await fixture(t, { complexScreen: true });
     await teacher.locator('[data-lesson-screen-toggle]').click();
     await learner.locator('[data-lesson-screen-share]').click();
-    await learner.locator('[data-permission-continue]').click();
     await teacher.waitForFunction(() => {
         const screen = document.querySelector('[data-lesson-remote-screen]');
         return !screen.hidden && screen.complete && screen.naturalWidth > 0;
@@ -685,7 +682,6 @@ for (const desktopTeacher of [false, true]) {
         await learner.bringToFront();
         await teacher.waitForFunction(() => document.hidden, null, until);
         await learner.locator('[data-lesson-screen-share]').click();
-        await learner.locator('[data-permission-continue]').click();
         try {
             await teacher.waitForFunction(desktop => {
                 const view = window.documentPictureInPicture?.window;
@@ -823,7 +819,6 @@ for (const [webkitUid, label, texturedDesktop] of screenPairs) it(`two live brow
     });
     await teacher.locator('[data-lesson-screen-toggle]').click();
     await learner.locator('[data-lesson-screen-share]').click();
-    await learner.locator('[data-permission-continue]').click();
     async function waitForWidth(width) {
         try { await teacher.waitForFunction(w => visibleScreenFrames.some(f => f.w >= w), width, { timeout: 25000 }); }
         catch (error) {
@@ -923,7 +918,7 @@ it('shows near-30-fps detached motion at 1080p, recovers dropped screen deltas, 
         };
     });
     await teacher.locator('[data-lesson-screen-toggle]').click();
-    await learner.locator('[data-lesson-screen-share]').click(); await learner.locator('[data-permission-continue]').click();
+    await learner.locator('[data-lesson-screen-share]').click();
     await teacher.waitForFunction(() => document.querySelector('[data-lesson-remote-screen]')?.naturalWidth);
     assert(!screenFrames.some(f => f.codec));
     await teacher.locator('[data-lesson-screen-float]').click();
@@ -1002,7 +997,7 @@ for (const webkitUid of sharpScreenPairs) it(`keeps fine print and live motion v
     });
     await learner.evaluate(() => { window.holdScreenStill = true; });
     await teacher.locator('[data-lesson-screen-toggle]').click();
-    await learner.locator('[data-lesson-screen-share]').click(); await learner.locator('[data-permission-continue]').click();
+    await learner.locator('[data-lesson-screen-share]').click();
     await teacher.waitForFunction(() => document.querySelector('[data-lesson-remote-screen]')?.naturalWidth > 0);
     await teacher.locator('[data-lesson-screen-float]').click();
     await waitForSharpScreen(teacher, link, screenFrames, errors);
@@ -1144,7 +1139,6 @@ it('keeps complete full-resolution files on the teacher screen while alternating
     await learner.evaluate(() => { window.holdScreenStill = true; });
     await teacher.locator('[data-lesson-screen-toggle]').click();
     await learner.locator('[data-lesson-screen-share]').click();
-    await learner.locator('[data-permission-continue]').click();
     await teacher.waitForFunction(() => document.querySelector('[data-lesson-remote-screen]')?.naturalWidth);
     await teacher.locator('[data-lesson-screen-float]').click();
     await waitForSharpScreen(teacher, link, screenFrames, errors);
@@ -1260,7 +1254,7 @@ const detailPairs = [[undefined, false], [undefined, true], ...(process.env.LESS
 for (const [webkitUid, nativeCamera] of detailPairs) it(`reads 14 px code in the detached screen and updates it on a constrained shared link (WebKit: ${webkitUid || 'none'}, VP8: ${nativeCamera})`, async t => {
     const { teacher, learner, link, screenFrames, audioTimes, errors } = await fixture(t, { screenModes: true, screenTiles: true, complexScreen: true, webkitUid, nativeCamera });
     await teacher.locator('[data-lesson-screen-toggle]').click();
-    await learner.locator('[data-lesson-screen-share]').click(); await learner.locator('[data-permission-continue]').click();
+    await learner.locator('[data-lesson-screen-share]').click();
     await teacher.waitForFunction(() => document.querySelector('[data-lesson-remote-screen]')?.naturalWidth > 0);
     await teacher.locator('[data-lesson-screen-float]').click();
     const detail = teacher.locator('.lesson-screen-view__picture canvas');

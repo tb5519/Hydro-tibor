@@ -125,7 +125,7 @@ export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
       delete r.playing[kind]; return;
     }
     if (previous === view) return;
-    const config = { ...id, view, option: { fillMode: kind === 'screen' ? 'contain' : 'cover' } };
+    const config = { ...id, view, option: { fillMode: 'contain' } };
     if (previous) await r.client.updateRemoteVideo(config); else await r.client.startRemoteVideo(config);
     r.playing[kind] = view;
   };
