@@ -3,7 +3,7 @@ import { BSON } from 'mongodb';
 import type { Context } from '../context';
 import {
     authorizeRelay, checkShareOrigin, LIVE_SHARE_MAX_BYTES, LiveShareError, ShareRateLimit, ShareSession,
-    sessionRole, sharePage, validateRelayData, validateShareMessage,
+    sessionRole, shareId, sharePage, validateRelayData, validateShareMessage,
 } from '../lib/live_share';
 import { createDesktopTrtcTicket, readLessonMediaConfig } from '../lib/lesson_trtc';
 import { broadcastDrawing, validateBroadcastMessage, validateBroadcastRelay } from '../lib/teacher_broadcast';
@@ -317,7 +317,8 @@ export class LiveShareConnectionHandler extends ConnectionHandler {
                 if (!this.peer.desktop || config.provider !== 'trtc') throw new LiveShareError('UNAVAILABLE', '桌面分享暂时不可用，请刷新页面后重试。');
                 appId = config.sdkAppId;
             }
-            this.currentBroadcast = await broadcast.start(this.peer, payload.studentUids, emitLiveShare, Date.now(), appId, payload.requestId);
+            this.currentBroadcast = await broadcast.start(this.peer, payload.studentUids, emitLiveShare, Date.now(), appId, payload.requestId,
+                appId ? broadcast.desktopLoginHash(String(this.session._id)) : undefined);
             this.lastBroadcastAuthorization = 0;
             return;
         }
@@ -577,6 +578,39 @@ export class LiveShareConnectionHandler extends ConnectionHandler {
     }
 }
 
+export class DesktopPageExitHandler extends Handler {
+    async post() {
+        this.response.type = 'application/json';
+        this.response.addHeader('Cache-Control', 'private, no-store');
+        this.checkPriv(PRIV.PRIV_USER_PROFILE);
+        checkShareOrigin(this.request.headers.origin, this.request.host);
+        const site = this.request.headers['sec-fetch-site'];
+        if (site && site !== 'same-origin') throw new LiveShareError('ORIGIN', '请从当前平台结束桌面分享。');
+        await this.limitRate('assistant_desktop_exit', 60, 30);
+        const uid = this.user._id;
+        const login = this.session._id && await token.get(this.session._id, token.TYPE_SESSION);
+        if (this.session.sudoUid || !login || login.sudoUid || login.uid !== uid || !(+login.expireAt > Date.now())
+            || (BigInt(login.scope ?? PERM.PERM_ALL) & PERM.PERM_EDIT_DOMAIN) !== PERM.PERM_EDIT_DOMAIN) {
+            throw new LiveShareError('FORBIDDEN', '当前登录不能结束桌面分享。');
+        }
+        const body = this.request.body;
+        if (!body || typeof body !== 'object' || Array.isArray(body) || !shareId(body.tabId) || !shareId(body.deviceId)
+            || Object.keys(body).some(key => !['tabId', 'deviceId', 'sessionId', 'requestId'].includes(key))
+            || (Object.hasOwn(body, 'sessionId') === Object.hasOwn(body, 'requestId'))
+            || !shareId(body.sessionId ?? body.requestId)) throw new LiveShareError('INVALID_MESSAGE', '桌面分享信息不完整。');
+        const scope = await share.teacherScope(uid, this.domain._id);
+        await broadcast.leaveDesktopPage(uid, scope.workspaceId, broadcast.desktopLoginHash(String(this.session._id)), body, emitLiveShare);
+        this.response.body = { ok: true };
+    }
+
+    async onerror(error: any) {
+        if (!(error instanceof LiveShareError)) return super.onerror(error);
+        this.response.status = error.code === 'INVALID_MESSAGE' ? 400 : 403;
+        this.response.type = 'application/json';
+        this.response.body = { code: error.code, message: error.message };
+    }
+}
+
 export async function injectLiveShare(handler: Handler) {
     if (handler.request.method.toUpperCase() !== 'GET' || handler.response.redirect || handler.response.status >= 400 || !handler.response.template
         || handler.user?._id <= 1 || !handler.user?.hasPriv(PRIV.PRIV_USER_PROFILE) || handler.session.sudoUid) return;
@@ -643,6 +677,7 @@ export async function injectLiveShare(handler: Handler) {
 }
 
 export function apply(ctx: Context) {
+    ctx.Route('assistant_desktop_stop', '/live-share/desktop-stop', DesktopPageExitHandler, PRIV.PRIV_USER_PROFILE);
     ctx.Connection('live_share_conn', '/live-share/conn', LiveShareConnectionHandler, PRIV.PRIV_USER_PROFILE);
     ctx.on('handler/after', injectLiveShare);
 }

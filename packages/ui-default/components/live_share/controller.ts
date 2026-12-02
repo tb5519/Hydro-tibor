@@ -185,6 +185,21 @@ export function installLiveShare(config: LiveShareConfig, options: {
     }
     socket.send(JSON.stringify(payload)); return true;
   }
+  function stopDesktopOnExit(id: { sessionId: string } | { requestId: string }) {
+    const url = new URL(config.socketUrl, location.href);
+    if (url.protocol === 'wss:') url.protocol = 'https:';
+    if (url.protocol === 'ws:') url.protocol = 'http:';
+    if (url.origin !== location.origin || !url.pathname.endsWith('/live-share/conn')) return;
+    url.pathname = url.pathname.replace(/\/conn$/, '/desktop-stop'); url.search = ''; url.hash = '';
+    const body = JSON.stringify({ ...id, tabId, deviceId });
+    // Browsers may discard the last WS frame on navigation. A same-origin
+    // beacon outlives the page and only revokes this tab's authenticated grant.
+    try {
+      if (navigator.sendBeacon?.(url.href, new Blob([body], { type: 'application/json' }))) return;
+    } catch { /* Fall back if the browser cannot queue a beacon. */ }
+    void fetch(url.href, { method: 'POST', keepalive: true, credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' }, body }).catch(() => {});
+  }
   function relay(session: Session, kind: string, data: any) {
     if (!ready || !assistActive || disposed || !session || (session !== viewing && session !== source)) return false;
     return send({ type: 'relay', sessionId: session.sessionId, pageId: session.pageId, kind, data });
@@ -1131,7 +1146,9 @@ export function installLiveShare(config: LiveShareConfig, options: {
   on(window, 'onebyone:page-loading', pageLoading);
   on(window, 'onebyone:page-change', pageChanged);
   on(window, 'pagehide', () => {
-    // Keep the server's short reconnect grace across a student's navigation.
+    // Queue the desktop stop on the open socket before tearing down presence.
+    // The other sharing modes keep their reconnect grace across navigation.
+    broadcast?.pageHide();
     preservePending(true);
     suspended = true; clearTimeout(reconnectTimer); ready = false; connected(false); socket?.close();
     updateLocalDrawing();
@@ -1167,7 +1184,7 @@ export function installLiveShare(config: LiveShareConfig, options: {
   } catch { /* A single-tab browser can work without BroadcastChannel. */ }
   const identityTimer = window.setTimeout(() => { identityReady = true; if (shouldConnect) connect(); }, tabChannel ? 80 : 0);
   disposers.push(() => clearTimeout(identityTimer));
-  broadcast = installBroadcastController(config, { send, connect, reconnect: () => {
+  broadcast = installBroadcastController(config, { send, connect, stopDesktopOnExit, reconnect: () => {
     ready = false; connected(false);
     if (socket) socket.close(); else connect();
   }, pageId: () => pageId, sourceReady: () => contentReady, ready: () => ready,

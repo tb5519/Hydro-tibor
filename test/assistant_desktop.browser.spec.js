@@ -1,6 +1,8 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
+const http = require('node:http');
+const { WebSocketServer } = require('ws');
 const path = require('node:path');
 const { before, after, it } = require('node:test');
 const { build } = require('esbuild');
@@ -25,7 +27,7 @@ after(() => Promise.all(Object.values(engines).map(engine => engine.close())));
 
 // Use the production classroom TRTC adapter; its SDK boundary sends the original
 // captured video over a local browser-to-browser connection without paid cloud time.
-function setupBrowser(uid) {
+function setupBrowser({ uid, navigationTest }) {
     const teacher = uid === 2;
     const state = window.probe = { picked: [], devices: 0, joined: [], profiles: [], pageAdapters: 0, stopped: 0 };
     const pc = window.pc = new RTCPeerConnection({ iceServers: [] });
@@ -85,6 +87,14 @@ function setupBrowser(uid) {
         pageGrant: teacher ? undefined : 'quiz-view-grant', socketUrl: '/live-share/conn' }, {
         getDesktopSdk: async () => sdk, loadBroadcastAdapters: unexpectedPageShare,
         socketFactory() {
+            if (navigationTest && teacher) {
+                const ws = new WebSocket('ws://' + location.host + '/live-share/conn');
+                window.deliver = packet => ws.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(packet) }));
+                const send = ws.send.bind(ws);
+                ws.send = data => { if (data !== 'ping') outgoing.push(JSON.parse(data)); send(data); };
+                window.disconnect = () => ws.close();
+                return ws;
+            }
             const socket = new EventTarget();
             socket.readyState = WebSocket.CONNECTING;
             window.deliver = packet => socket.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(packet) }));
@@ -113,19 +123,50 @@ async function description(page, offer) {
     }, offer);
 }
 
-const scenarios = [['chromium', 'chromium'], ...(process.env.LESSON_MAC_BROWSERS === '1'
-    ? [['chromium', 'webkit'], ['webkit', 'chromium']] : [])];
-for (const [publisher, viewer] of scenarios) it(`${publisher}/${viewer}: shares a teacher desktop with one learner from the assistant alone`, { timeout: 45000 }, async t => {
-    const pages = []; const errors = [];
+const scenarios = [['chromium', 'chromium'], ['chromium', 'chromium', true], ...(process.env.LESSON_MAC_BROWSERS === '1'
+    ? [['chromium', 'webkit'], ['webkit', 'chromium'], ['webkit', 'chromium', true]] : [])];
+for (const [publisher, viewer, navigationTest = false] of scenarios) it(navigationTest
+    ? `${publisher}: navigating after reconnect dismisses the player even when its final websocket notification is dropped`
+    : `${publisher}/${viewer}: shares a teacher desktop with one learner from the assistant alone`, { timeout: 45000 }, async t => {
+    const pages = []; const errors = []; const wire = [];
+    let origin = 'https://assistant.test';
+    let targetSession;
+    const beacons = [];
+    const html = '<!doctype html><meta charset="utf-8"><button data-teacher-desktop-open>分享整个屏幕</button><input value="未完成的练习">';
+    if (navigationTest) {
+        const server = http.createServer((req, res) => {
+            if (req.url !== '/live-share/desktop-stop' || req.method !== 'POST') {
+                res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(html); return;
+            }
+            let body = '';
+            req.on('data', chunk => { body += chunk; });
+            req.on('end', () => {
+                const packet = JSON.parse(body); beacons.push(packet); res.writeHead(204).end();
+                if (packet.sessionId === targetSession) {
+                    void pages[1].evaluate(id => deliver({ type: 'broadcast:ended', sessionId: id }), targetSession);
+                }
+            });
+        });
+        const sockets = new WebSocketServer({ server });
+        sockets.on('connection', ws => ws.on('message', raw => {
+            if (String(raw) === 'ping') { ws.send('pong'); return; }
+            const msg = JSON.parse(String(raw)); wire.push(msg);
+            if (msg.type === 'hello') ws.send(JSON.stringify({ type: 'ready', desktop: true, uid: 2, canTeach: true }));
+            // Model a dropped final websocket notification: only the same-origin
+            // HTTP stop may dismiss the learner's player when the teacher navigates.
+        }));
+        await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+        origin = 'http://127.0.0.1:' + server.address().port;
+        t.after(() => { sockets.clients.forEach(ws => ws.terminate()); sockets.close(); server.close(); });
+    }
     for (const [index, engine] of [publisher, viewer, viewer].entries()) {
         const page = await engines[engine].newPage({ viewport: { width: 1152, height: 720 } });
         t.after(() => page.close()); pages.push(page);
         page.on('pageerror', error => errors.push(error.message));
-        await page.route('https://assistant.test/**', route => route.fulfill({ contentType: 'text/html',
-            body: '<!doctype html><meta charset="utf-8"><button data-teacher-desktop-open>分享整个屏幕</button><input value="未完成的练习">' }));
-        await page.goto('https://assistant.test/d/C0001/');
+        if (!navigationTest) await page.route(origin + '/**', route => route.fulfill({ contentType: 'text/html', body: html }));
+        await page.goto(origin + '/d/C0001/');
         await page.addStyleTag({ content: css }); await page.addScriptTag({ content: bundle });
-        await page.evaluate(setupBrowser, [2, 5, 8][index]);
+        await page.evaluate(setupBrowser, { uid: [2, 5, 8][index], navigationTest });
     }
     const [teacher, student, other] = pages;
     await teacher.exposeFunction('notifyViewer', () => student.evaluate(() => announceScreen()));
@@ -192,12 +233,24 @@ for (const [publisher, viewer] of scenarios) it(`${publisher}/${viewer}: shares 
     assert.deepEqual([target.picked.length, unrelated.picked.length, unrelated.joined.length], [0, 0, 0]);
     assert.equal(await other.locator('[data-lesson-teacher-desktop]:visible').count(), 0);
     assert.equal(await student.locator('.teacher-broadcast-overlay').count(), 0);
-    if (publisher === viewer) {
+    if (publisher === viewer || navigationTest) {
         await teacher.evaluate(() => disconnect());
         await teacher.waitForFunction(() => probe.stopped > 0 && outgoing.filter(m => m.type === 'hello').length === 2);
         await teacher.evaluate(p => deliver(p), messages[0]);
         await teacher.waitForFunction(() => probe.profiles.length === 2 && probe.joined.length === 2);
         assert.equal(await teacher.evaluate(() => probe.picked.length), 2, 'a transient reconnect reuses the active grant');
+    }
+    if (navigationTest) {
+        targetSession = sessionId;
+        assert(!wire.some(p => p.type === 'broadcast:stop' && p.sessionId === sessionId), 'reconnecting did not end the share');
+        assert.equal(beacons.length, 0, 'a transient disconnect did not ask to close the room');
+        await teacher.goto(origin + '/outside-the-assistant');
+        await student.locator('[data-lesson-teacher-desktop]').waitFor({ state: 'hidden', timeout: 4000 });
+        assert(wire.some(p => p.type === 'broadcast:stop' && p.sessionId === sessionId), 'server received stop on the original socket');
+        const { tabId, deviceId } = wire.find(p => p.type === 'hello');
+        assert.deepEqual(beacons, [{ sessionId, tabId, deviceId }], 'HTTP stop survives destruction of the capture page');
+        assert.deepEqual(errors, []);
+        return;
     }
     const leaving = viewer === 'webkit' ? student : teacher;
     if (leaving === student) await student.getByRole('button', { name: '结束观看' }).click();

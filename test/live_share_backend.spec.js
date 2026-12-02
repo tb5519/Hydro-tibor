@@ -589,18 +589,20 @@ describe('teacher broadcast protocol and multi-learner isolation', () => {
 });
 
 describe('assistant desktop sharing', () => {
+    let run = 0;
     async function start() {
+        const requestId = `desktop-share-${++run}`;
         const teacher = connection(2); const viewer = connection(10); const other = connection(11); const secondTab = connection(10);
         await hello(teacher, 2, { desktop: true, url: '', pageGrant: undefined });
         await hello(viewer, 10, { desktop: true, activate: true });
         await hello(other, 11, { desktop: true }); await hello(secondTab, 10, { tabId: 'different-student-tab' });
         await teacher.instance.message({ type: 'list' }); await settle();
         assert(teacher.sent.find(m => m.type === 'students').students.find(s => s.uid === 10).desktop);
-        await teacher.instance.message({ type: 'broadcast:start', mode: 'desktop', studentUids: [10], requestId: 'desktop-share-1' });
+        await teacher.instance.message({ type: 'broadcast:start', mode: 'desktop', studentUids: [10], requestId });
         await settle();
         const started = teacher.sent.find(m => m.type === 'broadcast:desktop-started');
         assert(started, JSON.stringify(teacher.sent.map(({type, code}) => ({type, code}))));
-        return { teacher, viewer, other, secondTab, started };
+        return { teacher, viewer, other, secondTab, started, requestId };
     }
 
     function permissions(ticket) {
@@ -611,9 +613,9 @@ describe('assistant desktop sharing', () => {
     }
 
     it('issues personal screen-only credentials to the selected learner and teacher from a private teacher page', async () => {
-        const { teacher, viewer, other, secondTab, started } = await start();
+        const { teacher, viewer, other, secondTab, started, requestId } = await start();
         const view = viewer.sent.find(m => m.type === 'broadcast:desktop-view');
-        assert.equal(started.requestId, 'desktop-share-1'); assert.deepEqual([...view.studentUids], [10]);
+        assert.equal(started.requestId, requestId); assert.deepEqual([...view.studentUids], [10]);
         assert.equal(started.trtc.peerUserId, view.trtc.userId); assert.equal(started.trtc.strRoomId, view.trtc.strRoomId);
         assert.equal(permissions(started.trtc), 67); assert.equal(permissions(view.trtc), 131);
         const room = await broadcasts.rooms.findOne({ _id: started.sessionId });
@@ -632,7 +634,7 @@ describe('assistant desktop sharing', () => {
             await teacher.instance.message(message);
             assert.equal(teacher.sent.at(-1).code, message.type === 'switch' ? 'INVALID_SWITCH' : 'INVALID_BROADCAST');
         }
-        await teacher.instance.message({ type: 'broadcast:start', mode: 'desktop', studentUids: [10], requestId: 'desktop-share-1' });
+        await teacher.instance.message({ type: 'broadcast:start', mode: 'desktop', studentUids: [10], requestId });
         await settle();
         assert.equal(teacher.sent.at(-1).sessionId, room._id); assert.equal(await broadcasts.rooms.countDocuments({}), 1);
     });
@@ -652,6 +654,77 @@ describe('assistant desktop sharing', () => {
         assert.equal(await broadcasts.rooms.countDocuments({ active: true }), 0);
         await reconnected.instance.message({ type: 'broadcast:desktop-ticket', sessionId });
         assert.equal(reconnected.sent.at(-1).code, 'STALE_SESSION');
+    });
+
+    function pageExit(body, { uid = 2, login = 'login-' + uid, origin = 'https://school.test' } = {}) {
+        const handler = Object.assign(new handlers.DesktopPageExitHandler(), {
+            response: { addHeader() {} }, checkPriv() {}, limitRate() {}, user: { _id: uid }, session: { _id: login },
+            domain: { _id: 'class-a' }, request: { body, host: 'school.test', headers: { origin } },
+        });
+        return handler.post();
+    }
+    const teacherPage = { tabId: 'tab-2-testing', deviceId: 'device-2-testing' };
+    it('ends the exact teacher share on page exit even without its WebSocket, preserving every other identity', async () => {
+        const { teacher, viewer, started } = await start();
+        const body = { ...teacherPage, sessionId: started.sessionId };
+        const active = () => broadcasts.rooms.countDocuments({ _id: body.sessionId, active: true });
+        await teacher.instance.cleanup(); assert.equal(await active(), 1, 'network disconnect alone does not finish');
+        await assert.rejects(pageExit(body, { origin: 'https://different.test' }), errorCode('ORIGIN'));
+        await assert.rejects(pageExit(body, { uid: 10 }), errorCode('FORBIDDEN'));
+        logins.set('different-login', { ...logins.get('login-2') });
+        await pageExit(body, { login: 'different-login' }); await pageExit(body, { uid: 3 });
+        await pageExit({ ...body, tabId: 'another-owner-tab' }); await pageExit({ ...body, deviceId: 'another-device-id' });
+        assert.equal(await active(), 1);
+        await pageExit(body); await pageExit(body); await settle();
+        assert.equal(await active(), 0); assert.equal(await model.occupancy.countDocuments({}), 0);
+        assert.equal(viewer.sent.filter(m => m.type === 'broadcast:ended' && m.sessionId === body.sessionId).length, 1);
+    });
+
+    it('honors a pending exit before and after the same desktop start, including duplicate deliveries', async () => {
+        const teacher = connection(2); const viewer = connection(10);
+        await hello(teacher, 2, { desktop: true }); await hello(viewer, 10, { desktop: true });
+        const request = { type: 'broadcast:start', mode: 'desktop', studentUids: [10], requestId: 'pending-pagehide' };
+        await pageExit({ ...teacherPage, requestId: request.requestId });
+        await teacher.instance.message(request); await settle();
+        assert.equal(teacher.sent.at(-1).code, 'STALE_SESSION'); assert.equal(await model.occupancy.countDocuments({}), 0);
+        assert(!viewer.sent.some(m => m.type === 'broadcast:desktop-view'));
+
+        request.requestId = 'start-before-pagehide';
+        await teacher.instance.message(request); await settle();
+        assert.equal(await broadcasts.rooms.countDocuments({ active: true }), 1);
+        await pageExit({ ...teacherPage, requestId: request.requestId }); await pageExit({ ...teacherPage, requestId: request.requestId });
+        assert.equal(await broadcasts.rooms.countDocuments({ active: true }), 0);
+        await assert.rejects(pageExit({ ...teacherPage, requestId: request.requestId, sessionId: 'another-session' }), errorCode('INVALID_MESSAGE'));
+    });
+
+    it('coalesces concurrent starts across independent workers without losing the teacher or viewer slot', async () => {
+        const teacher = await peer(2, { desktop: true }); await peer(10, { desktop: true }); await peer(11, { desktop: true });
+        const requestId = 'same-gesture-in-two-workers';
+        const args = [teacher, [10], () => {}, Date.now(), testTrtcConfig.sdkAppId, requestId, broadcasts.desktopLoginHash('login-2')];
+        const [first, retry] = await Promise.all([broadcasts.start(...args), broadcasts.start(...args)]);
+        assert.equal(first._id, retry._id); assert.equal(await model.occupancy.countDocuments({ roomId: first._id }), 2);
+        assert(await model.currentTransport(first));
+        await assert.rejects(broadcasts.start(teacher, [11], ...args.slice(2)), errorCode('STALE_SESSION'));
+        assert.equal(await model.occupancy.countDocuments({ roomId: first._id }), 2);
+        await Promise.all([pageExit({ ...teacherPage, requestId }), pageExit({ ...teacherPage, sessionId: first._id })]);
+        assert.equal(await broadcasts.rooms.countDocuments({ active: true }), 0);
+        assert.equal(await model.occupancy.countDocuments({}), 0);
+    });
+
+    it('aborts the original and duplicate start if pagehide arrives while acquiring the selected slots', async () => {
+        const teacher = await peer(2, { desktop: true }); await peer(10, { desktop: true });
+        const req = 'closing-in-flight-gesture';
+        // Hold the owner between its first slot and activation. Duplicate starts must not claim their own slots.
+        const update = model.occupancy.findOneAndUpdate.bind(model.occupancy);
+        let reached, unblock;
+        const started = new Promise(resolve => { reached = resolve; }); const resume = new Promise(resolve => { unblock = resolve; });
+        model.occupancy.findOneAndUpdate = async (...params) => { reached(); await resume; return update(...params); };
+        const args = [teacher, [10], () => {}, Date.now(), testTrtcConfig.sdkAppId, req, broadcasts.desktopLoginHash('login-2')];
+        const owner = broadcasts.start(...args); await started;
+        const waiting = broadcasts.start(...args); const results = Promise.allSettled([owner, waiting]);
+        try { await pageExit({ ...teacherPage, requestId: req }); } finally { unblock(); model.occupancy.findOneAndUpdate = update; }
+        for (const outcome of await results) { assert.equal(outcome.status, 'rejected'); assert.equal(outcome.reason.code, 'STALE_SESSION'); }
+        assert.equal(await broadcasts.rooms.countDocuments({ active: true }), 0); assert.equal(await model.occupancy.countDocuments({}), 0);
     });
 
     it('rejects multiple viewers, incompatible old pages and stale learner membership', async () => {
@@ -1488,7 +1561,8 @@ describe('live share websocket integration', () => {
 
     it('injects a page-bound learner grant only after an authorized rendered GET response', async () => {
         const router = new Router();
-        handlers.apply({ Connection: (name, route) => router.ws(route, undefined, name), on() {} });
+        handlers.apply({ Connection: (name, route) => router.ws(route, undefined, name),
+            Route(name, route) { assert.equal(name, 'assistant_desktop_stop'); assert.equal(route, '/live-share/desktop-stop'); }, on() {} });
         const make = (uid, path = '/d/class-a/p/1000') => ({
             user: { _id: uid, hasPriv: () => true }, domain: rooms[0], session: {}, UiContext: {},
             request: { method: 'get', originalPath: path }, context: { request: { querystring: 'tid=contest' } },

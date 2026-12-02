@@ -12,6 +12,7 @@ export interface BroadcastBridge {
   send(message: any): boolean;
   connect(): void;
   reconnect(): void;
+  stopDesktopOnExit?(id: { sessionId: string } | { requestId: string }): void;
   pageId(): string;
   sourceReady?(): boolean;
   ready(): boolean;
@@ -717,17 +718,18 @@ export function installBroadcastController(config: LiveShareConfig, bridge: Broa
     if ((event.target as Element)?.closest?.('[data-teacher-broadcast-open]')) { event.preventDefault(); open(); }
   };
   const pageHide = () => {
+    const closing = source && room?.mode === 'desktop' ? { sessionId: room.sessionId }
+      : picking?.sent ? { requestId: picking.requestId } : null;
     if (picking) { cancelSelection(); closePicker(); }
     if (room?.mode === 'desktop') stopSharing();
+    if (closing) bridge.stopDesktopOnExit?.(closing);
   };
-  // Notify the selected viewer before the outer presence controller closes its socket.
-  window.addEventListener('pagehide', pageHide, true);
   const resize = () => fit();
   document.addEventListener('click', click); window.addEventListener('resize', resize);
   window.addEventListener('onebyone:lesson-share-start', lessonStart);
   window.addEventListener('onebyone:lesson-share-stop', lessonStop);
   return {
-    receive, setConnected, wantsConnection, open, showMessage, authenticationLost, stopSharing,
+    receive, setConnected, wantsConnection, open, showMessage, authenticationLost, stopSharing, pageHide,
     rejectLessonStart(sessionId: string) {
       // Retire an acknowledgement without invoking begin(), even after a
       // direction switch has already removed the original broadcast room.
@@ -748,6 +750,6 @@ export function installBroadcastController(config: LiveShareConfig, bridge: Broa
       updateState('正在切换页面…');
     },
     get active() { return !!room || pending; },
-    dispose() { disposed = true; window.removeEventListener('pagehide', pageHide, true); cancelSelection(); pending = false; clearTimeout(pendingTimer); clearTimeout(flashTimer); clearTimeout(lessonTimer); lessonShare = null; flash?.remove(); closePicker(); clearRoom(); presence?.dispose(); document.removeEventListener('click', click); window.removeEventListener('resize', resize); window.removeEventListener('onebyone:lesson-share-start', lessonStart); window.removeEventListener('onebyone:lesson-share-stop', lessonStop); },
+    dispose() { disposed = true; cancelSelection(); pending = false; clearTimeout(pendingTimer); clearTimeout(flashTimer); clearTimeout(lessonTimer); lessonShare = null; flash?.remove(); closePicker(); clearRoom(); presence?.dispose(); document.removeEventListener('click', click); window.removeEventListener('resize', resize); window.removeEventListener('onebyone:lesson-share-start', lessonStart); window.removeEventListener('onebyone:lesson-share-stop', lessonStop); },
   };
 }

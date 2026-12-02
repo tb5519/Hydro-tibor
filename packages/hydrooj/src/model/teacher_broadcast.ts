@@ -1,4 +1,6 @@
+import { createHash } from 'node:crypto';
 import { clearTimeout, setTimeout } from 'timers';
+import { setTimeout as delay } from 'node:timers/promises';
 import { LIVE_SHARE_RECONNECT_MS, LiveShareError, ShareConnection } from '../lib/live_share';
 import { BROADCAST_MAX_STUDENTS } from '../lib/teacher_broadcast';
 import db from '../service/db';
@@ -8,7 +10,7 @@ export interface BroadcastViewer { uid: number; tabId: string; deviceId: string;
 export interface BroadcastRoom extends ShareConnection {
     _id: string; teacherUid: number; teacherTabId: string; teacherDeviceId: string; teacherName: string;
     workspaceId: string; domainId: string; pageId: string; viewers: BroadcastViewer[]; studentUids: number[];
-    mode?: 'desktop'; requestId?: string; trtcSdkAppId?: number;
+    mode?: 'desktop'; requestId?: string; trtcSdkAppId?: number; teacherLoginHash?: string; starting?: boolean;
     active: boolean; revision: number; lastSnapshotAt?: Date; createdAt: Date; expiresAt: Date;
 }
 declare module '../service/db' { interface Collections { 'live.broadcast.room': BroadcastRoom } }
@@ -80,7 +82,37 @@ export async function requestSnapshot(room: BroadcastRoom, emit: Emit, now = Dat
         pendingSnapshots.set(room._id, timer);
     }
 }
-export async function start(teacher: share.SharePresence, uids: number[], emit: Emit, now = Date.now(), desktopAppId?: number, requestId?: string) {
+export function desktopLoginHash(sessionId: string) {
+    return createHash('sha256').update(sessionId).digest('hex');
+}
+
+function desktopSessionId(teacherUid: number, tabId: string, deviceId: string, loginHash: string, requestId: string) {
+    return createHash('sha256').update(JSON.stringify(['teacher-desktop', teacherUid, tabId, deviceId, loginHash, requestId])).digest('hex').slice(0, 48);
+}
+
+/** Browser exit can reach a different worker before its start WebSocket frame commits. Reserving the
+ * same unguessable id as an already-ended room makes either arrival order safe, using the existing TTL. */
+export async function leaveDesktopPage(uid: number, workspaceId: string, loginHash: string,
+    body: { tabId: string; deviceId: string; sessionId?: string; requestId?: string }, emit: Emit) {
+    const id = body.sessionId || desktopSessionId(uid, body.tabId, body.deviceId, loginHash, body.requestId);
+    if (body.requestId) {
+        const now = Date.now();
+        try {
+            await rooms.updateOne({ _id: id }, { $setOnInsert: { teacherUid: uid, teacherTabId: body.tabId, teacherDeviceId: body.deviceId,
+                mode: 'desktop', teacherLoginHash: loginHash, workspaceId, requestId: body.requestId, active: false,
+                createdAt: new Date(now), expiresAt: new Date(now + LIVE_SHARE_RECONNECT_MS) } }, { upsert: true });
+        } catch (error) {
+            if (error.code !== 11000) throw error; // A simultaneous start reserved the same id.
+        }
+        // If a start already owns the id but hasn't acquired its participant slots, revoke its activation.
+        await rooms.updateOne({ _id: id, starting: true }, { $unset: { starting: '' } });
+    }
+    const room = await rooms.findOne({ _id: id, active: true, mode: 'desktop', teacherUid: uid, teacherTabId: body.tabId,
+        teacherDeviceId: body.deviceId, teacherLoginHash: loginHash, workspaceId });
+    if (room) await end(room, '老师已关闭桌面分享页面。', emit);
+}
+
+export async function start(teacher: share.SharePresence, uids: number[], emit: Emit, now = Date.now(), desktopAppId?: number, requestId?: string, loginHash?: string) {
     await apply();
     if (!teacher.canTeach || (desktopAppId ? !teacher.desktop : !teacher.url)) throw new LiveShareError('UNSUPPORTED_PAGE', '请在可分享的教学页面开启分享模式。');
     if ((desktopAppId && uids?.length !== 1) || !Array.isArray(uids) || !uids.length || uids.length > BROADCAST_MAX_STUDENTS
@@ -101,30 +133,52 @@ export async function start(teacher: share.SharePresence, uids: number[], emit: 
         viewers.push({ uid, tabId: student.tabId, deviceId: student.deviceId, domainId: student.domainId, name: pair.student.name });
     }
     await rooms.updateMany({ active: true, expiresAt: { $lte: new Date(now) } }, { $set: { active: false } });
-    if (desktopAppId && requestId) {
-        const previous = await rooms.findOne({ teacherUid: teacher.uid, requestId, mode: 'desktop' });
-        if (previous) {
-            if (!previous.active || role(previous, teacher) !== 'teacher' || previous.studentUids[0] !== uids[0]
-                || !await share.currentTransport(previous)) throw new LiveShareError('STALE_SESSION', '上一次桌面分享已经结束。');
-            await notify(previous, emit, now);
-            return previous;
-        }
-    }
+    const id = desktopAppId && requestId
+        ? desktopSessionId(teacher.uid, teacher.tabId, teacher.deviceId, loginHash, requestId) : share.opaqueShareId();
     const old = await rooms.findOne({ teacherUid: teacher.uid, active: true });
-    if (old) throw new LiveShareError('BUSY', '你已在分享中，请先结束当前分享。');
+    if (old && old._id !== id) throw new LiveShareError('BUSY', '你已在分享中，请先结束当前分享。');
     // Rooms created before the shared occupancy table was introduced still count.
     if (await share.sessions.findOne({ active: true, expiresAt: { $gt: new Date(now) }, $or: [
         { teacherUid: { $in: [teacher.uid, ...uids] } }, { studentUid: { $in: [teacher.uid, ...uids] } },
     ] })) throw new LiveShareError('BUSY', '老师或学员正在共享中，请先结束当前连接。');
-    const room: BroadcastRoom = { _id: share.opaqueShareId(), teacherUid: teacher.uid, teacherTabId: teacher.tabId,
-        ...(desktopAppId && { mode: 'desktop', trtcSdkAppId: desktopAppId }), ...(requestId && { requestId }),
+    const room: BroadcastRoom = { _id: id, teacherUid: teacher.uid, teacherTabId: teacher.tabId,
+        ...(desktopAppId && { mode: 'desktop', trtcSdkAppId: desktopAppId, teacherLoginHash: loginHash }), ...(requestId && { requestId }),
         teacherDeviceId: teacher.deviceId, teacherName: scope.name, workspaceId: teacher.workspaceId,
         domainId: teacher.domainId, pageId: teacher.pageId, viewers, studentUids: [...uids], active: true, revision: 0,
         createdAt: new Date(now), expiresAt: new Date(now + LIVE_SHARE_RECONNECT_MS) };
     room.connectionId = room._id; room.connectionVersion = 0;
-    await share.claimParticipants('broadcast', room._id, [teacher.uid, ...uids], now);
-    try { await share.bindTransport(room); await rooms.insertOne(room); } catch (error) {
+    const reserve = !!(desktopAppId && requestId);
+    if (reserve) {
+        // Only one worker may acquire or release this request's participant slots. Duplicates follow its result.
+        let claimed = false;
+        try {
+            const result = await rooms.updateOne({ _id: id }, { $setOnInsert: { ...room, active: false, starting: true } }, { upsert: true });
+            claimed = !!result.upsertedCount;
+        } catch (error) { if (error.code !== 11000) throw error; }
+        if (!claimed) {
+            for (let attempt = 0; attempt < 40; attempt++) {
+                const previous = await rooms.findOne({ _id: id });
+                if (!previous || role(previous, teacher) !== 'teacher' || previous.studentUids?.[0] !== uids[0]) break;
+                if (previous.active && await share.currentTransport(previous)) {
+                    await notify(previous, emit, now);
+                    return previous;
+                }
+                if (!previous.starting) break;
+                await delay(50);
+            }
+            throw new LiveShareError('STALE_SESSION', '上一次桌面分享已结束或正在重连。');
+        }
+    }
+    try {
+        await share.claimParticipants('broadcast', room._id, [teacher.uid, ...uids], now);
+        await share.bindTransport(room);
+        if (reserve) {
+            const result = await rooms.updateOne({ _id: id, starting: true }, { $set: { active: true }, $unset: { starting: '' } });
+            if (!result.modifiedCount) throw new LiveShareError('STALE_SESSION', '桌面分享页面已关闭。');
+        } else await rooms.insertOne(room);
+    } catch (error) {
         await share.releaseParticipants(room._id);
+        if (reserve) await rooms.updateOne({ _id: id, starting: true }, { $unset: { starting: '' } });
         if (error.code === 11000) throw new LiveShareError('BUSY', '老师或学员已经在分享中。');
         throw error;
     }
