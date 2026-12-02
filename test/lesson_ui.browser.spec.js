@@ -200,9 +200,10 @@ it('an invitation already active when a learner logs in shows the central join c
     await page.waitForFunction(() => document.querySelector('.lesson-reminder')?.open);
     assert.match(await page.locator('.lesson-reminder').textContent(), /老师邀请你上课/);
     assert.equal(await page.evaluate(() => mediaStarts), 0);
-    await page.getByRole('button', { name: '稍后提醒' }).click();
+    assert.deepEqual(await page.locator('.lesson-reminder button').allTextContents(), ['上课']);
+    await page.keyboard.press('Escape');
     await page.evaluate(() => { refreshLessons(); });
-    assert.equal(await page.locator('.lesson-reminder').isVisible(), false);
+    assert.equal(await page.locator('.lesson-reminder').isVisible(), true);
     assert.equal(await page.evaluate(() => mediaStarts), 0);
     assert.deepEqual(errors, []);
 });
@@ -244,7 +245,7 @@ it('opens the native picker from the requested learner click and reuses the auth
 });
 
 it('joins via the course card without desktop consent and keeps camera and voice available after cancelling a later request', async t => {
-    const { page, errors } = await fixture(t, { student: true, realMedia: true, lessons: [activeLesson()], peerOnline: true });
+    const { page, errors } = await fixture(t, { student: true, realMedia: true, lessons: [{ ...activeLesson(), status: 'scheduled' }], peerOnline: true });
     await page.getByRole('button', { name: '稍后提醒' }).click();
     await page.locator('[data-lesson-home] [data-lesson-join]').click();
     await page.waitForFunction(() => messages.some(m => m.type === 'audio') && messages.some(m => m.type === 'video'));
@@ -255,6 +256,7 @@ it('joins via the course card without desktop consent and keeps camera and voice
     await page.evaluate(() => selectScreen('cancel'));
     await page.waitForFunction(() => messages.some(m => m.type === 'screen-state' && m.state === 'declined'));
     assert.deepEqual(await page.evaluate(() => [screenRequests.length, messages.some(m => m.type === 'screen')]), [1, false]);
+    assert.equal(await page.locator('.lesson-session').isVisible(), false, 'the learner has no separate bottom classroom menu');
     await page.locator('[data-lesson-media-leave]').click();
     await page.locator('[data-lesson-exit-confirm]').click();
     await page.waitForFunction(() => requests.some(r => r.body?.operation === 'leave') && deviceTracks.every(t => t.readyState === 'ended'));
@@ -324,6 +326,9 @@ it('a teacher enters immediately, waits for learner consent, and switches sharin
     assert.equal(await page.evaluate(() => shareEvents.find(x => x.type.endsWith('share-start')).detail.mode), 'assist');
     const starts = await page.evaluate(() => mediaStarts);
     const stops = await page.evaluate(() => mediaStops);
+    assert.equal(await page.locator('.lesson-session').isVisible(), false, 'the teacher has no persistent classroom menu');
+    await page.locator('[data-lesson-open]').click();
+    assert.equal(await page.locator('.lesson-picker .lesson-session').isVisible(), true);
     await page.getByRole('button', { name: '分享我的画面', exact: true }).click();
     assert.equal(await page.evaluate(() => shareEvents.at(-1).detail.mode), 'broadcast');
     await page.evaluate(() => { refreshLessons(); });
@@ -363,6 +368,7 @@ it('classroom media stays in the host across content navigation and the next cla
     } })));
     assert.deepEqual(await page.evaluate(() => ({ mediaStarts, mediaStops, connection: connections.length })), before);
     assert.equal(await page.evaluate(() => requests.some(x => x.url === '/d/C0002/lesson')), false);
+    await page.locator('[data-lesson-open]').click();
     await page.getByRole('button', { name: '离开课堂', exact: true }).click();
     await page.waitForFunction(() => requests.some(x => x.url === '/d/C0002/lesson'));
     const leave = await page.evaluate(() => requests.find(x => x.body?.operation === 'leave'));
@@ -466,17 +472,36 @@ it('a teacher can confirm ending a cross-domain old lesson while keeping the cur
     assert.equal(await page.locator('.lesson-session').isVisible(), true); assert.deepEqual(errors, []);
 });
 
+it('a returning learner explicitly rejoins the still-open class on each fresh page even after the teacher leaves', async t => {
+    const current = { ...activeLesson(), teacherJoined: false };
+    const { page, errors } = await fixture(t, { student: true, lessons: [current], resumeLessonId: current._id });
+    for (let visit = 0; visit < 2; visit++) {
+        if (visit) await page.reload();
+        const reminder = page.locator('.lesson-reminder');
+        await reminder.waitFor({ state: 'visible' });
+        assert.deepEqual(await reminder.getByRole('button').allTextContents(), ['上课']);
+        assert.deepEqual(await page.evaluate(() => [mediaStarts, connections.length, desktopReservations.length]), [0, 0, 0]);
+        await reminder.getByRole('button', { name: '上课', exact: true }).click();
+        await page.waitForFunction(() => mediaStarts === 1 && connections.length === 1);
+        assert.equal(await page.evaluate(() => requests.find(r => r.body?.operation === 'join').body.studentConfirmed), true);
+    }
+    assert.deepEqual(errors, []);
+});
+
 it('a previously joined class resumes from another classroom page and reloads without another invitation or desktop click', async t => {
     const current = lesson({ status: 'active', teacherJoined: true, studentJoined: true,
         startAt: new Date(now - 60000).toISOString() });
     const { page, errors } = await fixture(t, { lessons: [current], resumeLessonId: current._id, peerOnline: true });
     await page.waitForFunction(() => mediaStarts === 1 && mediaConnections.includes(true));
+    await page.locator('[data-lesson-open]').click();
     await page.getByRole('button', { name: '共享学员页面', exact: true }).click();
     await page.goto('https://lesson-ui.test/d/C0002/p');
     await page.waitForFunction(() => mediaStarts === 1 && mediaConnections.includes(true));
     assert.equal(await page.evaluate(() => startedLesson), current._id);
     assert.equal(await page.evaluate(() => connections[0].url), 'wss://lesson-ui.test/d/C0001/lesson/conn');
     assert.equal(await page.evaluate(() => desktopReservations.length), 0, 'automatic recovery never prepares a window without a click');
+    assert.equal(await page.locator('.lesson-session').isVisible(), false);
+    await page.locator('[data-lesson-open]').click();
     assert.equal(await page.getByRole('button', { name: '共享学员页面', exact: true }).getAttribute('aria-pressed'), 'true');
     assert.equal(await page.evaluate(() => requests.some(item => ['join', 'create'].includes(item.body?.operation))), false);
     const before = await page.evaluate(() => shareEvents.filter(item => item.type.endsWith('share-start')).length);
@@ -486,6 +511,8 @@ it('a previously joined class resumes from another classroom page and reloads wi
     await page.reload();
     await page.waitForFunction(() => mediaStarts === 1 && mediaConnections.includes(true));
     assert.equal(await page.evaluate(() => desktopReservations.length), 0);
+    assert.equal(await page.locator('.lesson-session').isVisible(), false);
+    await page.locator('[data-lesson-open]').click();
     assert.equal(await page.getByRole('button', { name: '共享学员页面', exact: true }).getAttribute('aria-pressed'), 'true');
     assert.deepEqual(errors, []);
 });
@@ -516,6 +543,7 @@ it('an offline teacher end is synchronized before page recovery and never reopen
         startAt: new Date(now - 60000).toISOString() });
     const { page, errors } = await fixture(t, { lessons: [current], resumeLessonId: current._id, peerOnline: true });
     await page.waitForFunction(() => mediaStarts === 1 && mediaConnections.includes(true));
+    await page.locator('[data-lesson-open]').click();
     await page.evaluate(() => { failFinish = true; });
     await page.getByRole('button', { name: '结束课堂', exact: true }).click();
     await page.waitForFunction(() => JSON.parse(localStorage.getItem('onebyone.lesson.recovery:2') || '{}').pending === 'end');

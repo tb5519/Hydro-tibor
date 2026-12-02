@@ -19,7 +19,7 @@ export function createScreenConsent(doc: Document, approve: (source: Window) => 
   dialog.setAttribute('aria-label', '老师请求查看你的整个屏幕');
   const css = doc.createElement('style'); css.textContent = style;
   const heading = doc.createElement('strong'); heading.textContent = '老师请求查看你的整个屏幕';
-  const message = doc.createElement('p'); message.textContent = '共享后，老师能看到你选中的屏幕。你可以随时停止。';
+  const message = doc.createElement('p'); message.textContent = '共享后，老师能看到你选中的屏幕。离开课堂时会自动停止，也可以在浏览器中停止共享。';
   const actions = doc.createElement('footer');
   const allow = doc.createElement('button'); allow.type = 'button'; allow.dataset.lessonScreenShare = '';
   allow.addEventListener('click', () => { if (doc.defaultView) approve(doc.defaultView); });

@@ -6,6 +6,7 @@ import { CAMERA_TARGET_FPS, LessonCameraFlow, LessonDisplayStats } from './camer
 import { createLessonCameraCodec } from './camera_codec';
 import { mountLessonScreen, SCREEN_INTERVAL } from './screen';
 import { mountLessonScreenView } from './screen_view';
+import { createTeacherScreen } from './teacher_screen';
 import { createScreenConsent } from './screen_consent';
 import { createLessonDirect } from './direct';
 import { createLessonTrtc, type TrtcTicket } from './trtc';
@@ -63,7 +64,7 @@ const PIP_STYLE = `
 .lesson-media__tile [data-lesson-rtc-camera] video{transform:none}
 .lesson-media__tile img[data-lesson-remote-screen]{object-fit:contain;transform:none;background:#0b1220}.lesson-media__tile.is-screen .lesson-media__name{max-width:calc(100% - 42px)}
 .lesson-media__name{z-index:2;max-width:calc(100% - 90px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.lesson-media__screen-consent{margin:6px 8px;padding:8px;border:1px solid #64748b;border-radius:8px;background:#1e293b;font-size:11px;line-height:1.5}.lesson-media__screen-consent strong{display:block;font-size:12px}.lesson-media__screen-consent p{margin:4px 0 6px;color:#cbd5e1}.lesson-media__screen-actions{display:flex;gap:5px;flex-wrap:wrap}.lesson-media__screen-actions button{border:1px solid #64748b;border-radius:6px;background:#334155;color:#f8fafc;padding:5px 7px;font:inherit;cursor:pointer}.lesson-media__screen-actions button:first-child{background:#4338ca}.lesson-media__screen-status{font-size:10px;line-height:1.5;margin:5px 10px;color:#cbd5e1}.lesson-media__icon[data-lesson-screen-toggle][aria-pressed="true"]{background:#4338ca}.lesson-media__icon[data-lesson-screen-stop]{background:#7f1d1de8;color:#fecaca}
+.lesson-media__screen-consent{margin:6px 8px;padding:8px;border:1px solid #64748b;border-radius:8px;background:#1e293b;font-size:11px;line-height:1.5}.lesson-media__screen-consent strong{display:block;font-size:12px}.lesson-media__screen-consent p{margin:4px 0 6px;color:#cbd5e1}.lesson-media__screen-actions{display:flex;gap:5px;flex-wrap:wrap}.lesson-media__screen-actions button{border:1px solid #64748b;border-radius:6px;background:#334155;color:#f8fafc;padding:5px 7px;font:inherit;cursor:pointer}.lesson-media__screen-actions button:first-child{background:#4338ca}.lesson-media__screen-status{font-size:10px;line-height:1.5;margin:5px 10px;color:#cbd5e1}.lesson-media__icon[data-lesson-screen-toggle][aria-pressed="true"]{background:#4338ca}
 .lesson-media__placeholder{color:#cbd5e1;font-size:12px;padding:16px;text-align:center}.lesson-media__name{position:absolute;bottom:5px;left:5px;border-radius:5px;background:#111827cc;padding:3px 6px;font-size:11px}
 .lesson-media__status{font-size:11px;color:#cbd5e1;padding:6px 10px;margin:0;line-height:1.5}.lesson-media__controls{position:relative;z-index:5;flex:1 0 auto;align-content:flex-start;align-items:flex-start;padding:8px;display:flex;gap:5px;flex-wrap:wrap;background:#111827;border-top:1px solid #34435b}
 .lesson-media__tile-controls{position:absolute;bottom:5px;right:5px;z-index:4;display:flex;gap:4px}.lesson-media__icon{display:grid;place-items:center;width:28px;height:28px;padding:5px;margin:0;border:1px solid #ffffff40;border-radius:7px;background:#111827db;color:#f8fafc;cursor:pointer}.lesson-media__icon svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}.lesson-media__icon[data-state="off"]{color:#fecaca;background:#7f1d1de8;border-color:#f8717180}.lesson-media__icon[data-state="on"] .lesson-media__icon-slash{display:none}.lesson-media__icon[aria-expanded="true"]{background:#4338ca}.lesson-media__icon:disabled{opacity:.55;cursor:wait}
@@ -74,6 +75,7 @@ const PIP_STYLE = `
 @media(min-aspect-ratio:3/2) and (min-width:320px){.lesson-media:not(.is-viewing-screen) .lesson-media__grid.has-two-pictures{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(min-width:320px){.is-viewing-screen.is-wide-screen .lesson-media__grid.has-two-pictures{grid-template-columns:repeat(2,minmax(0,1fr))}.is-wide-screen .lesson-media__grid.has-two-pictures>.lesson-screen-dock{grid-column:2}}
 .lesson-media.is-viewing-screen .lesson-media__controls{flex:0 0 auto;padding-block:4px}
+.lesson-teacher-share{display:block;width:100%;padding:4px 8px;margin:0;border:0;border-top:1px solid #40536b;background:#263b54;color:#eef6ff;font:600 12px/20px system-ui;cursor:pointer}.lesson-teacher-share[aria-pressed=true]{background:#22615c}
 [hidden]{display:none!important}.lesson-media__pip-composite{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
 `;
 
@@ -110,7 +112,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
   directVideo.style.transform = 'none'; directVideo.hidden = true; directVideo.dataset.lessonDirectCamera = '';
   remoteTile.insertBefore(directVideo, remoteName);
   const directAudio = el('audio'); directAudio.autoplay = true; root.append(directAudio);
-  const screenView = mountLessonScreenView(doc, remoteTile, expanded => screen?.setExpanded(expanded));
+  const screenView = mountLessonScreenView(doc, remoteTile, expanded => screen?.setExpanded(expanded), mark => screen?.sendMark(mark));
   function createScreenImage() {
     const image = screenView.picture.ownerDocument.createElement('img'); image.dataset.lessonRemoteScreen = ''; image.hidden = true;
     image.alt = '学员授权共享的整个电脑屏幕'; image.draggable = false; return image;
@@ -165,9 +167,6 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
   const screenToggle = el('button', 'lesson-media__icon'); screenToggle.type = 'button'; screenToggle.dataset.lessonScreenToggle = '';
   icon(screenToggle, 'M3 4h18v13H3zM12 17v4m-4 0h8');
   const remoteControls = el('div', 'lesson-media__tile-controls'); remoteControls.append(screenToggle); remoteTile.append(remoteControls);
-  const screenStop = el('button', 'lesson-media__icon'); screenStop.type = 'button'; screenStop.dataset.lessonScreenStop = '';
-  screenStop.title = '停止共享整个屏幕'; screenStop.setAttribute('aria-label', '停止共享整个屏幕');
-  icon(screenStop, 'M3 4h18v13H3zM12 17v4m-4 0h8M4 3l16 18'); tileControls.append(screenStop);
   const screenStatus = el('p', 'lesson-media__screen-status'); screenStatus.dataset.lessonScreenStatus = ''; screenStatus.setAttribute('role', 'status'); screenStatus.hidden = true;
   const desktop = control('重新打开悬浮窗', 'data-lesson-desktop'); desktop.hidden = true;
   const retry = control('重试设备', 'data-lesson-device-retry'); retry.hidden = true;
@@ -309,6 +308,41 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
   const captureCanvas = doc.createElement('canvas'); captureCanvas.width = VIDEO_WIDTH; captureCanvas.height = VIDEO_HEIGHT;
   let captureContext: CanvasRenderingContext2D | null = null;
   let screen: ReturnType<typeof mountLessonScreen> | undefined;
+  let supportsTeacherScreen = false;
+  let teacherShareVersion = 0;
+  let lastShareSignal = 0;
+  let stopRetries = 0;
+  const teacherCameraGroup = el('div');
+  const teacherDesktop = createTeacherScreen(doc, syncTeacherDesktop, () => {
+    closeDesktop(); win.focus(); teacherDesktop.button.focus();
+  });
+
+  function announceTeacherScreen() {
+    if (!supportsTeacherScreen || !connected || !peerOnline || !authoritativePeer || config.uid !== current?.teacherUid) return;
+    if (options.send({ type: 'teacher-screen', lessonId: current._id, targetStreamId: authoritativePeer, sharing: !!teacherDesktop.track })) {
+      lastShareSignal = Date.now();
+      if (!teacherDesktop.track && stopRetries) stopRetries--;
+    }
+  }
+  function needsCloudScreen() { return cloudScreenNeeded || !!teacherDesktop.track || teacherDesktop.receiving; }
+  function updateScreenRoom() {
+    if (provider !== 'trtc' || avTransport !== 'direct') return;
+    if (needsCloudScreen()) ensureCloud(); else closeCloud();
+  }
+  function bindTeacherDesktop(owner: NonNullable<typeof rtc>) {
+    if (!current || !supportsTeacherScreen) return;
+    const action = config.uid === current.teacherUid ? owner.setScreen(teacherDesktop.track)
+      : owner.setRemoteView('screen', teacherDesktop.receiving ? teacherDesktop.host : null);
+    void action.catch(error => rtcError(owner, error));
+  }
+  function syncTeacherDesktop() {
+    if (!current || disposed || !supportsTeacherScreen) return;
+    if (config.uid === current.teacherUid) { stopRetries = teacherDesktop.track ? 0 : 3; announceTeacherScreen(); }
+    const existing = rtc;
+    updateScreenRoom();
+    if (rtc && existing === rtc) bindTeacherDesktop(rtc);
+    render();
+  }
   const approveScreen = (source: Window) => { void screen?.startSharing(source); };
   const declineScreen = () => screen?.declineSharing();
   // The main classroom remains actionable even when the camera panel lives in a separate window.
@@ -320,8 +354,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     onCloudRoomNeeded(needed) {
       if (cloudScreenNeeded === needed) return;
       cloudScreenNeeded = needed;
-      if (provider !== 'trtc' || avTransport !== 'direct') return;
-      if (needed) ensureCloud(); else closeCloud();
+      updateScreenRoom();
     },
     send: options.send, canSendPicture: options.canSendScreen, onChange: () => { if (screen) render(); },
     displayDetail(canvas) {
@@ -460,20 +493,25 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     cloudCameraAvailable = false; cloudPlaybackBlocked = false; showPlaybackRetry();
     if (!direct) remoteReady = false;
     rtcCameraHost.hidden = true; rtcState = ''; rtcFailure = '';
-    screen?.setTrtcRemote(false);
+    screen?.setTrtcRemote(false); teacherDesktop.available(false);
   }
   function closeRtc() {
     win.clearTimeout(rtcGrace); rtcGrace = 0;
+    supportsTeacherScreen = false; teacherShareVersion = 0; lastShareSignal = 0; stopRetries = 0; teacherDesktop.reset();
     cloudScreenNeeded = false; cloudScreenTrack = null; cloudLocked = false; fallbackReason = ''; directLease = '';
     screen?.setTrtc(null); closeDirect(); closeCloud();
     beautyTrack?.stop(); beautyTrack = null; triedBeautyCapture = false; sentCamera = null;
   }
   const screenTransport = {
     setScreen(track: MediaStreamTrack | null) {
+      if (config.uid !== current?.studentUid) return Promise.resolve();
       cloudScreenTrack = track;
       return rtc?.setScreen(track) || Promise.resolve();
     },
-    setRemoteView(kind: 'screen', host: HTMLElement | null) { return rtc?.setRemoteView(kind, host) || Promise.resolve(); },
+    setRemoteView(kind: 'screen', host: HTMLElement | null) {
+      if (config.uid !== current?.teacherUid) return Promise.resolve();
+      return rtc?.setRemoteView(kind, host) || Promise.resolve();
+    },
   };
   function setupCloudMedia(owner: NonNullable<typeof rtc>) {
     const full = avTransport === 'trtc';
@@ -492,6 +530,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     if (!rtcTicket || !current) return;
     if (rtc) { if (renew) joinCloud(rtc, rtcTicket); return; }
     const owner = (options.trtcFactory || createLessonTrtc)({
+      screenPublisher: config.uid === current.teacherUid ? 'teacher' : 'student',
       onConnection(state) {
         if (rtc !== owner) return;
         rtcState = state;
@@ -503,7 +542,9 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
       },
       onRemoteVideo(kind, available) {
         if (rtc !== owner) return;
-        if (kind === 'screen') screen?.setTrtcRemote(available);
+        if (kind === 'screen') {
+          if (config.uid === current?.teacherUid) screen?.setTrtcRemote(available); else teacherDesktop.available(available);
+        }
         else {
           cloudCameraAvailable = available;
           if (avTransport === 'trtc' && !direct) { remoteReady = available; render(); }
@@ -513,7 +554,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
       onError(error) { rtcError(owner, error); },
     });
     rtc = owner; rtcState = 'connecting';
-    setupCloudMedia(owner);
+    setupCloudMedia(owner); bindTeacherDesktop(owner);
     if (cloudScreenNeeded && cloudScreenTrack?.readyState === 'live') {
       void owner.setScreen(cloudScreenTrack).catch(error => rtcError(owner, error));
     }
@@ -546,7 +587,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
       startDirect(routing.iceServers || []);
     } else if (routing || changed) switchToCloud();
     screen?.setTrtc(screenTransport);
-    if (avTransport === 'trtc' || cloudScreenNeeded) ensureCloud(!!existing);
+    if (avTransport === 'trtc' || needsCloudScreen()) ensureCloud(!!existing);
     render();
   }
   async function restoreOutput() {
@@ -693,6 +734,11 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     const cameraOn = !!cameraStream;
     localVideo.hidden = !cameraOn || beautyPreview; localPreview.hidden = !cameraOn || !beautyPreview; localPlaceholder.hidden = cameraOn;
     const isTeacher = !!current && config.uid === current.teacherUid;
+    const teacherButton = isTeacher && supportsTeacherScreen;
+    if (teacherButton && localTile.parentElement === grid) {
+      grid.insertBefore(teacherCameraGroup, localTile); teacherCameraGroup.append(localTile, teacherDesktop.button);
+    } else if (!teacherButton && teacherCameraGroup.parentElement === grid) teacherCameraGroup.replaceWith(localTile);
+    teacherDesktop.enable(teacherButton && connected && peerOnline);
     const screenState = screen!.snapshot();
     screenView.setDetail(!!detailCanvas || screenState.trtcVisible);
     const showingScreen = isTeacher && screenState.watching && (!!screenState.remoteSource || screenState.trtcVisible);
@@ -709,6 +755,11 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
       root.classList.toggle('is-wide-screen', !!pip && pip.innerWidth >= 320 && pip.innerWidth / pip.innerHeight >= 1.5);
     }
     root.classList.toggle('is-viewing-screen', watching);
+    if (observingDock !== watching) {
+      observingDock = watching;
+      if (watching) for (const node of [root, grid, header, controls, screenStatus, status, beautyControls]) dockObserver?.observe(node);
+      else dockObserver?.disconnect();
+    }
     screenView.update(isTeacher && screenState.watching, screenState.peerSharing, showingScreen, screenState.waitingForDetail, screenState.delayedDetail);
     remoteScreen.hidden = !showingScreen || !screenState.remoteSource;
     if (!remoteScreen.hidden) { if (remoteScreen.getAttribute('src') !== screenState.remoteSource) remoteScreen.src = screenState.remoteSource!; }
@@ -719,8 +770,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     const screenLabel = screenState.watching ? '停止查看学员屏幕' : '查看学员整个屏幕';
     screenToggle.title = screenLabel; screenToggle.setAttribute('aria-label', screenLabel);
     screenToggle.setAttribute('aria-pressed', String(screenState.watching));
-    screenStop.hidden = isTeacher || !screenState.sharing;
-    localTile.style.setProperty('--controls-space', isTeacher || screenState.sharing ? '102px' : '70px');
+    localTile.style.setProperty('--controls-space', isTeacher ? '102px' : '70px');
     remoteTile.style.setProperty('--controls-space', isTeacher ? '38px' : '6px');
     if (hasScreenRequest !== screenState.requested) {
       hasScreenRequest = screenState.requested;
@@ -753,7 +803,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     const inputStatus = inputPaused && !muted && !separateCallActive ? '麦克风暂时收不到声音，请检查耳机连接或系统的输入设备。' : '';
     const connectionStatus = fallbackReason || avTransport === 'trtc' && direct ? '直连不稳定，正在切换到腾讯课堂…'
       : direct && peerOnline && directState !== 'connected' ? '正在建立师生直连…' : rtc && avTransport === 'trtc' && rtcState !== 'connected' && !rtcFailure ? '正在连接腾讯课堂音视频…' : '';
-    status.textContent = [base, connectionStatus, rtcFailure, cameraFailure, audioFailure, inputStatus, desktopFailure, beautyFailure].filter(Boolean).join(' ');
+    status.textContent = [base, connectionStatus, teacherDesktop.error, rtcFailure, cameraFailure, audioFailure, inputStatus, desktopFailure, beautyFailure].filter(Boolean).join(' ');
     status.hidden = !status.textContent;
   }
   // Give the new desktop row its own space. If the OS limits the window, use
@@ -775,7 +825,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
       remaining -= row.getBoundingClientRect().height + parseFloat(style.marginTop || '0') + parseFloat(style.marginBottom || '0');
     }
     if (!beautyControls.hidden) remaining -= beautyControls.offsetHeight + 1;
-    remaining -= wide ? 1 : 2;
+    remaining -= (teacherCameraGroup.parentElement === grid ? teacherDesktop.button.offsetHeight : 0) + (wide ? 1 : 2);
     const desired = wide ? 2 * learner : teacher + 2 * learner;
     if (measureOnly) return Math.max(0, Math.ceil(desired - remaining));
     const self = wide ? 0 : Math.min(teacher, Math.max(Math.min(32, teacher), remaining - learner * 2));
@@ -909,6 +959,11 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
       context.fillStyle = '#111827cc'; context.fillRect(5, top + 154, Math.min(310, context.measureText(label).width + 12), 21);
       context.fillStyle = '#f8fafc'; context.fillText(label, 11, top + 169, 298);
     });
+    if (!isTeacher && !hasScreenRequest && (screen?.hasMarks() || teacherDesktop.receiving)) {
+      context.fillStyle = '#12283a'; context.fillRect(0, 0, 320, 34);
+      context.fillStyle = '#fff'; context.font = 'bold 14px sans-serif';
+      context.fillText(screen?.hasMarks() ? '老师在你的屏幕上做了标注，回到课堂查看' : '老师正在分享整个屏幕，回到课堂查看', 8, 22);
+    }
     if (hasScreenRequest) {
       context.fillStyle = '#12283a'; context.fillRect(0, 0, 320, 53);
       context.fillStyle = '#fff'; context.font = 'bold 16px sans-serif';
@@ -973,6 +1028,9 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
         }
         cancelDesktop(reservation); return;
       }
+      // Document PiP resizes asynchronously in its own window. The opener's
+      // ResizeObserver can pause after its observed nodes move to that document.
+      next.addEventListener('resize', () => { if (pip === next) screenLayout(); });
       pip = next; next.document.body.replaceChildren(root); root.classList.add('is-desktop'); startCaptureClock(next);
       desktopConsent = createScreenConsent(next.document, approveScreen, declineScreen, () => {
         closeDesktop(); win.focus(); pageConsent.focus();
@@ -1128,7 +1186,6 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     screenLayout();
     if (position && !pip) place(position);
   });
-  screenStop.addEventListener('click', () => screen?.stopSharing());
   beautyControls.addEventListener('keydown', event => {
     if (event.key === 'Escape') { event.preventDefault(); beautyExpanded = false; render(); resizeBeautyDesktop(false); beautyToggle.focus(); }
   });
@@ -1148,7 +1205,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
   retry.addEventListener('click', () => {
     if (!current || !connected) return;
     recoverCamera.clear(); recoverAudio.clear();
-    if (provider === 'trtc' && rtcTicket && rtcFailure) { closeCloud(); if (avTransport === 'trtc' || cloudScreenNeeded) ensureCloud(); }
+    if (provider === 'trtc' && rtcTicket && rtcFailure) { closeCloud(); if (avTransport === 'trtc' || needsCloudScreen()) ensureCloud(); }
     void Promise.all([startCamera(), startAudio()]);
   });
   leave.addEventListener('click', requestExit);
@@ -1170,6 +1227,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
   });
   const resize = () => { if (position && !pip) place(position); };
   win.addEventListener('resize', resize);
+  let observingDock = false;
   const dockObserver = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => {
     const host = root.ownerDocument.defaultView;
     if (!host || dockResizeFrame || screenView.dock.hidden) return;
@@ -1179,7 +1237,6 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
       if (position && !pip && !screenView.dock.hidden) place(position);
     });
   });
-  for (const node of [root, grid, header, controls, screenStatus, status, beautyControls]) dockObserver?.observe(node);
   function captureFrame() {
     const tick = win.performance.now();
     if (captureTimerWindow.document.hidden && tick - lastCameraTick < VIDEO_INTERVAL - 3) return;
@@ -1324,6 +1381,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     else remoteVideo.src = next.data;
   }
   const staleTimer = win.setInterval(() => {
+    if ((teacherDesktop.track || stopRetries) && Date.now() - lastShareSignal >= 4000) announceTeacherScreen();
     if (remoteAt && Date.now() - remoteAt > STALE_VIDEO_MS) {
       remoteReady = false; remoteVideo.removeAttribute('src'); remoteVideo.hidden = true; remotePlaceholder.hidden = false;
       remotePlaceholder.textContent = peerOnline ? '暂时没有收到新画面，正在等待…' : '等待对方加入'; remoteAt = 0; remotePending = false;
@@ -1366,19 +1424,29 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
       }
       if (message.type === 'peer') {
         peerOnline = !!message.online;
+        if (typeof message.teacherScreen === 'boolean') supportsTeacherScreen = provider === 'trtc' && message.teacherScreen;
+        if (!peerOnline || (message.streamId && authoritativePeer !== message.streamId)) {
+          teacherShareVersion = 0; teacherDesktop.receive(false);
+        }
         if (typeof message.cameraFlow === 'boolean') negotiatedFlow = message.cameraFlow;
         if (typeof message.cameraVp8 === 'boolean') supportsNativeCamera = message.cameraVp8;
-        screen?.setPeerOnline(peerOnline, message.streamId, message.screenFlow, message.screenModes, message.screenTiles, message.screenVp8, message.screenSharp, message.screenSnapshots);
+        screen?.setPeerOnline(peerOnline, message.streamId, message.screenFlow, message.screenModes, message.screenTiles, message.screenVp8, message.screenSharp, message.screenSnapshots, message.screenMarks);
         if (provider !== 'trtc' && (!peerOnline || (message.streamId && authoritativePeer !== message.streamId))) clearRemote();
         authoritativePeer = peerOnline ? message.streamId || authoritativePeer : '';
+        if (teacherDesktop.track || stopRetries) announceTeacherScreen();
         if (avTransport === 'direct') { direct?.setPeer(authoritativePeer || null); if (fallbackReason) requestCloud(); }
         render(); return;
       }
       const peerUid = config.uid === current.teacherUid ? current.studentUid : current.teacherUid;
       if (!connected || message.lessonId !== current._id || message.uid !== peerUid) return;
+      if (message.type === 'teacher-screen' && supportsTeacherScreen && config.uid === current.studentUid && peerOnline
+        && message.streamId === authoritativePeer && Number.isSafeInteger(message.version) && message.version > teacherShareVersion
+        && typeof message.sharing === 'boolean') {
+        teacherShareVersion = message.version; teacherDesktop.receive(message.sharing); return;
+      }
       if (message.type === 'av-signal' && avTransport === 'direct' && message.streamId === authoritativePeer
         && message.targetStreamId === directLease) { direct?.receive(message); return; }
-      if (['screen', 'screen-snapshot', 'screen-state', 'screen-view', 'screen-window'].includes(message.type)) { screen?.receive(message); return; }
+      if (['screen', 'screen-snapshot', 'screen-state', 'screen-view', 'screen-window', 'screen-mark'].includes(message.type)) { screen?.receive(message); return; }
       if (provider !== 'legacy') return;
       if (authoritativePeer && message.streamId !== authoritativePeer) return;
       if (negotiatedFlow && !peerOnline) return;
@@ -1468,7 +1536,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
       win.removeEventListener('pageshow', checkDevices); win.removeEventListener('focus', checkDevices);
       win.navigator.mediaDevices?.removeEventListener?.('devicechange', checkDevices);
       pageConsent.dispose(); desktopConsent?.dispose(); screen?.dispose();
-      dockObserver?.disconnect(); screenView.dispose(); nativeCamera.dispose();
+      dockObserver?.disconnect(); teacherDesktop.dispose(); screenView.dispose(); nativeCamera.dispose();
       stopCaptureClocks();
       win.clearInterval(staleTimer);
       win.removeEventListener('resize', resize); root.remove();

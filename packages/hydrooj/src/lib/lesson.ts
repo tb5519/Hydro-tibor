@@ -147,6 +147,24 @@ function validAvSignal(value: any) {
         && (c.usernameFragment == null || typeof c.usernameFragment === 'string' && c.usernameFragment.length <= 256);
 }
 
+/** Desktop ink is image space only. No DOM locators, CSS, or navigation commands. */
+function validScreenMark(mark: any) {
+    if (!mark || Object.keys(mark).some(k => !['width', 'height', 'packet'].includes(k))
+        || ![mark.width, mark.height].every(n => Number.isSafeInteger(n) && n > 0 && n <= 1280)) return false;
+    const p = mark.packet;
+    const coordinate = (n: number, max: number) => Number.isFinite(n) && n >= 0 && n <= max;
+    if (!p || typeof p !== 'object' || Array.isArray(p) || Object.keys(p).some(k => !['strokeId', 'sequence', 'phase', 'points', 'note'].includes(k))
+        || !lessonId(p.strokeId) || !Number.isSafeInteger(p.sequence) || p.sequence < 0 || p.sequence > 4096
+        || !['start', 'move', 'end', 'note', 'delete'].includes(p.phase) || (p.phase === 'start' && p.sequence !== 0)
+        || !Array.isArray(p.points) || p.points.length > 32 || (['start', 'move'].includes(p.phase) && !p.points.length)
+        || !p.points.every(a => Array.isArray(a) && a.length === 2 && coordinate(a[0], mark.width) && coordinate(a[1], mark.height))) return false;
+    if (p.phase !== 'note') return p.note === undefined && (p.phase !== 'delete' || p.points.length === 0);
+    const n = p.note;
+    return p.points.length === 0 && !!n && !Object.keys(n).some(k => !['text', 'x', 'y', 'width', 'height'].includes(k))
+        && typeof n.text === 'string' && n.text.length <= 1000 && coordinate(n.x, mark.width) && coordinate(n.y, mark.height)
+        && Number.isFinite(n.width) && n.width >= 36 && n.width <= 960 && Number.isFinite(n.height) && n.height >= 36 && n.height <= 800;
+}
+
 export function validateLessonMessage(value: any) {
     const invalid = () => { throw new LessonError('INVALID_MESSAGE', '课堂消息格式不正确。'); };
     if (!value || typeof value !== 'object' || Array.isArray(value)) invalid();
@@ -154,11 +172,13 @@ export function validateLessonMessage(value: any) {
         join: ['type', 'lessonId', 'tabId', 'trtc', 'p2p'], pulse: ['type', 'display'],
         'av-signal': ['type', 'lessonId', 'targetStreamId', 'attempt', 'kind', 'sdp', 'candidate', 'audio', 'video'],
         'av-fallback': ['type', 'lessonId', 'targetStreamId', 'reason'],
+        'teacher-screen': ['type', 'lessonId', 'targetStreamId', 'sharing'],
         video: ['type', 'lessonId', 'seq', 'data', 'ticket', 'codec', 'key', 'frame'],
         'camera-window': ['type', 'lessonId', 'seq', 'level', 'seen', 'codec', 'key'], audio: ['type', 'lessonId', 'seq', 'data', 'ticket'],
         'screen-window': ['type', 'lessonId', 'seq', 'level', 'seen', 'codec', 'key', 'repair'],
         screen: ['type', 'lessonId', 'seq', 'data', 'ticket', 'tile', 'codec', 'key', 'frame', 'sharp'],
         'screen-snapshot': ['type', 'lessonId', 'seq', 'data'],
+        'screen-mark': ['type', 'lessonId', 'targetStreamId', 'requestId', 'mark'],
         'screen-view': ['type', 'lessonId', 'watching', 'flow', 'mode', 'tiles', 'sharp', 'snapshots'],
         'screen-state': ['type', 'lessonId', 'state', 'flow', 'sharp', 'snapshots', 'requestId'],
     };
@@ -170,6 +190,9 @@ export function validateLessonMessage(value: any) {
             || d.duration < 25000 || d.duration > 90000 || d.longest > d.duration
             || d.frames > d.duration / 4 || d.stalls > d.duration / 250 + 1) invalid();
     }
+    if (value.type === 'teacher-screen' && (!lessonId(value.lessonId) || !lessonId(value.targetStreamId) || typeof value.sharing !== 'boolean')) invalid();
+    if (value.type === 'screen-mark' && (!lessonId(value.lessonId) || !lessonId(value.targetStreamId)
+        || !Number.isSafeInteger(value.requestId) || value.requestId <= 0 || !validScreenMark(value.mark))) invalid();
     if (value.type === 'join' && (!lessonId(value.lessonId) || !lessonId(value.tabId)
         || (value.trtc !== undefined && typeof value.trtc !== 'boolean')
         || (value.p2p !== undefined && typeof value.p2p !== 'boolean') || (value.p2p && !value.trtc))) invalid();
@@ -245,6 +268,7 @@ export class LessonRateLimit {
     private screenBytes = { tokens: 512 * 1024, at: 0 };
     private lastWindow = { 'camera-window': -Infinity, 'screen-window': -Infinity };
     private lastSnapshot = -Infinity;
+    private ink = { tokens: 45, at: 0 };
     private controls: number[] = [];
     private signals: { at: number; length: number }[] = [];
     accept(type: string, length = 0, now = Date.now(), detailedScreen = false) {
@@ -253,6 +277,14 @@ export class LessonRateLimit {
             // Trickle ICE delivers a burst of candidates on multihomed devices.
             if (this.signals.length >= 96 || this.signals.reduce((sum, signal) => sum + signal.length, length) > 256 * 1024) return false;
             this.signals.push({ at: now, length });
+            return true;
+        }
+        if (type === 'screen-mark') {
+            // Pointer moves are batched per animation frame. Keep a separate budget from lesson controls.
+            this.ink.tokens = Math.min(45, this.ink.tokens + Math.max(0, now - this.ink.at) * .12);
+            this.ink.at = now;
+            if (this.ink.tokens < 1) return false;
+            this.ink.tokens--;
             return true;
         }
         if (type === 'screen-snapshot') {

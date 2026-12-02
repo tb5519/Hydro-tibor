@@ -16,6 +16,7 @@ function temporaryEntryFailure(cause: { code?: number; extraCode?: number }) {
 }
 
 interface TrtcOptions {
+  screenPublisher?: 'teacher' | 'student';
   onConnection?: (state: Connection) => void;
   onRemoteVideo?: (kind: VideoKind, available: boolean) => void;
   onAutoplayBlocked?: (blocked: boolean) => void;
@@ -29,11 +30,12 @@ const loadSdk = async () => {
   return sdk;
 };
 
-function screenProfile(track: MediaStreamTrack) {
+function screenProfile(track: MediaStreamTrack, publisher: TrtcOptions['screenPublisher']) {
   const { width = 1920, height = 1080 } = track.getSettings();
-  const scale = Math.min(1920 / width, 1200 / height);
+  const teacher = publisher === 'teacher';
+  const scale = Math.min(1920 / width, (teacher ? 1080 : 1200) / height);
   return { width: Math.max(2, Math.round(width * scale / 2) * 2), height: Math.max(2, Math.round(height * scale / 2) * 2),
-    frameRate: 30, bitrate: Math.max(1600, Math.min(6500, Math.round(width * height * scale * scale / 500))) };
+    frameRate: 30, bitrate: Math.max(1600, Math.min(teacher ? 4000 : 6500, Math.round(width * height * scale * scale / 500))) };
 }
 
 export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
@@ -55,7 +57,7 @@ export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
   const streamType = (sdk, kind: VideoKind) => kind === 'camera' ? sdk.TYPE.STREAM_TYPE_MAIN : sdk.TYPE.STREAM_TYPE_SUB;
   type Published = { source: MediaStreamTrack; owned: MediaStreamTrack };
   interface Room {
-    sdk: any; client: any; ticket: TrtcTicket; joined: boolean; lost: boolean; kicked: boolean;
+    sdk: any; client: any; ticket: TrtcTicket; joined: boolean; lost: boolean; reconnecting: boolean; kicked: boolean;
     published: Partial<Record<TrackKind, Published>>; available: Set<VideoKind>;
     playing: Partial<Record<VideoKind, HTMLElement>>; audioAvailable: boolean; audioMuted?: boolean;
     resumes: Map<string, () => Promise<void>>; copies: Map<MediaStreamTrack, TrackKind>;
@@ -94,7 +96,7 @@ export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
         if (old) await r.client.updateLocalVideo(config); else await r.client.startLocalVideo(config);
       } else {
         if ('contentHint' in owned) owned.contentHint = 'detail';
-        const profile = screenProfile(source);
+        const profile = screenProfile(source, options.screenPublisher);
         // Clones keep their own capture constraints. Upgrade this encoder's
         // input too when the teacher pulls a preview out into a larger window.
         try {
@@ -134,6 +136,14 @@ export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
     const next = muted;
     await r.client.muteRemoteAudio(r.ticket.peerUserId, next);
     r.audioMuted = next;
+  };
+  const reconcile = async (r: Room) => {
+    // Audio, cameras, the local desktop and the peer's desktop are independent.
+    const jobs = await Promise.allSettled([
+      ...(['audio', 'camera', 'screen'] as const).map(kind => syncTrack(r, kind)),
+      ...(['camera', 'screen'] as const).map(kind => syncView(r, kind)), syncAudio(r),
+    ]);
+    if (jobs.some(result => result.status === 'rejected')) failed();
   };
   const resetRemote = (r: Room) => {
     for (const kind of r.available) options.onRemoteVideo?.(kind, false);
@@ -186,8 +196,12 @@ export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
     });
     on('CONNECTION_STATE_CHANGED', ({ state, isReconnecting }) => {
       if (state === 'CONNECTED' || state === 'RECONNECTED') {
-        r.lost = false; options.onConnection?.('connected');
-      } else if (state === 'CONNECTING' || state === 'RECONNECTING' || isReconnecting) options.onConnection?.('connecting');
+        const recovered = r.lost || r.reconnecting;
+        r.lost = false; r.reconnecting = false; options.onConnection?.('connected');
+        if (recovered) eventJob(r, () => reconcile(r));
+      } else if (state === 'CONNECTING' || state === 'RECONNECTING' || isReconnecting) {
+        r.reconnecting = r.joined; options.onConnection?.('connecting');
+      }
       else if (state === 'DISCONNECTED' && r.joined) {
         r.lost = true; options.onConnection?.('disconnected'); scheduleRetry();
       }
@@ -211,7 +225,7 @@ export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
     const sdk = await getSdk();
     if (disposed || ticket !== next) return;
     const r: Room = { sdk, client: sdk.create({ enableAutoPlayDialog: false }), ticket: next,
-      joined: false, lost: false, kicked: false, published: {}, available: new Set(), playing: {}, audioAvailable: false, resumes: new Map(), copies: new Map() };
+      joined: false, lost: false, reconnecting: false, kicked: false, published: {}, available: new Set(), playing: {}, audioAvailable: false, resumes: new Map(), copies: new Map() };
     room = r; listen(r); options.onConnection?.('connecting');
     try {
       await r.client.enterRoom({ sdkAppId: next.sdkAppId, userId: next.userId, userSig: next.userSig, strRoomId: next.strRoomId,
@@ -226,12 +240,7 @@ export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
     if (!active(r)) return;
     clearTimeout(retry); retry = undefined; retryDelay = 1000;
     options.onConnection?.('connected');
-    // Each source is independent. A denied camera must not prevent audio.
-    const jobs = await Promise.allSettled([
-      ...(['audio', 'camera', 'screen'] as const).map((kind) => syncTrack(r, kind)),
-      ...(['camera', 'screen'] as const).map((kind) => syncView(r, kind)), syncAudio(r),
-    ]);
-    if (jobs.some((result) => result.status === 'rejected')) failed();
+    await reconcile(r);
   }
   const update = (job: (r: Room) => Promise<void>) => enqueue(async () => {
     if (!disposed && room?.joined && !room.lost) {

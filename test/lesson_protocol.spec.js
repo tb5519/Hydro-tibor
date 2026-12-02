@@ -26,6 +26,23 @@ function jpeg(width = 320, height = 240, padding = 0) {
 }
 const tab = (uid) => `lesson-tab-${uid}-testing`;
 describe('lesson media protocol', () => {
+    it('accepts only bounded desktop coordinates and plain text in screen marks', () => {
+        const packet = { strokeId: 'stroke-teacher-1', phase: 'start', sequence: 0, points: [[4, 5]] };
+        const mark = { width: 1280, height: 720, packet };
+        const message = { type: 'screen-mark', lessonId: 'lesson-testing', targetStreamId: 'student-tab-a', requestId: 3, mark };
+        protocol.validateLessonMessage(message);
+        const note = { phase: 'note', sequence: 2, points: [], note: { text: '观察一下这里', x: 10, y: 8, width: 160, height: 44 } };
+        protocol.validateLessonMessage({ ...message, mark: { ...mark, packet: { ...packet, ...note } } });
+        for (const change of [{ requestId: 0 }, { targetStreamId: 'x' }, { mark: { ...mark, width: 10000 } },
+            ...[{ anchor: {} }, { points: [[2000, 0]] }, { points: Array(33).fill([0, 0]) },
+                { ...note, note: { ...note.note, text: 'x'.repeat(1001) } }].map(extra => ({ mark: { ...mark, packet: { ...packet, ...extra } } }))]) {
+            assert.throws(() => protocol.validateLessonMessage({ ...message, ...change }), code('INVALID_MESSAGE'));
+        }
+        const limiter = new protocol.LessonRateLimit();
+        for (let i = 0; i < 45; i++) assert(limiter.accept('screen-mark', 100, 1000));
+        assert.equal(limiter.accept('screen-mark', 100, 1000), false);
+        assert(limiter.accept('pulse', 0, 1000));
+    });
     it('validates bounded, socket-addressed classroom signaling and leaves capacity for ordinary controls', () => {
         const base = { type: 'av-signal', kind: 'offer', lessonId: 'lesson-testing', targetStreamId: 'student-socket', attempt: 'rtc1' };
         protocol.validateLessonMessage({ ...base, sdp: 'v=0\r\na=test\r\n' });

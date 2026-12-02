@@ -214,10 +214,6 @@
     &[data-lesson-screen-toggle][aria-pressed="true"]
       background: #4338ca
 
-    &[data-lesson-screen-stop]
-      background: #7f1d1de8
-      color: #fecaca
-
     svg
       width: 17px
       height: 17px
@@ -384,3 +380,67 @@
 @media (prefers-reduced-motion: reduce)
   .lesson-media
     transition: none
+
+.lesson-teacher-share
+  display: block
+  width: 100%
+  padding: 4px 8px
+  border: 0
+  border-top: 1px solid #3b506a
+  background: #263b54
+  color: #f3f8ff
+  font: 600 12px/20px system-ui, sans-serif
+  cursor: pointer
+  &[aria-pressed="true"]
+    background: #22615c
+
+.lesson-teacher-desktop
+  position: fixed
+  inset: 6vh 5vw auto
+  z-index: 2147482999
+  box-sizing: border-box
+  width: 90vw
+  height: 82vh
+  display: flex
+  flex-direction: column
+  overflow: hidden
+  border: 1px solid #486079
+  border-radius: 12px
+  background: #101822
+  color: white
+  box-shadow: 0 16px 56px rgba(8, 22, 41, .35)
+  font: 14px/1.5 system-ui, sans-serif
+  &[hidden], [hidden]
+    display: none !important
+  header
+    display: flex
+    align-items: center
+    justify-content: space-between
+    padding: 6px 14px
+    background: #203248
+    strong
+      color: #f3f8ff
+    button
+      color: white
+      background: #304963
+      border: 1px solid #6684a1
+      border-radius: 6px
+      padding: 3px 12px
+      cursor: pointer
+  &__video
+    position: relative
+    flex: 1
+    min-height: 0
+    video
+      object-fit: contain !important
+  &__waiting
+    position: absolute
+    inset: 50% 0 auto
+    text-align: center
+    color: #cbd5e1
+  &.is-compact
+    inset: auto auto 12px 12px
+    width: min(300px, 80vw)
+    height: auto
+    .lesson-teacher-desktop__video, .lesson-teacher-desktop__waiting
+      display: none

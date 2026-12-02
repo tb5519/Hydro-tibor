@@ -98,6 +98,8 @@ export function attachTemporaryDrawing(options: {
   onStart?: () => void;
   /** A standalone surface coordinates this shortcut with its text/code selections. */
   handleNoteShortcut?: boolean;
+  /** A captured image uses its own pixels, without document or editor anchors. */
+  imageSurface?: boolean;
   anchors?: DrawingAnchorResolvers;
   /** Saved independent surfaces can bind ink to their own persistent content IDs. */
   captureAnchor?: (target: EventTarget | null, point: Point, strokeId: string) => DrawingAnchorBinding | null;
@@ -218,6 +220,7 @@ export function attachTemporaryDrawing(options: {
   const composing = new Set<Window>();
   let active: { id: string; pointer: number; button: number; sequence: number; pending: Point[]; count: number; last: Point; started: number } | null = null;
   const now = () => win.performance.now();
+  const newStrokeId = () => Array.from(win.crypto.getRandomValues(new Uint8Array(12)), byte => byte.toString(16).padStart(2, '0')).join('');
 
   function viewportClip(): DrawingClip { return { x: 0, y: 0, width: options.container.clientWidth, height: options.container.clientHeight }; }
   function referencePoint(stroke: Stroke, point: Point): Point {
@@ -549,6 +552,8 @@ export function attachTemporaryDrawing(options: {
     } catch { return null; }
   }
   function within(event: Event, eventWindow: Window) {
+    const boundary = (event.target as Element | null)?.closest?.('[data-drawing-boundary]');
+    if (boundary && !boundary.contains(options.container)) return false;
     if (eventWindow === win) return !!options.scopeDocument || options.container.contains(event.target as Node);
     try {
       let current = eventWindow;
@@ -567,16 +572,16 @@ export function attachTemporaryDrawing(options: {
       if (!connected || !within(event, eventWindow)) return;
       const image = eventWindow === win ? replayImageTarget(event) : undefined;
       if (image === null) return;
-      const secondaryClick = image && inputButton === 2 && event.button === 0 && event.ctrlKey;
+      const secondaryClick = (image || options.imageSurface) && inputButton === 2 && event.button === 0 && event.ctrlKey;
       if (event.button !== inputButton && !secondaryClick) return;
       const point = pointFrom(event, eventWindow);
       if (!point) return;
       options.onStart?.();
       cancelEvent(event); finish();
       if (strokes.size >= MAX_STROKES && [...strokes.values()].every((stroke) => stroke.note)) return;
-      const id = Array.from(win.crypto.getRandomValues(new Uint8Array(12)), (value) => value.toString(16).padStart(2, '0')).join('');
+      const id = newStrokeId();
       const target = image || event.target;
-      const binding = options.captureAnchor ? options.captureAnchor(target, point, id)
+      const binding = options.imageSurface ? null : options.captureAnchor ? options.captureAnchor(target, point, id)
         : captureDrawingAnchor(target, options.container, options.anchors);
       // An explicitly scoped surface must not turn a private/unresolved target
       // into an unanchored viewport stroke that can neither follow nor save.
@@ -793,6 +798,18 @@ export function attachTemporaryDrawing(options: {
     flushPending() { flush(); flushNotes(); },
     flush() { finish(); flushNotes(); },
     pinLatest() { return canAnnotate && connected && !disposed && pinLatest(); },
+    /** Start a label at an image position even if the teacher hasn't drawn a stroke. */
+    pinAt(point: Point) {
+      if (!canAnnotate || !connected || disposed) return false;
+      finish();
+      const id = newStrokeId();
+      const first: DrawingPacket = { strokeId: id, phase: 'start', sequence: 0, points: [point] };
+      const last: DrawingPacket = { strokeId: id, phase: 'end', sequence: 1, points: [] };
+      receive(first);
+      if (!strokes.has(id)) return false;
+      send(first); receive(last); send(last);
+      return pinLatest();
+    },
     snapshot() { restoreStrokes(); if (connected && !disposed) for (const [id, packets] of outgoing) {
       if (strokes.get(id)?.note) for (const packet of packets) options.send?.(packet);
     } },

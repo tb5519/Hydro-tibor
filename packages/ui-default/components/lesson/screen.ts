@@ -1,3 +1,5 @@
+import type { LessonScreenMark } from './screen_drawing';
+import type { showLessonScreenMarks } from './screen_marks';
 import { LessonCameraFlow } from './camera_flow';
 import { createLessonCameraCodec } from './camera_codec';
 import { ScreenDetailEncoder, ScreenDetailReceiver, ScreenMotion, ScreenVideoPacer } from './screen_detail';
@@ -30,6 +32,12 @@ export interface LessonScreenSnapshot {
   statusText: string;
   waitingForDetail: boolean;
   delayedDetail: boolean;
+}
+interface ScreenMarkSession {
+  width: number;
+  height: number;
+  pending: LessonScreenMark[];
+  view?: ReturnType<typeof showLessonScreenMarks>;
 }
 interface ScreenOptions {
   remoteVideoHost?: HTMLElement;
@@ -195,6 +203,35 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
   let trtc: ScreenTrtc | null = null;
   let trtcRemote = false;
   let trtcVisible = false;
+  let supportsMarks = false;
+  let detailVersion = 0;
+  let markSession: ScreenMarkSession | undefined;
+  function clearMarks() {
+    const previous = markSession; markSession = undefined;
+    previous?.view?.dispose();
+    if (previous && !disposed) options.onChange();
+  }
+  function receiveMark(mark: LessonScreenMark) {
+    if (!stream || !mark?.packet || ![mark.width, mark.height].every(n => Number.isSafeInteger(n) && n > 0 && n <= 1280)) return;
+    if (markSession && (markSession.width !== mark.width || markSession.height !== mark.height)) {
+      if (mark.packet.phase !== 'start') return;
+      clearMarks();
+    }
+    if (!markSession) {
+      if (mark.packet.phase !== 'start') return;
+      const source = stream;
+      const session: ScreenMarkSession = { width: mark.width, height: mark.height, pending: [] };
+      markSession = session;
+      void import(/* webpackChunkName: "lesson-screen-marks" */ './screen_marks').then(({ showLessonScreenMarks: show }) => {
+        if (session !== markSession || stream !== source) return;
+        session.view = show(source, video, mark, () => { if (session === markSession) clearMarks(); });
+        for (const packet of session.pending.splice(0)) session.view.receive(packet);
+        options.onChange();
+      }).catch(() => { if (session === markSession) clearMarks(); });
+    }
+    if (markSession.view) markSession.view.receive(mark);
+    else if (markSession.pending.length < 160) markSession.pending.push(mark);
+  }
   let supportsSnapshots = false;
   let peerSnapshots = false;
   let lastSnapshotAt = -Infinity;
@@ -319,6 +356,7 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
   function sharpView() { return !trtc && supportsSharp && peerSharp && mode === 'detail' && !!options.displayDetail; }
   function selectMode(next: ScreenMode) {
     if (next !== mode) {
+      clearMarks();
       resetVideo(); reprobeAt = 0; detailEncoder = undefined; detailReceiver.clear(); lastBaseline = null;
       pendingPicture = null; decoding = null;
       if (trtc) { remoteSource = null; remoteAt = 0; cloudError = ''; }
@@ -346,7 +384,7 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
   }
   function send(message: any) {
     if (!available()) return false;
-    if (trtc && !['screen-view', 'screen-state', 'screen-snapshot'].includes(message.type)) return false;
+    if (trtc && !['screen-view', 'screen-state', 'screen-snapshot', 'screen-mark'].includes(message.type)) return false;
     const advertise = !trtc && serverFlow && (message.type === 'screen-view' && message.watching
       || message.type === 'screen-state' && message.state === 'sharing');
     const viewMode: { mode?: ScreenMode; tiles?: boolean } = (supportsModes || trtc) && message.type === 'screen-view' && message.watching
@@ -356,6 +394,8 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
     try { return options.send({ ...message, ...viewMode, ...(advertise && { flow: true }), ...(sharp && { sharp: true }), ...(snapshots && { snapshots: true }), lessonId: current!._id }); } catch { return false; }
   }
   function clearRemote() {
+    clearMarks(); detailVersion = 0;
+    if (teacher()) requestId = undefined;
     peerSnapshots = false;
     remoteSource = null; lastBaseline = null; remoteAt = 0; remoteSequence = -1;
     peerSharp = false; lastSharpPaint = 0; sharpDelayed = false;
@@ -441,7 +481,7 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
     clearRemote(); peerStream = ''; retiredStreams.clear();
     connected = false; peerOnline = false; serverFlow = false; supportsModes = false; supportsTiles = false; supportsScreenVp8 = false; supportsSharp = false; useTiles = false; sharpSending = false; selectMode('legacy'); lastControl = -Infinity;
     lastCapture = -Infinity; budget = TARGET_FRAME * 2; budgetAt = Date.now(); quality = .8;
-    supportsSnapshots = false; lastSnapshotAt = -Infinity;
+    supportsMarks = false; supportsSnapshots = false; lastSnapshotAt = -Infinity;
     trtcRemote = false; cloudError = ''; cloudRetryAt = 0; syncTrtc();
   }
   function validPeer(message: any) {
@@ -484,7 +524,7 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
     }
     if (starting) return '请在系统选择器中选择整个屏幕，或点「取消」继续上课。';
     if (stream) return connected && peerOnline && remoteWatching
-      ? '正在共享整个电脑屏幕，老师可见；你可以随时停止。' : '本节课已获屏幕授权。老师查看时才会发送画面，你可以随时停止。';
+      ? '老师正在查看你的屏幕。可在浏览器中停止共享。' : '本节课已获屏幕授权。老师查看时才会发送画面。';
     return remoteWatching && !dismissed ? '老师申请查看你的整个电脑屏幕，请点击后选择「整个屏幕」。' : '';
   }
 
@@ -577,8 +617,9 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
       } else announce();
       notify();
     },
-    setPeerOnline(value: boolean, streamId?: string, supportsFlow?: boolean, screenModes?: boolean, screenTiles?: boolean, screenVp8?: boolean, screenSharp?: boolean, screenSnapshots?: boolean) {
+    setPeerOnline(value: boolean, streamId?: string, supportsFlow?: boolean, screenModes?: boolean, screenTiles?: boolean, screenVp8?: boolean, screenSharp?: boolean, screenSnapshots?: boolean, screenMarks?: boolean) {
       if (disposed || !current) return;
+      if (typeof screenMarks === 'boolean') supportsMarks = screenMarks;
       if (typeof screenSnapshots === 'boolean') supportsSnapshots = screenSnapshots;
       if (typeof supportsFlow === 'boolean') serverFlow = supportsFlow;
       if (typeof screenTiles === 'boolean') supportsTiles = screenTiles;
@@ -624,13 +665,22 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
       watching = true; peerReceivedRequest = false; peerSharing = false; clearRemote(); announce(); notify();
     },
     startSharing(source: Window = window) { return authorize(source); },
+    sendMark(mark: LessonScreenMark) {
+      if (!supportsMarks || !teacher() || !watching || !expanded || !peerSharing || !requestId || !peerStream) return false;
+      return send({ type: 'screen-mark', targetStreamId: peerStream, requestId, mark });
+    },
+    hasMarks() { return !!markSession?.view; },
     isSendingDetail() { return learner() && available() && !!stream && remoteWatching && mode === 'detail'; },
-    stopSharing() { if (!disposed && learner()) { error = ''; stopSharing(); } },
     declineSharing() {
       if (!disposed && learner()) { error = ''; stopSharing('declined'); }
     },
     receive(message: any) {
       if (!validPeer(message)) return;
+      if (message.type === 'screen-mark') {
+        if (supportsMarks && learner() && remoteWatching && stream && !dismissed && mode === 'detail' && detailVersion
+          && requestId && message.requestId === requestId && message.detailVersion === detailVersion && message.streamId === requestOwner) receiveMark(message.mark);
+        return;
+      }
       if (message.type === 'screen-snapshot') {
         if (!trtc || !supportsSnapshots || !peerSnapshots || !teacher() || !watching || expanded || !peerSharing
           || !Number.isSafeInteger(message.seq) || message.seq <= remoteSequence || (peerStream && message.streamId !== peerStream)
@@ -651,6 +701,8 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
           // learner again, but never reuse a selection still pending for the old one.
           cancelTeacherRequest(); requestId = message.requestId; requestOwner = message.streamId; dismissed = false; pendingState = null;
         }
+        if (detailVersion !== (message.detailVersion || 0)) clearMarks();
+        detailVersion = message.mode === 'detail' && Number.isSafeInteger(message.detailVersion) && message.detailVersion > 0 ? message.detailVersion : 0;
         if (dismissed) { if (requestId || pendingState) report(pendingState || 'declined'); return; }
         if (!remoteWatching) { error = ''; needsPageAuthorization = false; }
         remoteWatching = true; peerSnapshots = message.snapshots === true; peerFlow = serverFlow && message.flow === true;
@@ -685,6 +737,7 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
         if (message.state !== 'sharing') {
           viewCamera(message.state === 'declined' ? '学员暂未同意共享屏幕，可再次点击请求。' : '学员已停止共享屏幕。'); return;
         }
+        if (watching && Number.isSafeInteger(message.requestId) && message.requestId > 0) requestId = message.requestId;
         peerSharing = true; peerSnapshots = message.snapshots === true; peerFlow = serverFlow && message.flow === true;
         const sharp = supportsSharp && peerFlow && message.sharp === true;
         if (peerSharp !== sharp) {

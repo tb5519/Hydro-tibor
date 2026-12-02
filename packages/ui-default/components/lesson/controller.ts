@@ -37,9 +37,10 @@ export function lessonStartIso(value: string) {
 export function beijingDateTime(timestamp: number) {
   return new Date(timestamp + 8 * 3600000).toISOString().slice(0, 16);
 }
+const overtimeMs = 15 * 60_000;
 export function lessonIsDue(lesson: Lesson, timestamp: number) {
   return ['scheduled', 'active'].includes(lesson.status) && +new Date(lesson.startAt) <= timestamp
-    && (lesson.status === 'active' || +new Date(lesson.endAt) > timestamp);
+    && +new Date(lesson.endAt) + (lesson.status === 'active' ? overtimeMs : 0) > timestamp;
 }
 const timeText = (value: string) => new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric', weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false,
@@ -211,7 +212,8 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
   shareModes.append(broadcastMode, assistMode);
   lessonBarCopy.append(shareState); lessonBar.append(lessonBarCopy, shareModes, retryShare, leave, end);
   const toast = privateRoot(el('div', 'lesson-toast')); toast.hidden = true; toast.setAttribute('role', 'status');
-  document.body.append(dialog, reminder, invitationNotice, lessonBar, toast);
+  header.after(lessonBar);
+  document.body.append(dialog, reminder, invitationNotice, toast);
   const media = (options.mediaFactory || mountLessonMedia)(config, {
     negotiateTransport: true,
     send, canSendCamera: () => !!socket && socketReady && socket.readyState === 1 && socket.bufferedAmount <= 8 * 1024,
@@ -417,7 +419,8 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
   }
   function relevant() {
     return (inboxReady ? inboxLessons : lessons)
-      .filter(lesson => lesson.status === 'active' || (lesson.status === 'scheduled' && +new Date(lesson.endAt) > timestamp()))
+      .filter(lesson => ['scheduled', 'active'].includes(lesson.status)
+        && +new Date(lesson.endAt) + (lesson.status === 'active' ? overtimeMs : 0) > timestamp())
       .sort((a, b) => Number(b.status === 'active') - Number(a.status === 'active')
         || (a.status === 'active' ? +new Date(b.startAt) - +new Date(a.startAt) : +new Date(a.startAt) - +new Date(b.startAt)));
   }
@@ -588,6 +591,7 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
     window.dispatchEvent(new CustomEvent('onebyone:lesson-share-stop', { detail: { lessonId, clearAnnotations } }));
   }
   function snooze() {
+    if (reminderLesson?.status === 'active') return;
     if (reminderLesson) dismissed.set(reminderLesson._id, timestamp() + 5 * 60000);
     reminder.close(); reminderLesson = null;
   }
@@ -612,7 +616,9 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
     reminderHeading.textContent = lesson.teacherJoined ? '老师邀请你上课' : '上课时间到了';
     reminderName.textContent = `${lesson.teacherName} · ${lesson.title || '一对一课堂'}`;
     reminderTime.textContent = `${timeText(lesson.startAt)}（北京时间）${lesson.domainName ? ` · ${lesson.domainName}` : ''}`;
-    enter.disabled = joining; enter.textContent = joining ? '正在进入…' : '点击上课';
+    if (lesson.status === 'active') later.remove();
+    else if (!later.isConnected) reminderActions.prepend(later);
+    enter.disabled = joining; enter.textContent = joining ? '正在进入…' : lesson.status === 'active' ? '上课' : '点击上课';
     if (!reminder.open) { reminderError.hidden = true; reminder.showModal(); }
   }
   function replaceLesson(lesson: Lesson) {
@@ -736,7 +742,7 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
       const resumeUrl = safeRoute(config.resumeUrl || `${config.apiUrl}/resume`, 'lesson/resume');
       if (!resumeUrl) throw new Error('课堂恢复地址无效。');
       const startedAt = now();
-      const result = await api({ expectedUid: config.uid }, resumeUrl);
+      const result = await api({ expectedUid: config.uid, promptStudent: !active }, resumeUrl);
       if (disposed || recoveryPaused || version !== generation) return;
       if (revision !== dataRevision) { recoveryQueued = true; return; }
       if (result.uid !== config.uid) { dispose(); return; }
@@ -752,6 +758,10 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
         || socketUrl !== `${apiUrl}/conn`) throw new Error('课堂恢复信息无效。');
       const serverNow = +new Date(result.serverNow);
       if (Number.isFinite(serverNow)) skew = serverNow - (startedAt + now()) / 2;
+      if (!active && lesson.studentUid === config.uid) {
+        replaceLesson({ ...lesson, apiUrl, socketUrl });
+        return;
+      }
       const sameLesson = active?._id === lesson._id;
       if (active && !sameLesson) stopActive('', false);
       if (config.apiUrl !== apiUrl) { scopeGeneration++; lessons = []; students = []; }
@@ -833,7 +843,8 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
           media.setConnected(true); media.receive({ type: 'peer', online: peerOnline, streamId: message.peerStreamId,
             cameraFlow: message.cameraFlow === true, screenFlow: message.screenFlow === true, screenModes: message.screenModes === true,
             screenTiles: message.screenTiles === true, screenVp8: message.screenVp8 === true,
-            screenSharp: message.screenSharp === true, screenSnapshots: message.screenSnapshots === true, cameraVp8: message.cameraVp8 === true });
+            screenSharp: message.screenSharp === true, screenSnapshots: message.screenSnapshots === true, screenMarks: message.screenMarks === true, teacherScreen: message.teacherScreen === true,
+            cameraVp8: message.cameraVp8 === true });
           replaceLesson(message.lesson); renderActive(); updateSharing(true);
         } else if (message.type === 'trtc-ticket' && message.lessonId === lessonId) {
           media.configureTransport?.('trtc', message.trtc);
@@ -901,7 +912,8 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
     const desktop = prepareDesktop();
     let transferred = false;
     try {
-      const result = await api({ operation: 'join', lessonId: lesson._id }, targetApiUrl);
+      const result = await api({ operation: 'join', lessonId: lesson._id,
+        ...(lesson.studentUid === config.uid && { studentConfirmed: true }) }, targetApiUrl);
       if (disposed || version !== generation || !result.lesson) return;
       if (config.apiUrl !== targetApiUrl) {
         scopeGeneration++; lessons = []; students = [];
@@ -914,7 +926,7 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
       reminderError.textContent = text; reminderError.hidden = false;
     } finally {
       if (desktop) { pendingDesktop.delete(desktop); if (!transferred) media.cancelDesktop(desktop); }
-      joining = false; enter.disabled = false; enter.textContent = '点击上课';
+      joining = false; enter.disabled = false; enter.textContent = lesson.status === 'active' ? '上课' : '点击上课';
       if (!disposed) { renderSchedules(); applyPageScope(); }
       if (recoveryQueued && !active && !socket) scheduleRecovery();
     }
@@ -1021,7 +1033,9 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
     formError.hidden = true; date.value ||= beijingDateTime(Math.ceil((timestamp() + 30 * 60000) / 900000) * 900000);
     date.min = beijingDateTime(timestamp() + 60000);
     if (!dialog.open) dialog.showModal();
-    void refresh(); search.focus();
+    void refresh();
+    if (active?.teacherUid === config.uid) (currentMode === 'assist' ? assistMode : broadcastMode).focus();
+    else search.focus();
   }
   function action(event: Event) {
     const target = (event.target as Element)?.closest?.('[data-lesson-open],[data-lesson-join],[data-lesson-cancel]') as HTMLElement;
@@ -1135,6 +1149,9 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
     maintainLessonHeartbeat();
   }, 5000);
   const clock = window.setInterval(() => {
+    if (active && timestamp() >= +new Date(active.endAt) + overtimeMs) {
+      replaceLesson({ ...active, status: 'ended', teacherJoined: false, studentJoined: false });
+    }
     renderHomeCards(); updateReminder();
   }, 1000);
   function dispose() {
@@ -1144,7 +1161,7 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
     fetches.forEach(abort => abort.abort()); fetches.clear();
     disposers.forEach(remove => remove()); contentRelease?.(); clearHomeCards();
     if (dialog.open) dialog.close(); if (reminder.open) reminder.close();
-    dialog.remove(); reminder.remove(); invitationNotice.remove(); lessonBar.remove(); toast.remove(); installed = undefined;
+    dialog.remove(); reminder.remove(); invitationNotice.remove(); toast.remove(); installed = undefined;
   }
   on(window, 'onebyone:session-ended', dispose);
   on(window, 'pagehide', () => {

@@ -223,8 +223,9 @@ it('a connection recovers after more than six transient failures without reopeni
 
 it('returning to a still-visible classroom after Mac sleep reconnects without waiting for network or visibility events', async t => {
     for (const student of [true, false]) {
-        const row = makeLesson({ status: 'active' });
+        const row = makeLesson({ status: 'active', startAt: new Date(initialNow - 60000).toISOString() });
         const f = await fixture(t, { student, lessons: [row], resumeLessonId: row._id });
+        if (student) await f.click('[data-lesson-reminder-join]');
         await f.advance();
         const reads = f.requests.length;
         f.window.dispatchEvent(new f.window.Event('focus'));
@@ -463,16 +464,35 @@ it('a teacher joining a future booking early never prompts the learner before th
     assert.equal(f.mediaStarts, 0);
 });
 
-it('an invitation available on login stays opt-in and can be snoozed before opening the camera', async t => {
+it('an active invitation on login offers just the join action, and Escape does not dismiss it', async t => {
     const f = await fixture(t, { student: true, lessons: [makeLesson({ status: 'active', teacherJoined: true,
         startAt: new Date(initialNow - 60000).toISOString() })] });
     const reminder = f.document.querySelector('.lesson-reminder');
     assert.equal(reminder.open, true); assert.match(reminder.textContent, /老师邀请你上课/);
     assert.equal(f.mediaStarts, 0);
-    f.document.querySelector('.lesson-reminder__actions button').click(); await settle();
-    assert.equal(reminder.open, false); await f.refresh();
-    assert.equal(reminder.open, false); assert.equal(f.mediaStarts, 0);
-    await f.advance(5 * 60000); assert.equal(reminder.open, true);
+    assert.deepEqual(Array.from(reminder.querySelectorAll('button'), button => button.textContent), ['上课']);
+    reminder.dispatchEvent(new f.window.Event('cancel', { cancelable: true }));
+    await f.refresh(); assert.equal(reminder.open, true); assert.equal(f.mediaStarts, 0);
+});
+
+it('removes the invitation and stops an active camera at the overtime deadline even without an expiry notification', async t => {
+    const row = makeLesson({ status: 'active', startAt: new Date(initialNow - 3600_000).toISOString(),
+        endAt: new Date(initialNow - 15 * 60_000 + 2000).toISOString() });
+    const waiting = await fixture(t, { student: true, lessons: [row] });
+    assert.equal(waiting.document.querySelector('.lesson-reminder').open, true);
+    await waiting.advance(2000);
+    assert.equal(waiting.document.querySelector('.lesson-reminder').open, false);
+    assert.equal(waiting.sockets.length, 0);
+    waiting.cleanup();
+
+    const joined = await fixture(t, { student: true, lessons: [row] });
+    await joined.click('[data-lesson-reminder-join]'); await joined.advance();
+    assert.equal(joined.mediaStarts, 1);
+    await joined.advance(1000); assert.equal(joined.mediaStops, 0);
+    await joined.advance(1000); assert.equal(joined.mediaStops, 1);
+    assert.equal(joined.sockets[0].readyState, 3);
+    assert.equal(joined.document.querySelector('.lesson-reminder').open, false);
+    assert.equal(joined.requests.filter(request => request.body?.operation === 'end').length, 0);
 });
 
 it('sharing waits for the invited learner, switches both directions without media restarts, and retains annotations during peer loss', async t => {
@@ -679,6 +699,7 @@ it('teachers and learners can cancel every explicit classroom exit before any st
     for (const action of ['teacher-end', 'teacher-leave', 'teacher-media', 'student-leave', 'student-media']) {
         const row = makeLesson({ status: 'active', teacherJoined: true, studentJoined: true, startAt: new Date(initialNow - 60000).toISOString() });
         const f = await fixture(t, { student: action.startsWith('student'), lessons: [row], resumeLessonId: row._id, peerOnline: true, confirmExit: false });
+        if (action.startsWith('student')) await f.click('[data-lesson-reminder-join]');
         await f.advance();
         const hint = structuredClone(f.hint); const requests = f.requests.length; const sharing = f.shareEvents.length;
         if (action.endsWith('media')) f.leaveMedia();
@@ -816,6 +837,7 @@ it('an in-flight inbox cannot revive a cancelled invitation after another change
 it('newer invitations stay visible during another classroom and account notifications survive media ownership replacement', async t => {
     const current = makeLesson({ status: 'active', teacherJoined: true, studentJoined: true, startAt: new Date(initialNow - 3600000).toISOString() });
     const f = await fixture(t, { student: true, notifications: true, lessons: [current], resumeLessonId: current._id }); await f.advance();
+    await f.click('[data-lesson-reminder-join]'); await f.advance();
     const hint = structuredClone(f.hint);
     const invitation = makeLesson({ _id: 'new-invitation-during-another-class', domainId: 'C0002', status: 'active', teacherJoined: true,
         title: '刚收到的新邀请', startAt: new Date(initialNow - 1000).toISOString() });

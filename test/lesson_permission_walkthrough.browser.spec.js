@@ -195,8 +195,12 @@ for (const engine of engines) {
         await settle(page, 'screen', 'allow');
         assert.equal(await page.locator('[data-lesson-screen-consent]:modal').count(), 0);
         await page.evaluate(() => document.getElementById('test-workspace-dialog').close());
-        const stop = page.locator('[data-lesson-screen-stop]');
-        await stop.waitFor(); await stop.click();
+        assert.equal(await page.locator('[data-lesson-screen-stop]').count(), 0);
+        await page.evaluate(() => {
+            const track = tracks.find(item => item.name === 'screen').stream.getVideoTracks()[0];
+            track.stop(); track.dispatchEvent(new Event('ended'));
+        });
+        await page.waitForFunction(() => messages.some(message => message.type === 'screen-state' && message.state === 'stopped'));
         await page.waitForFunction(() => tracks.find(item => item.name === 'screen').stream.getTracks()[0].readyState === 'ended');
         assert.equal(await page.evaluate(() => tracks.filter(item => item.name !== 'screen').every(item => item.stream.getTracks()[0].readyState === 'live')), true);
         assert.equal(await page.evaluate(() => joinCount), 1);
@@ -220,7 +224,8 @@ for (const engine of engines) {
         await share.waitFor();
         assert.equal((await requested(page)).filter(name => name === 'screen').length, 2);
         await share.click(); await waitForDevice(page, 'screen', 3);
-        await settle(page, 'screen', 'allow'); await page.locator('[data-lesson-screen-stop]').waitFor();
+        await settle(page, 'screen', 'allow');
+        await page.waitForFunction(() => messages.some(message => message.type === 'screen-state' && message.state === 'sharing'));
         assert.equal(await page.locator(classroomGuides).count(), 0);
         assert.deepEqual(errors, []);
     });

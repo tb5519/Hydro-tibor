@@ -1,3 +1,5 @@
+import { attachLessonScreenDrawing, type LessonScreenMark } from './screen_drawing';
+
 const css = `
 .lesson-screen-dock{position:relative;box-sizing:border-box;width:100%;min-width:0;aspect-ratio:16/9;background:#111b2d;color:#dce8f5}
 .lesson-media__tile.is-compact+.lesson-screen-dock{aspect-ratio:auto;height:40px}
@@ -27,8 +29,10 @@ const css = `
 .lesson-screen-view__picture.is-original{display:block;overflow:auto;overscroll-behavior:contain;touch-action:pan-x pan-y;cursor:auto}
 .lesson-screen-view__picture.is-original canvas{position:relative;inset:auto;width:auto;height:auto;display:block}
 .lesson-screen-view__picture.is-original .lesson-screen-view__stream{position:relative;inset:auto;width:var(--lesson-screen-native-width,100%);height:var(--lesson-screen-native-height,100%)}
+.lesson-screen-ink{position:absolute;z-index:2;overflow:hidden;cursor:crosshair}
+.lesson-screen-ink>[data-lesson-screen-ink]{position:absolute;left:0;top:0;transform-origin:0 0;outline:none}
 .lesson-screen-view__picture span{color:#bfcde0;font:12px/1.5 system-ui,sans-serif}
-.lesson-screen-view button.lesson-screen-view__resize{position:absolute;bottom:0;right:0;min-width:28px;min-height:28px;cursor:nwse-resize;background:#17283bde;border-radius:7px 0 0 0;color:#fff;font-size:16px}
+.lesson-screen-view button.lesson-screen-view__resize{position:absolute;z-index:3;bottom:0;right:0;min-width:28px;min-height:28px;cursor:nwse-resize;background:#17283bde;border-radius:7px 0 0 0;color:#fff;font-size:16px}
 .lesson-screen-dock .lesson-screen-dock__recall{position:absolute;inset:0;width:100%;height:100%;border:0;border-radius:0;background:transparent;color:transparent}
 .lesson-screen-dock .lesson-screen-dock__recall:focus-visible{color:#edf5ff}
 `;
@@ -46,12 +50,14 @@ function between(value: number, low: number, high: number) {
   return Math.min(Math.max(value, low), Math.max(low, high));
 }
 
-export function mountLessonScreenView(doc: Document, studentTile: HTMLElement, onExpanded: (value: boolean) => void) {
+export function mountLessonScreenView(doc: Document, studentTile: HTMLElement, onExpanded: (value: boolean) => void,
+  onMark?: (mark: LessonScreenMark) => void) {
   const page = doc.defaultView!;
   installStyle(doc);
   const dock = doc.createElement('div'); dock.className = 'lesson-screen-dock'; dock.dataset.lessonScreenDock = ''; dock.hidden = true;
   const panel = doc.createElement('section'); panel.className = 'lesson-screen-view'; panel.dataset.lessonScreenView = 'docked';
   panel.dataset.lessonUi = ''; panel.dataset.liveSharePrivate = ''; panel.setAttribute('aria-label', '学员共享屏幕');
+  panel.dataset.drawingBoundary = '';
   const bar = doc.createElement('div'); bar.className = 'lesson-screen-view__bar'; bar.tabIndex = 0;
   bar.title = '拖动屏幕，或按 Alt 加方向键移动'; bar.dataset.lessonScreenGrip = '';
   const title = doc.createElement('strong'); title.textContent = '学员屏幕';
@@ -76,6 +82,7 @@ export function mountLessonScreenView(doc: Document, studentTile: HTMLElement, o
   const recall = doc.createElement('button'); recall.className = 'lesson-screen-dock__recall'; recall.type = 'button'; recall.hidden = true;
   recall.dataset.lessonScreenRecall = ''; recall.textContent = '将学员屏幕收回这里';
   bar.append(title, progress, original, toggle); picture.append(waiting, trtcHost); panel.append(bar, picture, resize); dock.append(panel, recall);
+  const drawing = attachLessonScreenDrawing(picture, panel, onMark);
 
   let expanded = false;
   let hasDetail = false;
@@ -129,6 +136,7 @@ export function mountLessonScreenView(doc: Document, studentTile: HTMLElement, o
       lastWidth = bounds.width;
       dock.prepend(panel); panel.style.removeProperty('width'); panel.style.removeProperty('left'); panel.style.removeProperty('top');
     }
+    drawing.setActive(next && waiting.hidden);
     onExpanded(next);
   }
   function hitDock(event: PointerEvent, source: Window) {
@@ -143,7 +151,7 @@ export function mountLessonScreenView(doc: Document, studentTile: HTMLElement, o
     if (picture.classList.contains('is-original') && picture.contains(event.target as Node)) return;
     stopDragging?.();
     const resizing = resize.contains(event.target as Node);
-    if (!resizing && (event.target as Element).closest('button')) return;
+    if (!resizing && (event.target as Element).closest('button,[data-share-drawing-note]')) return;
     const host = panel.ownerDocument.defaultView!;
     const target = host.document.documentElement;
     const pointer = event.pointerId; const initial = inWindow(event, host, page);
@@ -225,11 +233,12 @@ export function mountLessonScreenView(doc: Document, studentTile: HTMLElement, o
       toggle.disabled = !watching || !sharing;
       dock.hidden = !watching;
       waiting.hidden = showing;
+      drawing.setActive(expanded && showing && sharing && watching);
       progress.hidden = !expanded || !delayed;
       if (!progress.hidden && !progress.textContent) progress.textContent = '正在更新 · 显示上一幅高清画面';
       const text = waitingForDetail ? '正在接收首幅高清画面…' : sharing ? '正在接收屏幕画面…' : '等待学员共享屏幕…';
       if (waiting.textContent !== text) waiting.textContent = text;
     },
-    dispose() { stopDragging?.(); page.removeEventListener('resize', onResize); panel.remove(); dock.remove(); },
+    dispose() { stopDragging?.(); drawing.dispose(); page.removeEventListener('resize', onResize); panel.remove(); dock.remove(); },
   };
 }

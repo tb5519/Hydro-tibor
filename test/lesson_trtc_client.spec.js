@@ -190,3 +190,68 @@ test('revoking a medium immediately stops its published and pending clones and p
     assert.equal(client.count('stopLocalAudio'), 1); assert.equal(client.count('stopLocalVideo'), 1);
     await rtc.dispose();
 });
+
+test('teacher and learner see both shared desktops independently, including changes during reconnect', async t => {
+    const { sdk, clients } = fakeSdk();
+    const members = new Map();
+    const create = sdk.create;
+    sdk.create = () => {
+        const client = create(); let id; let sending = false;
+        const notify = (dest, sender, live) => dest.emit(live ? 'REMOTE_VIDEO_AVAILABLE' : 'REMOTE_VIDEO_UNAVAILABLE',
+            { userId: sender, streamType: 'sub' });
+        const publish = live => {
+            sending = live;
+            for (const [other, peer] of members) if (other !== id) notify(peer, id, live);
+        };
+        for (const [name, effect] of Object.entries({
+            enterRoom({ userId }) {
+                id = userId; members.set(id, client);
+                for (const [other, peer] of members) if (other !== id && peer.isSending()) notify(client, other, true);
+            },
+            startScreenShare: () => publish(true), stopScreenShare: () => publish(false),
+            exitRoom() { if (sending) publish(false); members.delete(id); },
+        })) {
+            const call = client[name];
+            client[name] = async (...args) => { await call(...args); effect(...args); };
+        }
+        client.isSending = () => sending;
+        return client;
+    };
+    const teacher = createLessonTrtc({ screenPublisher: 'teacher' }, async () => sdk);
+    const learner = createLessonTrtc({}, async () => sdk);
+    t.after(async () => { await teacher.dispose(); await learner.dispose(); });
+    const teacherMonitor = track(); const learnerMonitor = track();
+    teacherMonitor.getSettings = learnerMonitor.getSettings = () => ({ width: 2880, height: 1800 });
+    const teacherHost = {}, learnerHost = {};
+    await Promise.all([teacher.join(ticket), learner.join({ ...ticket, userId: 'student', peerUserId: 'teacher' })]);
+    await Promise.all([teacher.setRemoteView('screen', teacherHost), learner.setRemoteView('screen', learnerHost)]);
+    await Promise.all([teacher.setScreen(teacherMonitor), learner.setScreen(learnerMonitor)]);
+    await tick();
+    const [a, b] = clients;
+    const last = (client, action) => client.calls.filter(c => c[0] === action).at(-1)?.[1];
+    assert.equal(last(a, 'startRemoteVideo').view, teacherHost); assert.equal(last(a, 'startRemoteVideo').userId, 'student');
+    assert.equal(last(b, 'startRemoteVideo').view, learnerHost); assert.equal(last(b, 'startRemoteVideo').userId, 'teacher');
+    const profile = client => ({ ...last(client, 'startScreenShare').option.profile });
+    assert.deepEqual(profile(a), { width: 1728, height: 1080, frameRate: 30, bitrate: 3732 });
+    assert.deepEqual(profile(b), { width: 1920, height: 1200, frameRate: 30, bitrate: 4608 });
+    a.emit('CONNECTION_STATE_CHANGED', { state: 'DISCONNECTED' });
+    await teacher.setScreen(null);
+    assert.equal(teacherMonitor.copy.readyState, 'ended');
+    a.emit('CONNECTION_STATE_CHANGED', { state: 'RECONNECTED' });
+    await tick();
+    assert.equal(a.isSending(), false); assert.equal(b.isSending(), true);
+    assert.equal(learnerMonitor.copy.readyState, 'live'); assert.equal(a.count('stopRemoteVideo'), 0);
+
+    teacherMonitor.getSettings = () => ({ width: 3840, height: 2160 });
+    await teacher.setScreen(teacherMonitor); await tick();
+    assert.deepEqual(profile(a), { width: 1920, height: 1080, frameRate: 30, bitrate: 4000 });
+    b.emit('CONNECTION_STATE_CHANGED', { state: 'DISCONNECTED' });
+    await learner.join({ ...ticket, userId: 'student', peerUserId: 'teacher', userSig: 'renewed' });
+    await tick();
+    const fresh = clients[2]; assert.equal(last(fresh, 'enterRoom').userSig, 'renewed');
+    assert.equal(fresh.isSending(), true); assert.equal(last(fresh, 'startRemoteVideo').view, learnerHost);
+    assert.equal(last(a, 'startRemoteVideo').view, teacherHost);
+    await learner.setRemoteView('screen', null); await learner.setScreen(null);
+    assert.equal(fresh.isSending(), false); assert.equal(a.isSending(), true);
+    assert.equal(last(fresh, 'stopRemoteVideo').userId, 'teacher'); assert.equal(teacherMonitor.copy.readyState, 'live');
+});

@@ -452,12 +452,12 @@ describe('durable classroom recovery', () => {
         await model.join(10, 'class-a', room._id, tab(10), quiet);
         assert.equal((await model.resume(10, 'new-student-tab', quiet))._id, room._id);
     });
-    it('recovers both participants after media leases are removed and long after the planned lesson end', async () => {
+    it('recovers both participants without media leases until the fifteen-minute overtime deadline', async () => {
         const room = await model.create(2, 'class-a', { studentUid: 10, tabId: tab(2) }, quiet);
         await model.join(10, 'class-a', room._id, tab(10), quiet);
         const teacherVersion = (await model.resumptions.findOne({ _id: 2 })).version;
         await model.members.deleteMany({ lessonId: room._id });
-        const later = Date.parse(room.endAt) + 8 * 3600000;
+        const later = Date.parse(room.endAt) + 15 * 60000 - 1;
         assert.equal((await model.authorize(2, 'class-a', room._id, later)).status, 'active');
         assert((await model.list(10, 'class-a', later)).lessons.some(item => item._id === room._id));
         const teacher = await model.resume(2, 'reopened-teacher-tab', quiet, later);
@@ -465,6 +465,8 @@ describe('durable classroom recovery', () => {
         assert.equal(teacher._id, room._id); assert.equal(student._id, room._id);
         assert((await model.resumptions.findOne({ _id: 2 })).version > teacherVersion);
         assert.equal((await model.members.findOne({ _id: 10 })).tabId, 'reopened-student-tab');
+        await assert.rejects(model.authorize(10, 'class-a', room._id, later + 1), code('ENDED'));
+        assert.equal(await model.resume(10, 'expired-student-tab', quiet, later + 1), null);
     });
     it('transfers the owner to a new tab and an old tab leave cannot revoke the new recovery intent', async () => {
         const { room, student } = await activePair();
@@ -822,7 +824,8 @@ describe('teacher classroom history and historical cleanup', () => {
         const currentMembers = await model.members.find({ lessonId: current._id }).toArray();
         const currentIntents = await model.resumptions.find({ lessonId: current._id }).toArray();
         const currentReservations = await model.bookingSlots.countDocuments({ lessonId: current._id });
-        const old = historyRoom('old-unclosed-room', { domainId: 'class-b', status: 'active' });
+        const old = historyRoom('old-unclosed-room', { domainId: 'class-b', status: 'active',
+            startAt: new Date(Date.now() - 3600_000), endAt: new Date(Date.now() - 60_000) });
         await model.rooms.insertOne(old);
         await model.bookingSlots.insertOne({ _id: 'old-test-reservation', lessonId: old._id, expiresAt: new Date(Date.now() + 60000) });
         assert((await model.list(10, 'class-b')).lessons.some(item => item._id === old._id));
@@ -887,13 +890,15 @@ describe('account-scoped classroom invitation notifications', () => {
     });
     it('reads invitations across authorized domains and filters terminal, expired, revoked and mismatched workspace rows', async () => {
         const now = Date.now();
-        const a = historyRoom('inbox-a', { status: 'active', startAt: new Date(now - 12 * 3600000), endAt: new Date(now - 11 * 3600000) });
+        const active = { status: 'active', startAt: new Date(now - 3600_000), endAt: new Date(now - 10 * 60000) };
+        const a = historyRoom('inbox-a', active);
         const b = historyRoom('inbox-b', { domainId: 'class-b', status: 'scheduled', startAt: new Date(now + 60000), endAt: new Date(now + 3600000) });
         const expired = historyRoom('inbox-expired', { status: 'scheduled', endAt: new Date(now - 3 * 3600000) });
+        const overtime = historyRoom('inbox-overtime', { ...active, endAt: new Date(now - 15 * 60000) });
         const terminal = historyRoom('inbox-ended');
-        const mismatch = historyRoom('inbox-workspace', { domainId: 'class-b', workspaceId: 'other', status: 'active' });
-        const another = historyRoom('inbox-other-student', { participantUids: [2, 11], studentUid: 11, status: 'active' });
-        await model.rooms.insertMany([a, b, expired, terminal, mismatch, another]);
+        const mismatch = historyRoom('inbox-workspace', { ...active, domainId: 'class-b', workspaceId: 'other' });
+        const another = historyRoom('inbox-other-student', { ...active, participantUids: [2, 11], studentUid: 11 });
+        await model.rooms.insertMany([a, b, expired, overtime, terminal, mismatch, another]);
         assert.deepEqual(new Set((await model.inbox(10, now)).map(item => item._id)), new Set([a._id, b._id]));
         const original = share.studentScope;
         share.studentScope = async (uid, domainId) => {

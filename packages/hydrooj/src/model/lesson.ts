@@ -20,6 +20,7 @@ export interface Lesson {
     // Only rooms activated with hybrid support start direct. Existing active
     // Tencent rooms stay on their original transport across a rolling update.
     avTransport?: 'direct' | 'trtc';
+    expiryCleanupPending?: boolean;
 }
 export interface LessonMember {
     _id: number; lessonId: string; tabId: string; joinedAt: Date; expiresAt: Date;
@@ -61,6 +62,8 @@ export async function scope(uid: number, domainId: string) {
     catch { return { ...await share.studentScope(uid, domainId), canTeach: false }; }
 }
 
+export const LESSON_OVERTIME_MS = 15 * 60_000;
+
 export async function authorize(uid: number, domainId: string, id: unknown, now = Date.now()) {
     if (!lessonId(id)) throw new LessonError('INVALID_MESSAGE', '课程编号无效。');
     const room = await rooms.findOne({ _id: id, domainId, participantUids: uid });
@@ -70,7 +73,7 @@ export async function authorize(uid: number, domainId: string, id: unknown, now 
         throw new LessonError('FORBIDDEN', '这节课已不在你的工作区中。');
     }
     if (room.status === 'ended' || room.status === 'cancelled'
-        || (room.status === 'scheduled' && +room.endAt + 2 * 3600_000 < now)) {
+        || +room.endAt + LESSON_OVERTIME_MS <= now) {
         throw new LessonError('ENDED', '这节课已经结束或取消。');
     }
     return room;
@@ -90,8 +93,8 @@ export async function list(uid: number, domainId: string, now = Date.now()) {
     const currentScope = { participantUids: uid, domainId, workspaceId: access.workspaceId };
     // Future bookings cannot push an unfinished live class out of the list.
     const [active, scheduled] = await Promise.all([
-        rooms.find({ ...currentScope, status: 'active' }).sort({ startAt: 1 }).toArray(),
-        rooms.find({ ...currentScope, status: 'scheduled', endAt: { $gt: new Date(now - 2 * 3600_000) } })
+        rooms.find({ ...currentScope, status: 'active', endAt: { $gt: new Date(now - LESSON_OVERTIME_MS) } }).sort({ startAt: 1 }).toArray(),
+        rooms.find({ ...currentScope, status: 'scheduled', endAt: { $gt: new Date(now - LESSON_OVERTIME_MS) } })
             .sort({ startAt: 1 }).limit(100).toArray(),
     ]);
     const candidates = [...active, ...scheduled];
@@ -140,7 +143,7 @@ export async function list(uid: number, domainId: string, now = Date.now()) {
  * they are viewing a different classroom. It never grants media admission. */
 export async function inbox(uid: number, now = Date.now(), checkAccess?: (room: Lesson) => Promise<void>) {
     const candidates = await rooms.find({ participantUids: uid,
-        $or: [{ status: 'active' }, { status: 'scheduled', endAt: { $gt: new Date(now - 2 * 3600_000) } }] })
+        status: { $in: ['active', 'scheduled'] }, endAt: { $gt: new Date(now - LESSON_OVERTIME_MS) } })
         .sort({ startAt: 1 }).toArray();
     return (await Promise.all(candidates.map(async (room) => {
         try {
@@ -230,8 +233,13 @@ async function clearRoomResumptions(room: Lesson) {
 }
 
 async function admit(uid: number, room: Lesson, tabId: string, emit: Emit, now: number,
-    recovering?: LessonResumption, legacy?: LessonMember) {
+    recovering?: LessonResumption, legacy?: LessonMember, studentConfirmed = false) {
     let previous = recovering || await resumptions.findOne({ _id: uid });
+    if (studentConfirmed && uid === room.studentUid) {
+        if (previous?.accepted && previous.lessonId === room._id) recovering = previous;
+        else if (!previous) legacy = await members.findOne({ _id: uid, lessonId: room._id,
+            expiresAt: { $gt: new Date(now) }, ownerVersion: { $exists: false } }) || undefined;
+    }
     if (legacy && previous) throw new LessonError('REPLACED', '课堂已在另一个页面继续。');
     if (previous?.lessonId && previous.lessonId !== room._id) {
         try {
@@ -300,14 +308,15 @@ async function admit(uid: number, room: Lesson, tabId: string, emit: Emit, now: 
     }
 }
 
-export async function join(uid: number, domainId: string, id: unknown, tabId: unknown, emit: Emit, now = Date.now()) {
+export async function join(uid: number, domainId: string, id: unknown, tabId: unknown, emit: Emit, now = Date.now(), studentConfirmed = false) {
     if (!lessonId(tabId)) throw new LessonError('INVALID_MESSAGE', '请刷新页面后再进入课堂。');
     const room = await authorize(uid, domainId, id, now);
     if (uid === room.studentUid && +room.startAt > now) throw new LessonError('TOO_EARLY', '还没到上课时间，稍后再来。');
-    return admit(uid, room, tabId, emit, now);
+    return admit(uid, room, tabId, emit, now, undefined, undefined, studentConfirmed);
 }
 
-export async function resume(uid: number, tabId: unknown, emit: Emit, now = Date.now(), checkAccess?: (room: Lesson) => Promise<void>) {
+export async function resume(uid: number, tabId: unknown, emit: Emit, now = Date.now(),
+    checkAccess?: (room: Lesson) => Promise<void>, promptStudent = false) {
     if (!lessonId(tabId)) throw new LessonError('INVALID_MESSAGE', '课堂窗口身份无效，请刷新页面。');
     await apply();
     const intent = await resumptions.findOne({ _id: uid });
@@ -321,6 +330,7 @@ export async function resume(uid: number, tabId: unknown, emit: Emit, now = Date
         if (!previousRoom) return null;
         const room = await authorize(uid, previousRoom.domainId, previousRoom._id, now);
         await checkAccess?.(room);
+        if (promptStudent && uid === room.studentUid) return snapshot(room, now);
         return admit(uid, room, tabId, emit, now, undefined, legacy);
     }
     if (!intent.accepted || !intent.lessonId) return null;
@@ -336,6 +346,7 @@ export async function resume(uid: number, tabId: unknown, emit: Emit, now = Date
     // A narrower/expired login on this request must not erase another valid
     // browser's durable participation. It simply cannot recover this owner.
     await checkAccess?.(room);
+    if (promptStudent && uid === room.studentUid) return snapshot(room, now);
     return admit(uid, room, tabId, emit, now, intent);
 }
 
@@ -383,11 +394,35 @@ export async function finish(uid: number, domainId: string, id: unknown, status:
         if (!room) throw new LessonError('NOT_FOUND', '没有找到这节课。');
         if (room.status === 'active' || room.status === 'scheduled') throw new LessonError('CONFLICT', '课程状态已改变，请刷新后结束上课。');
     }
+    await cleanFinishedRoom(room, emit, room.status === 'cancelled' ? '课程已取消。' : '老师已结束上课。');
+    return snapshot(room, now);
+}
+
+async function cleanFinishedRoom(room: Lesson, emit: Emit, reason: string) {
     await checkpointAttendance(room);
     await Promise.all([members.deleteMany({ lessonId: room._id }), bookingSlots.deleteMany({ lessonId: room._id }), clearRoomResumptions(room)]);
     for (const participant of room.participantUids) emit({ uid: participant, lessonId: room._id,
-        message: { type: 'ended', lessonId: room._id, reason: room.status === 'cancelled' ? '课程已取消。' : '老师已结束上课。' } });
-    return snapshot(room, now);
+        message: { type: 'ended', lessonId: room._id, reason } });
+}
+
+export async function expireOverdue(emit: Emit, now = Date.now()) {
+    await apply();
+    const overdue = { status: 'active' as const, endAt: { $lte: new Date(now - LESSON_OVERTIME_MS) } };
+    // The marker survives a process restart between the status change and attendance / member cleanup.
+    const candidates = await rooms.find({ $or: [overdue, { expiryCleanupPending: true }] }).limit(100).toArray();
+    let cleanupError: Error;
+    for (const candidate of candidates) {
+        const room = candidate.expiryCleanupPending ? candidate
+            : await rooms.findOneAndUpdate({ _id: candidate._id, ...overdue },
+                { $set: { status: 'ended', expiryCleanupPending: true, updatedAt: new Date(+candidate.endAt + LESSON_OVERTIME_MS) } },
+                { returnDocument: 'after' });
+        if (!room) continue;
+        try {
+            await cleanFinishedRoom(room, emit, '已到下课后 15 分钟，课堂已自动结束。');
+            await rooms.updateOne({ _id: room._id, expiryCleanupPending: true }, { $unset: { expiryCleanupPending: '' } });
+        } catch (error) { cleanupError = error; }
+    }
+    if (cleanupError) throw cleanupError;
 }
 
 export async function bind(uid: number, domainId: string, id: string, tabId: string, connectionId: string, serverId: string, now = Date.now(),
@@ -549,6 +584,8 @@ let indexesReady: Promise<any>;
 export function apply() {
     indexesReady ||= Promise.all([
         rooms.createIndexes([{ key: { participantUids: 1, domainId: 1, startAt: 1 }, name: 'lesson_participants_schedule' },
+            { key: { status: 1, endAt: 1 }, name: 'lesson_end_deadline' },
+            { key: { expiryCleanupPending: 1 }, name: 'lesson_pending_expiry', sparse: true },
             { key: { teacherUid: 1, domainId: 1, workspaceId: 1, status: 1, startAt: -1 }, name: 'lesson_teacher_history' }]),
         members.createIndexes([{ key: { expiresAt: 1 }, name: 'lesson_member_expiry', expireAfterSeconds: 0 },
             { key: { lessonId: 1 }, name: 'lesson_member_room' }]),

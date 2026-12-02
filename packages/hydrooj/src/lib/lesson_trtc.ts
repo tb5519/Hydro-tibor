@@ -91,9 +91,9 @@ export function createLessonTrtcTicket(config: TrtcConfig, room: Room, uid: numb
     const peerUserId = userIdFor(teacher ? room.studentUid : room.teacherUid);
     const now = Math.floor(at / 1000);
     const expires = now + ticketSeconds;
-    // Both can enter and use the microphone/camera. Only the student can publish the screen,
-    // and only the teacher can subscribe to that secondary stream.
-    const permissions = stringRoomPermissions(userId, strRoomId, config.sdkAppId, expires, teacher ? 0xbf : 0x7f);
+    // Each member can publish their own secondary stream and watch the other
+    // member's. The signature binds these permissions to this identity and room.
+    const permissions = stringRoomPermissions(userId, strRoomId, config.sdkAppId, expires, 0xff);
     return { sdkAppId: config.sdkAppId, strRoomId, userId, peerUserId, expiresAt: expires * 1000,
         userSig: sign(config, userId, now), privateMapKey: sign(config, userId, now, permissions) };
 }

@@ -24,7 +24,7 @@ export function emitLesson(event: lesson.LessonEvent) {
     if (!process.send || !process.connected) throw new LessonError('UNAVAILABLE', '课堂连接暂时不可用。');
     const payload = BSON.EJSON.stringify([event]); const bytes = Buffer.byteLength(payload);
     const video = event.message.type === 'video';
-    const screen = event.message.type === 'screen' || event.message.type === 'screen-snapshot';
+    const screen = ['screen', 'screen-snapshot', 'screen-mark'].includes(event.message.type);
     const audio = event.message.type === 'audio';
     // Camera IPC has its own bounded allowance so a large picture does not
     // consume the original microphone and control-message capacity.
@@ -95,11 +95,11 @@ export class LessonHandler extends Handler {
         const body = this.request.body;
         if (!body || typeof body !== 'object' || Array.isArray(body)) throw new LessonError('INVALID_MESSAGE', '课堂请求格式不正确。');
         const allowed = operation === 'create' ? ['operation', 'studentUid', 'startAt', 'durationMinutes', 'title', 'tabId']
-            : ['operation', 'lessonId', 'tabId'];
+            : operation === 'join' ? ['operation', 'lessonId', 'tabId', 'studentConfirmed'] : ['operation', 'lessonId', 'tabId'];
         if (Object.keys(body).some((key) => !allowed.includes(key))) throw new LessonError('INVALID_MESSAGE', '课堂请求含有无效字段。');
         const uid = this.user._id; const domainId = this.domain._id;
         const result = operation === 'create' ? await lesson.create(uid, domainId, body, emitLesson)
-            : operation === 'join' ? await lesson.join(uid, domainId, body.lessonId, body.tabId, emitLesson)
+            : operation === 'join' ? await lesson.join(uid, domainId, body.lessonId, body.tabId, emitLesson, Date.now(), body.studentConfirmed === true)
                 : operation === 'leave' ? await lesson.leave(uid, domainId, body.lessonId, body.tabId, emitLesson)
                     : await lesson.finish(uid, domainId, body.lessonId, operation === 'cancel' ? 'cancelled' : 'ended', emitLesson);
         this.response.body = { lesson: result };
@@ -140,7 +140,7 @@ export class LessonResumeHandler extends Handler {
     async post() {
         const body = this.request.body;
         if (!body || typeof body !== 'object' || Array.isArray(body)
-            || Object.keys(body).some((key) => !['tabId', 'expectedUid'].includes(key))) {
+            || Object.keys(body).some((key) => !['tabId', 'expectedUid', 'promptStudent'].includes(key))) {
             throw new LessonError('INVALID_MESSAGE', '课堂恢复请求格式不正确。');
         }
         const uid = this.user._id;
@@ -154,7 +154,7 @@ export class LessonResumeHandler extends Handler {
             try { allowed = login && login.uid === uid && !login.sudoUid && +login.expireAt > Date.now()
                 && (BigInt(login.scope ?? PERM.PERM_ALL) & permission) === permission; } catch { /* Fail closed. */ }
             if (!allowed) throw new LessonError('FORBIDDEN', '登录或课堂权限已失效，请重新登录。');
-        });
+        }, body.promptStudent === true);
         this.response.body = { uid, lesson: restored, ...(restored ? {
             apiUrl: this.url('lesson', { domainId: restored.domainId }),
             socketUrl: this.url('lesson_conn', { domainId: restored.domainId }),
@@ -324,6 +324,8 @@ export class LessonConnectionHandler extends ConnectionHandler {
     // Ephemeral, connection-scoped agreement: requesting a view never grants
     // capture consent, and consent never authorizes an unwanted transmission.
     private screenWatching = false;
+    private detailVersion = 0;
+    private otherDetailVersion = 0;
     private screenSharing = false;
     private localSnapshotVersion: number | null = null;
     private remoteSnapshotVersion: number | null = null;
@@ -352,6 +354,8 @@ export class LessonConnectionHandler extends ConnectionHandler {
     private screenRequestId = 0;
     private otherScreenRequestId = 0;
     private screenControlVersion = 0;
+    private teacherScreenVersion = 0;
+    private otherTeacherScreenVersion = 0;
     private otherScreenControlVersion = -1;
     private queue = Promise.resolve();
     private pending = 0;
@@ -418,6 +422,16 @@ export class LessonConnectionHandler extends ConnectionHandler {
             if (payload.type === 'video' && this.sampleStart && this.room?._id === payload.lessonId) this.incomingCamera++;
             const length = payload.data?.length || payload.sdp?.length || payload.candidate?.candidate?.length || 0;
             if (!this.limiter.accept(payload.type, length, receivedAt, this.otherScreenDetail)) return;
+            if (payload.type === 'screen-mark') {
+                if (this.peer && this.room?._id === payload.lessonId && this.user._id === this.room.teacherUid
+                    && this.other?.serverId === serverId && this.other.connectionId === payload.targetStreamId && this.otherScreenSharing
+                    && this.detailVersion && this.screenRequestId === payload.requestId
+                    && receivedAt - this.lastAuthorization <= 6500 && receivedAt - this.lastLoginCheck <= 6500) {
+                    emitLesson({ uid: this.other._id, lessonId: this.room._id, connectionId: this.other.connectionId, sentAt: receivedAt,
+                        message: { ...payload, uid: this.user._id, streamId: this.connectionId, detailVersion: this.detailVersion } });
+                }
+                return;
+            }
             if (['video', 'audio', 'screen', 'camera-window', 'screen-window'].includes(payload.type)) {
                 if (this.peer?.lessonId === payload.lessonId && payload.seq > this.sequences[payload.type]
                     && (payload.type !== 'screen' || this.screenSharing)
@@ -457,7 +471,14 @@ export class LessonConnectionHandler extends ConnectionHandler {
                 if (payload.type === 'pulse') this.lastActivity = Math.max(this.lastActivity, receivedAt);
                 await this.checkSession();
                 if (!this.closing) {
-                    if (payload.type === 'screen-view' || payload.type === 'screen-state') this.screenControl(payload, receivedAt);
+                    if (payload.type === 'teacher-screen') {
+                        if (this.mediaConfig.provider === 'trtc' && this.user._id === this.room.teacherUid
+                            && this.room._id === payload.lessonId && this.other?.connectionId === payload.targetStreamId) {
+                            emitLesson({ uid: this.room.studentUid, lessonId: this.room._id, connectionId: this.other.connectionId,
+                                sentAt: receivedAt, message: { ...payload, uid: this.user._id, streamId: this.connectionId,
+                                    version: ++this.teacherScreenVersion } });
+                        }
+                    } else if (payload.type === 'screen-view' || payload.type === 'screen-state') this.screenControl(payload, receivedAt);
                     else {
                         const d = payload.display;
                         if (this.other && d && receivedAt - this.lastDisplayReport >= 20000) {
@@ -558,7 +579,8 @@ export class LessonConnectionHandler extends ConnectionHandler {
         this.localSnapshotVersion = null; this.remoteSnapshotVersion = null;
         this.lastReceivedSnapshot = -1;
         this.otherScreenWatching = false; this.otherScreenDetail = false; this.otherScreenSharing = false;
-        this.otherScreenControlVersion = -1;
+        this.otherTeacherScreenVersion = 0;
+        this.otherScreenControlVersion = -1; this.detailVersion = 0; this.otherDetailVersion = 0;
         this.screenTiles = false; this.otherScreenTiles = false; this.localScreenVp8 = false; this.remoteScreenVp8 = false;
         this.localSharp = false; this.remoteSharp = false;
         this.localAcceptsVp8 = false; this.remoteAcceptsVp8 = false;
@@ -583,6 +605,7 @@ export class LessonConnectionHandler extends ConnectionHandler {
         if (payload.type === 'screen-view') {
             if (payload.watching && !this.screenWatching) this.screenRequestId = this.screenControlVersion + 1;
             if (!payload.watching) this.screenRequestId = 0;
+            this.detailVersion = payload.watching && payload.mode === 'detail' ? this.detailVersion || this.screenControlVersion + 1 : 0;
             this.screenWatching = payload.watching;
             this.screenTiles = payload.watching && payload.mode === 'detail' && payload.tiles === true;
             if (!this.screenTiles) this.localScreenVp8 = false;
@@ -592,6 +615,7 @@ export class LessonConnectionHandler extends ConnectionHandler {
         emitLesson({ uid: this.other._id, lessonId: this.room._id, connectionId: this.other.connectionId,
             sentAt: Date.now(), message: { ...payload, uid: this.user._id, streamId: this.connectionId,
                 ...(teacher && this.screenRequestId && { requestId: this.screenRequestId }),
+                ...(teacher && this.detailVersion && { detailVersion: this.detailVersion }),
                 ...(this.localSnapshotVersion !== null && { snapshotVersion: this.localSnapshotVersion }),
                 controlVersion: ++this.screenControlVersion } });
     }
@@ -627,10 +651,10 @@ export class LessonConnectionHandler extends ConnectionHandler {
                 ? createLessonTrtcTicket(this.mediaConfig, room, this.user._id) : null;
             if (trtc) this.ticketExpiresAt = trtc.expiresAt;
             if (announce) {
-                this.send({ type: 'ready', mediaProvider: this.mediaConfig.provider, ...(trtc ? { trtc, screenSnapshots: true,
+                this.send({ type: 'ready', mediaProvider: this.mediaConfig.provider, ...(trtc ? { trtc, screenSnapshots: true, teacherScreen: true,
                     ...(this.peer.p2p && { avTransport: this.cloudAv ? 'trtc' : 'direct', ownStreamId: this.connectionId,
                         iceServers: lessonIceServers(this.mediaConfig) }) } : { displayStats: true, cameraFlow: true, cameraVp8: true, screenFlow: true, screenTiles: true, screenVp8: true, screenSharp: true }),
-                    screenModes: true, lesson: snapshot, peerOnline: !!other, ...(other ? { peerStreamId: other.connectionId } : {}) });
+                    screenModes: true, screenMarks: true, lesson: snapshot, peerOnline: !!other, ...(other ? { peerStreamId: other.connectionId } : {}) });
                 this.announced = true;
             } else {
                 if (trtc) this.send({ type: 'trtc-ticket', lessonId: room._id, trtc });
@@ -675,6 +699,29 @@ export class LessonConnectionHandler extends ConnectionHandler {
             await this.incomingAvQueue;
             return;
         }
+        if (message.type === 'teacher-screen') {
+            if (this.mediaConfig.provider === 'trtc' && this.user._id === this.room.studentUid
+                && message.uid === this.room.teacherUid && message.lessonId === this.room._id
+                && event.connectionId === this.connectionId && message.targetStreamId === this.connectionId
+                && this.other?.connectionId === message.streamId && typeof message.sharing === 'boolean'
+                && Number.isSafeInteger(message.version) && message.version > this.otherTeacherScreenVersion
+                && event.sentAt && Date.now() - event.sentAt <= 10000 && event.sentAt <= Date.now() + 1000
+                && Date.now() - this.lastAuthorization <= 6500 && Date.now() - this.lastLoginCheck <= 6500) {
+                this.otherTeacherScreenVersion = message.version;
+                this.send(message);
+            }
+            return;
+        }
+        if (message.type === 'screen-mark') {
+            const now = Date.now();
+            if (this.user._id === this.room.studentUid && this.screenSharing && this.otherScreenDetail && this.otherDetailVersion
+                && this.otherDetailVersion === message.detailVersion && this.otherScreenRequestId === message.requestId
+                && event.connectionId === this.connectionId && message.targetStreamId === this.connectionId && message.lessonId === this.room._id
+                && this.other?.connectionId === message.streamId && this.other?._id === message.uid && message.uid === this.room.teacherUid
+                && event.sentAt && now - event.sentAt <= 1500 && event.sentAt <= now + 1000
+                && now - this.lastLoginCheck <= 6500 && now - this.lastAuthorization <= 6500 && this.conn.bufferedAmount < 128 * 1024) this.send(message);
+            return;
+        }
         if (['screen-view', 'screen-state'].includes(message.type)) {
             // Consent is a versioned control. An IPC delay that makes a video frame
             // obsolete must not discard a fresh request to show the learner a choice.
@@ -691,6 +738,7 @@ export class LessonConnectionHandler extends ConnectionHandler {
                 this.otherScreenWatching = message.watching;
                 this.otherScreenRequestId = message.watching ? message.requestId || 0 : 0;
                 this.otherScreenDetail = message.watching && message.mode === 'detail';
+                this.otherDetailVersion = this.otherScreenDetail ? message.detailVersion || 0 : 0;
                 this.otherScreenTiles = this.otherScreenDetail && message.tiles === true;
                 if (!this.otherScreenTiles) this.remoteScreenVp8 = false;
             } else {
@@ -837,6 +885,16 @@ export function apply(ctx: Context) {
     ctx.Connection('lesson_conn', '/lesson/conn', LessonConnectionHandler, PRIV.PRIV_USER_PROFILE);
     ctx.on('handler/after', injectLesson);
     if (!process.env.NODE_APP_INSTANCE || process.env.NODE_APP_INSTANCE === '0') {
+        let expiring = false;
+        const expire = async () => {
+            if (expiring) return;
+            expiring = true;
+            try { await lesson.expireOverdue(emitLesson); }
+            catch (error) { ctx.logger.warn('Classroom expiry failed: %o', error); }
+            finally { expiring = false; }
+        };
+        ctx.interval(expire, 5000);
+        void expire();
         ctx.interval(() => lesson.retryAttendance().catch((error) => ctx.logger.warn('Classroom attendance retry failed: %o', error)), 30_000);
     }
 }

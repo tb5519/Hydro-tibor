@@ -401,6 +401,9 @@ async function fixture(t, options = {}) {
         await page.goto(`http://127.0.0.1:${httpServer.address().port}/class/${uid}`);
         if (options.nativeTabs) await page.bringToFront();
         await page.locator('#start').click();
+        // A new learner document requires a real join gesture even for an
+        // active room. Reconnects in the same document retain membership.
+        if (uid === room.studentUid) await page.locator('[data-lesson-reminder-join]').click();
     }
     if (safariEngine) {
         // On Mac the first automatic attempt to play sound may need a user gesture.
@@ -521,7 +524,7 @@ it('recovers both participants three times across real background/frozen tabs, t
     await learner.waitForFunction(() => deviceTracks.filter(track => track.readyState === 'live').length === 2, null, eventually);
     assert.equal(await learner.evaluate(() => screenCaptureTracks.length), 1, 'rejoining must not open a screen picker');
     assert(await learner.evaluate(() => originalTracks.every(track => track.readyState === 'ended') && screenCaptureTracks[0].readyState === 'ended'));
-    assert.equal(actions.filter(item => item.operation === 'join' && item.uid === 5).length, 1);
+    assert.equal(actions.filter(item => item.operation === 'join' && item.uid === 5).length, 2, 'one entry click and one explicit rejoin');
     await teacher.bringToFront();
     if (await teacher.locator('[data-lesson-screen-toggle]').getAttribute('aria-pressed') === 'true') {
         await teacher.locator('[data-lesson-screen-toggle]').click();
@@ -643,7 +646,10 @@ it('limits a complex whole-screen stream beside camera and audio on one ordered 
     deliver({ ...held, seq: held.seq + 50 });
     await wait(250);
     assert.equal(await teacher.locator('[data-lesson-remote-screen]').getAttribute('src'), null);
-    await learner.locator('[data-lesson-screen-stop]').click();
+    assert.equal(await learner.locator('[data-lesson-screen-stop]').count(), 0);
+    await learner.evaluate(() => {
+        const track = screenCaptureTracks.at(-1); track.stop(); track.dispatchEvent(new Event('ended'));
+    });
     assert.equal(await learner.evaluate(() => screenCaptureTracks.at(-1).readyState), 'ended');
     assert(await learner.evaluate(() => document.querySelector('[data-lesson-local-video]').srcObject.active));
     assert.deepEqual(errors, []);

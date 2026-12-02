@@ -403,8 +403,8 @@ it('browser stop-sharing stops the capture, reports stopped, and never restarts 
     assert.equal(f.userMediaCalls, 0);
 });
 
-it('explicit learner stop and disposal close tracks and prevent late messages from resuming capture', async t => {
-    const f = fixture(t); f.screen.receive(request()); await f.screen.startSharing(); f.screen.stopSharing();
+it('leaving the lesson and disposing close tracks and prevent late messages from resuming capture', async t => {
+    const f = fixture(t); f.screen.receive(request()); await f.screen.startSharing(); f.screen.stop();
     assert(f.streams[0].track.stopped > 0); assert.equal(f.screen.snapshot().sharing, false);
     f.screen.dispose(); f.screen.receive(request()); await f.screen.startSharing();
     assert.equal(f.captures.length, 1); f.screen.capture();
@@ -1045,4 +1045,30 @@ it('docked screenshots are scoped to consent and the current peer, and a late de
     share(); snapshot(4); assert.equal(f.screen.snapshot().remoteSource, jpeg);
     f.screen.toggleView(); snapshot(5); assert.equal(f.screen.snapshot().remoteSource, null);
     assert.equal(f.screen.snapshot().trtcVisible, false);
+});
+
+it('cloud detail marks use the existing authorized local screen and retire when the view or socket changes', async t => {
+    const f = fixture(t);
+    f.screen.setTrtc({ async setScreen() {}, async setRemoteView() {} });
+    f.screen.setPeerOnline(true, 'teacher-tab-A', false, true, false, false, false, true, true);
+    const detail = request(true, { requestId: 4, detailVersion: 6, mode: 'detail' });
+    const point = { width: 1280, height: 720, packet: { strokeId: 'teacher-stroke-1', sequence: 0, phase: 'start', points: [[640, 360]] } };
+    const mark = { ...detail, type: 'screen-mark', mark: point };
+    f.screen.receive(detail); f.screen.receive(mark); await tick();
+    assert.equal(f.screen.hasMarks(), false); assert.equal(f.captures.length, 0);
+    await f.screen.startSharing();
+    f.screen.receive({ ...mark, detailVersion: 5 }); f.screen.receive({ ...mark, streamId: 'other-teacher' }); await tick();
+    assert.equal(f.screen.hasMarks(), false);
+    f.screen.receive(mark); await tick();
+    assert(f.screen.hasMarks()); assert(f.window.document.querySelector('[data-share-drawing-stroke]'));
+    assert.equal(f.captures.length, 1); assert.equal(f.userMediaCalls, 0);
+    f.screen.receive(request(true, { requestId: 4, mode: 'preview' }));
+    f.screen.receive(mark); await tick();
+    assert.equal(f.screen.hasMarks(), false); assert(!f.window.document.querySelector('[data-lesson-student-marks]'));
+    f.screen.receive({ ...detail, detailVersion: 9 }); f.screen.receive(mark); await tick();
+    assert.equal(f.screen.hasMarks(), false);
+    f.screen.receive({ ...mark, detailVersion: 9 }); await tick(); assert(f.screen.hasMarks());
+    f.screen.setConnected(false); assert.equal(f.screen.hasMarks(), false);
+    assert(!f.window.document.querySelector('[data-lesson-student-marks]'));
+    assert.equal(f.sent.filter(item => item.type === 'screen-mark').length, 0);
 });
