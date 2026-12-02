@@ -101,7 +101,7 @@ function audioFixture({ capture, resume, setupState, inputPaused } = {}) {
     class AudioContext {
         constructor() { this.state = 'running'; this.destination = {}; this.audioWorklet = { async addModule() {} }; }
         resume() { calls.push('resume'); return resume ? resume(this) : Promise.resolve(); }
-        async close() {}
+        async close() { this.state = 'closed'; }
         createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
     }
     class AudioWorkletNode {
@@ -128,6 +128,28 @@ function audioFixture({ capture, resume, setupState, inputPaused } = {}) {
         onSetupState(state) { states.push(state); setupState?.(state); } });
     return { audio, nodes, errors, states, calls, tracks, window, get captures() { return captures; } };
 }
+
+it('reserves only speaker output in the join click and carries it across late classroom startup', async () => {
+    let primed;
+    const f = audioFixture({ resume: async context => { primed = context; } });
+    const accept = f.audio.reserveOutput();
+    assert.deepEqual(f.calls, ['resume']);
+    assert.equal(f.nodes.length, 0); assert.equal(f.captures, 0);
+    f.audio.stop();
+    accept(true);
+    await f.audio.listen();
+    assert.equal(f.audio.context, primed); assert.equal(f.nodes.length, 1);
+    assert.deepEqual(f.calls, ['resume']);
+    f.audio.stop(); assert.equal(primed.state, 'closed');
+});
+
+it('releases an unused classroom output reservation without capturing or attaching a device', () => {
+    let primed;
+    const f = audioFixture({ resume: async context => { primed = context; } });
+    const release = f.audio.reserveOutput(); release(false);
+    assert.equal(primed.state, 'closed'); assert.equal(f.audio.context, null);
+    assert.equal(f.nodes.length, 0); assert.equal(f.captures, 0);
+});
 
 it('a cloud classroom captures and mutes the real microphone without creating a legacy audio processor', async () => {
     const f = audioFixture();
@@ -235,7 +257,7 @@ it('keeps microphone permission rejection distinct from browser playback blockin
 for (const synchronous of [false, true]) it(`labels a ${synchronous ? 'synchronous' : 'rejected'} audio resume failure as playback blocking`, async () => {
     const denied = Object.assign(new Error('autoplay denied'), { name: 'NotAllowedError' });
     const f = audioFixture({ resume: () => { if (synchronous) throw denied; return Promise.reject(denied); } });
-    await assert.rejects(f.audio.start(), (error) => error.name === 'VoicePlaybackBlockedError' && /开启声音/.test(error.message));
+    await assert.rejects(f.audio.start(), (error) => error.name === 'VoicePlaybackBlockedError' && error.browserBlocked === true && /开启声音/.test(error.message));
     assert.deepEqual(f.states, ['idle', 'microphone-pending', 'microphone-granted', 'idle']);
     assert.equal(f.captures, 1);
     assert.equal(f.tracks[0].stopped, true, 'a failed setup does not leave a microphone running');
@@ -250,6 +272,15 @@ it('reports a bounded playback timeout after microphone grant without mistaking 
     assert.equal(f.tracks[0].stopped, true);
 });
 
+it('distinguishes a policy-suspended speaker from a closed or failed audio device', async () => {
+    for (const state of ['suspended', 'interrupted', 'closed']) {
+        const f = audioFixture({ resume: async context => { context.state = state; } });
+        await assert.rejects(f.audio.start(), { name: 'VoicePlaybackBlockedError', browserBlocked: state === 'suspended' });
+    }
+    const f = audioFixture({ resume: async () => { throw Object.assign(new Error('device'), { name: 'InvalidStateError' }); } });
+    await assert.rejects(f.audio.start(), { name: 'VoicePlaybackBlockedError', browserBlocked: false });
+});
+
 it('keeps the playback action available when a Mac interruption survives a resolved resume', async () => {
     let interrupted = true;
     const f = audioFixture({ resume: async context => { context.state = interrupted ? 'interrupted' : 'running'; } });
@@ -260,7 +291,7 @@ it('keeps the playback action available when a Mac interruption survives a resol
     const context = f.audio.context;
     interrupted = true; context.state = 'interrupted';
     await assert.rejects(f.audio.start(), { name: 'VoicePlaybackBlockedError' });
-    await assert.rejects(f.audio.listen(), { name: 'VoicePlaybackBlockedError' });
+    await assert.rejects(f.audio.listen(), { name: 'VoicePlaybackBlockedError', browserBlocked: false });
     assert.equal(f.captures, 2); assert.equal(f.tracks[1].enabled, false);
     interrupted = false; await f.audio.listen();
     assert.equal(f.audio.context, context); assert.equal(f.tracks[1].enabled, false);

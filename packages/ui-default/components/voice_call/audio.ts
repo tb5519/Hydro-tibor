@@ -124,7 +124,7 @@ export function microphoneError(error: any) {
 export type VoiceAudioSetupState = 'microphone-pending' | 'microphone-granted' | 'ready' | 'idle';
 
 export class VoicePlaybackBlockedError extends Error {
-  constructor(message = '浏览器暂停了语音，请点击下方按钮开启声音。') {
+  constructor(message = '浏览器暂停了语音，请点击下方按钮开启声音。', readonly browserBlocked = false) {
     super(message); this.name = 'VoicePlaybackBlockedError';
   }
 }
@@ -153,6 +153,31 @@ export class VoiceAudio {
   get inputEnded() { return this.stream?.getAudioTracks().some(track => track.readyState === 'ended') === true; }
   get needsResume() { return !!this.processor && this.context?.state !== 'running'; }
 
+  /** Prepare the output clock in the entry click, before transport selection. No device is captured. */
+  reserveOutput() {
+    let context: AudioContext;
+    try { context = new AudioContext({ latencyHint: 'interactive' }); } catch { return; }
+    try { void context.resume().catch(() => {}); } catch { /* Retry once there is real audio to play. */ }
+    return (use: boolean) => {
+      if (use && !this.context && context.state !== 'closed') this.context = context;
+      else void context.close().catch(() => {});
+    };
+  }
+  private resumeRequest(context: AudioContext, message?: string) {
+    const failure = (error: unknown) => new VoicePlaybackBlockedError(message, (error as Error)?.name === 'NotAllowedError');
+    try { return context.resume().catch(error => { throw failure(error); }); }
+    catch (error) { return Promise.reject(failure(error)); }
+  }
+  private async waitForPlayback(context: AudioContext, request: Promise<void>, message?: string) {
+    const failure = () => new VoicePlaybackBlockedError(message, context.state === 'suspended');
+    let timeout = 0;
+    try {
+      await Promise.race([request, new Promise((_, reject) => {
+        timeout = window.setTimeout(() => reject(failure()), 1800);
+      })]);
+      if (context.state !== 'running') throw failure();
+    } finally { window.clearTimeout(timeout); }
+  }
   private audioContext() {
     if (!this.context) {
       this.stop();
@@ -160,15 +185,8 @@ export class VoiceAudio {
     }
     return this.context;
   }
-  private async resume(context: AudioContext, message?: string) {
-    let timeout = 0;
-    try {
-      await Promise.race([context.resume(), new Promise((_, reject) => {
-        timeout = window.setTimeout(() => reject(new VoicePlaybackBlockedError(message)), 1800);
-      })]);
-      if (context.state !== 'running') throw new VoicePlaybackBlockedError(message);
-    } catch { throw new VoicePlaybackBlockedError(message); }
-    finally { window.clearTimeout(timeout); }
+  private resume(context: AudioContext, message?: string) {
+    return this.waitForPlayback(context, this.resumeRequest(context, message), message);
   }
   private async makeOutput(context: AudioContext, generation: number) {
     const url = URL.createObjectURL(new Blob([VOICE_WORKLET_SOURCE], { type: 'text/javascript' }));
@@ -232,9 +250,7 @@ export class VoiceAudio {
     const ownsInput = () => generation === this.generation && inputAttempt === this.inputAttempt;
     // Preserve user activation for both browser calls. Only start the timeout
     // for playback after the learner has answered the native microphone prompt.
-    let resume: Promise<void>;
-    try { resume = context ? context.resume().catch(() => { throw new VoicePlaybackBlockedError(); }) : Promise.resolve(); }
-    catch { resume = Promise.reject(new VoicePlaybackBlockedError()); }
+    const resume = context ? this.resumeRequest(context) : Promise.resolve();
     void resume.catch(() => {});
     try {
       this.options.onSetupState?.('microphone-pending');
@@ -250,12 +266,8 @@ export class VoiceAudio {
       this.options.onSetupState?.('microphone-granted');
       if (!ownsInput()) return;
       if (context) {
-        let timeout = 0;
-        try {
-          await Promise.race([resume, new Promise((_, reject) => { timeout = window.setTimeout(() => reject(new VoicePlaybackBlockedError()), 1800); })]);
-        } finally { window.clearTimeout(timeout); }
+        await this.waitForPlayback(context, resume);
         if (!ownsInput()) return;
-        if (context.state !== 'running') throw new VoicePlaybackBlockedError();
         await this.output(context, generation);
       }
       if (!ownsInput()) return;

@@ -19,7 +19,7 @@ interface TrtcOptions {
   screenPublisher?: 'teacher' | 'student';
   onConnection?: (state: Connection) => void;
   onRemoteVideo?: (kind: VideoKind, available: boolean) => void;
-  onAutoplayBlocked?: (blocked: boolean) => void;
+  onAutoplayBlocked?: (blocked: boolean, kind: TrackKind) => void;
   onError?: (error: Error) => void;
 }
 
@@ -62,7 +62,7 @@ export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
     sdk: any; client: any; ticket: TrtcTicket; joined: boolean; lost: boolean; reconnecting: boolean; kicked: boolean;
     published: Partial<Record<TrackKind, Published>>; available: Set<VideoKind>;
     playing: Partial<Record<VideoKind, HTMLElement>>; audioAvailable: boolean; audioMuted?: boolean;
-    resumes: Map<string, () => Promise<void>>; copies: Map<MediaStreamTrack, TrackKind>;
+    resumes: Map<TrackKind, () => Promise<void>>; copies: Map<MediaStreamTrack, TrackKind>;
     screenRetries: Partial<Record<ScreenDirection, ScreenRetry>>;
   }
   let room: Room | null = null;
@@ -182,10 +182,13 @@ export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
     ]);
     if (jobs.some(result => result.status === 'rejected')) failed();
   };
+  const clearBlocked = (r: Room, kind: TrackKind) => {
+    if (r.resumes.delete(kind)) options.onAutoplayBlocked?.(false, kind);
+  };
   const resetRemote = (r: Room) => {
     for (const kind of r.available) options.onRemoteVideo?.(kind, false);
     r.available.clear(); r.playing = {}; r.audioAvailable = false; r.audioMuted = undefined;
-    if (r.resumes.size) { r.resumes.clear(); options.onAutoplayBlocked?.(false); }
+    for (const kind of r.resumes.keys()) clearBlocked(r, kind);
   };
   const close = async (r: Room) => {
     r.client.off('*'); resetRemote(r);
@@ -212,11 +215,12 @@ export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
       on(available ? 'REMOTE_VIDEO_AVAILABLE' : 'REMOTE_VIDEO_UNAVAILABLE', ({ userId, streamType: type }) => {
         if (!peer(userId) || ![sdk.TYPE.STREAM_TYPE_MAIN, sdk.TYPE.STREAM_TYPE_SUB].includes(type)) return;
         const kind = type === sdk.TYPE.STREAM_TYPE_SUB ? 'screen' : 'camera';
-        if (available) r.available.add(kind); else { r.available.delete(kind); delete r.playing[kind]; }
+        if (available) r.available.add(kind); else { r.available.delete(kind); delete r.playing[kind]; clearBlocked(r, kind); }
         options.onRemoteVideo?.(kind, available); eventJob(r, () => syncView(r, kind));
       });
       on(available ? 'REMOTE_AUDIO_AVAILABLE' : 'REMOTE_AUDIO_UNAVAILABLE', ({ userId }) => {
         if (!peer(userId)) return;
+        if (!available) clearBlocked(r, 'audio');
         r.audioAvailable = available; r.audioMuted = undefined; eventJob(r, () => syncAudio(r));
       });
     }
@@ -229,8 +233,18 @@ export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
       } else failed(cause);
     });
     on('AUTOPLAY_FAILED', ({ userId, mediaType, resume }) => {
-      if ((userId && !peer(userId)) || typeof resume !== 'function') return;
-      r.resumes.set(mediaType, resume); options.onAutoplayBlocked?.(true);
+      if (!peer(userId) || typeof resume !== 'function') return;
+      const kind: TrackKind = mediaType === 'video' ? 'camera' : mediaType;
+      if (kind === 'audio' ? muted || !r.audioAvailable : !views[kind]) return;
+      r.resumes.set(kind, resume); options.onAutoplayBlocked?.(true, kind);
+    });
+    // SDK 5.21 can resolve resume() even if its HTMLMediaElement.play() was
+    // rejected. The player's PLAYING event confirms actual recovery.
+    on('AUDIO_PLAY_STATE_CHANGED', ({ userId, state }) => {
+      if (peer(userId) && state === 'PLAYING') clearBlocked(r, 'audio');
+    });
+    on('VIDEO_PLAY_STATE_CHANGED', ({ userId, state, streamType: type }) => {
+      if (peer(userId) && state === 'PLAYING') clearBlocked(r, type === sdk.TYPE.STREAM_TYPE_SUB ? 'screen' : 'camera');
     });
     on('CONNECTION_STATE_CHANGED', ({ state, isReconnecting }) => {
       if (state === 'CONNECTED' || state === 'RECONNECTED') {
@@ -310,20 +324,24 @@ export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
     setAudio: (track: MediaStreamTrack | null) => setTrack('audio', track),
     setCamera: (track: MediaStreamTrack | null) => setTrack('camera', track),
     setScreen: (track: MediaStreamTrack | null) => setTrack('screen', track),
-    setRemoteView(kind: VideoKind, view: HTMLElement | null) { views[kind] = view; return update((r) => syncView(r, kind)); },
+    setRemoteView(kind: VideoKind, view: HTMLElement | null) {
+      views[kind] = view;
+      if (!view && room) clearBlocked(room, kind);
+      return update((r) => syncView(r, kind));
+    },
     retryRemoteScreen() {
       return update(async (r) => { if (views.screen) await syncScreen(r, 'subscribe', true); });
     },
-    setRemoteAudioMuted(value: boolean) { muted = value; return update(syncAudio); },
+    setRemoteAudioMuted(value: boolean) {
+      muted = value;
+      if (value && room) clearBlocked(room, 'audio');
+      return update(syncAudio);
+    },
     async resumePlayback() {
       const r = room;
       if (!r || disposed) return;
       // Call resume synchronously from the click, before crossing an await.
-      const resumes = [...r.resumes.entries()];
-      await Promise.all(resumes.map(async ([key, resume]) => {
-        await resume(); if (r.resumes.get(key) === resume) r.resumes.delete(key);
-      }));
-      if (active(r)) options.onAutoplayBlocked?.(!!r.resumes.size);
+      await Promise.allSettled([...r.resumes.values()].map(async resume => resume()));
     },
     dispose() {
       disposed = true; clearTimeout(retry); ticket = null;

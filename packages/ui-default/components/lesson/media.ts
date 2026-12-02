@@ -54,7 +54,20 @@ const VIDEO_BYTES_PER_SECOND = 3 * 1024 * 1024;
 const VIDEO_FRAME_TARGET = Math.floor(VIDEO_BYTES_PER_SECOND / VIDEO_FPS) - 256;
 const MAX_VIDEO_LENGTH = 262144;
 const STALE_VIDEO_MS = 1800;
+const PLAYBACK_BUTTON_STYLE = `
+.lesson-sound-retry {
+  box-sizing:border-box;display:flex;flex:0 0 auto;align-items:center;justify-content:center;gap:8px;
+  min-height:44px;margin:0 6px;padding:8px 10px;border:1px solid #93c5fd;border-radius:8px;
+  background:#1d4ed8;color:white;font:650 14px/1.35 system-ui,sans-serif;cursor:pointer;
+}
+.lesson-sound-retry:hover{background:#1e40af}
+.lesson-sound-retry:focus-visible{outline:3px solid #fbbf24;outline-offset:-3px}
+.lesson-sound-retry[hidden]{display:none!important}
+.lesson-sound-retry svg{flex:none;width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.lesson-sound-retry--page{position:fixed;z-index:2147483006;top:12px;left:50%;transform:translateX(-50%);margin:0;max-width:calc(100vw - 16px);padding-inline:18px;box-shadow:0 3px 16px #0f172a44}
+`;
 const PIP_STYLE = `
+${PLAYBACK_BUTTON_STYLE}
 *{box-sizing:border-box}body{margin:0;background:#111827;color:#f8fafc;font:13px system-ui,sans-serif}
 .lesson-media{position:relative!important;inset:auto!important;transform:none!important;display:flex;flex-direction:column;width:100%!important;max-width:none!important;height:100vh;max-height:100vh;overflow:hidden;border:0!important;border-radius:0!important;box-shadow:none!important;background:#111827;color:#f8fafc}
 .lesson-media__header{display:flex;flex-shrink:0;align-items:center;justify-content:space-between;gap:8px;padding:5px 8px;font-size:12px}.lesson-media__header strong{font-size:13px}.lesson-media__content{display:flex;flex-direction:column;min-height:0;overflow:auto;flex:0 1 auto;scrollbar-width:thin}.lesson-media__content>*{flex-shrink:0}
@@ -111,7 +124,9 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
   const directVideo = el('video'); directVideo.autoplay = true; directVideo.playsInline = true; directVideo.muted = true;
   directVideo.style.transform = 'none'; directVideo.hidden = true; directVideo.dataset.lessonDirectCamera = '';
   remoteTile.insertBefore(directVideo, remoteName);
-  const directAudio = el('audio'); directAudio.autoplay = true; root.append(directAudio);
+  // Keep the player's autoplay grant in the joining document when the camera panel moves into PiP.
+  const directAudio = el('audio'); directAudio.autoplay = true; directAudio.dataset.lessonDirectAudio = '';
+  doc.body.append(directAudio);
   const screenView = mountLessonScreenView(doc, remoteTile, expanded => screen?.setExpanded(expanded), mark => screen?.sendMark(mark));
   function createScreenImage() {
     const image = screenView.picture.ownerDocument.createElement('img'); image.dataset.lessonRemoteScreen = ''; image.hidden = true;
@@ -170,8 +185,31 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
   const screenStatus = el('p', 'lesson-media__screen-status'); screenStatus.dataset.lessonScreenStatus = ''; screenStatus.setAttribute('role', 'status'); screenStatus.hidden = true;
   const desktop = control('重新打开悬浮窗', 'data-lesson-desktop'); desktop.hidden = true;
   const retry = control('重试设备', 'data-lesson-device-retry'); retry.hidden = true;
-  const outputRetry = control('点一下，听课堂声音', 'data-lesson-resume-sound'); outputRetry.hidden = true;
-  outputRetry.addEventListener('click', () => { void restoreOutput(); });
+  const cameraRetry = control('点击播放对方摄像头', 'data-lesson-resume-camera');
+  cameraRetry.hidden = true;
+  cameraRetry.addEventListener('click', () => { void restoreOutput(); });
+  const learnerScreenRetry = el('button', '', '点击播放学员屏幕');
+  learnerScreenRetry.type = 'button'; learnerScreenRetry.hidden = true;
+  learnerScreenRetry.style.cssText = 'position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);z-index:3';
+  learnerScreenRetry.addEventListener('click', () => { void restoreOutput(); });
+  screenView.picture.append(learnerScreenRetry);
+  const soundStyle = el('style', '', PLAYBACK_BUTTON_STYLE); doc.head.append(soundStyle);
+  function soundButton() {
+    const button = el('button'); button.type = 'button'; button.hidden = true;
+    icon(button, 'M11 4 5.5 8.5H2.5v7h3L11 20zM15 8a6 6 0 0 1 0 8M18 5a10 10 0 0 1 0 14');
+    button.className = 'lesson-sound-retry';
+    button.append(el('span', '', '点一下，听课堂声音'));
+    button.addEventListener('click', () => { void restoreOutput(); });
+    return button;
+  }
+  const outputRetry = soundButton(); outputRetry.dataset.lessonResumeSound = '';
+  const pageOutputRetry = soundButton(); pageOutputRetry.classList.add('lesson-sound-retry--page');
+  pageOutputRetry.dataset.lessonPageResumeSound = '';
+  pageOutputRetry.dataset.lessonUi = ''; pageOutputRetry.dataset.liveSharePrivate = '';
+  function setPlaybackRetryVisible(visible: boolean) {
+    outputRetry.hidden = !visible;
+    pageOutputRetry.hidden = !visible || root.ownerDocument === doc;
+  }
   const leave = control('离开课堂', 'data-lesson-media-leave'); leave.className = 'is-danger';
   const exitOverlay = el('div', 'lesson-media__exit'); exitOverlay.hidden = true; exitOverlay.dataset.lessonExitDialog = '';
   exitOverlay.setAttribute('role', 'dialog'); exitOverlay.setAttribute('aria-modal', 'true'); exitOverlay.setAttribute('aria-label', '确认退出课堂');
@@ -190,7 +228,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     macScreenHelp.append(el('p', '', macSystemPermission(browser, '屏幕录制')), el('p', '', '设置好后回到课堂，点「选择整个屏幕」。'));
     screenStatus.after(macScreenHelp);
   }
-  root.append(header, content, controls, exitOverlay); doc.body.append(root);
+  root.append(header, outputRetry, content, controls, exitOverlay); doc.body.append(root, pageOutputRetry);
 
   let current: LessonMediaRoom | null = null;
   let connected = false;
@@ -205,9 +243,21 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
   let cloudScreenTrack: MediaStreamTrack | null = null;
   let cloudLocked = false;
   let cloudCameraAvailable = false;
-  let cloudPlaybackBlocked = false;
-  const blockedDirectPlayers = new Set<HTMLMediaElement>();
-  function showPlaybackRetry() { outputRetry.hidden = !cloudPlaybackBlocked && !blockedDirectPlayers.size; }
+  let cloudAudioBlocked = false;
+  let cloudCameraBlocked = false;
+  let cloudScreenBlocked = false;
+  let legacyAudioBlocked = false;
+  let legacyHasSpeech = false;
+  let legacyOutputAttempt = 0;
+  const directBlocked = { audio: false, video: false };
+  const directAttempts = { audio: 0, video: 0 };
+  function showPlaybackRetry() {
+    const audible = provider === 'legacy' ? legacyAudioBlocked && legacyHasSpeech
+      : directBlocked.audio || (avTransport === 'trtc' && cloudAudioBlocked);
+    setPlaybackRetryVisible(!!current && !disposed && !separateCallActive && audible);
+    cameraRetry.hidden = !(directBlocked.video || cloudCameraBlocked);
+    learnerScreenRetry.hidden = !cloudScreenBlocked || current?.teacherUid !== config.uid;
+  }
   let avTransport: 'direct' | 'trtc' = 'trtc';
   let direct: ReturnType<typeof createLessonDirect> | null = null;
   let directLease = '';
@@ -316,7 +366,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     closeDesktop(); win.focus(); teacherDesktop.button.focus();
   }, userGesture => {
     if (!current || config.uid !== current.studentUid || !teacherDesktop.receiving) return;
-    if (userGesture && cloudPlaybackBlocked) { void restoreOutput(); return; }
+    if (userGesture && cloudScreenBlocked) { void restoreOutput(); return; }
     ensureCloud(true);
     const owner = rtc;
     if (owner) void owner.retryRemoteScreen().catch(error => rtcError(owner, error));
@@ -411,7 +461,11 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
   const audioOptions = {
     onInputEnded: microphoneLost,
     onInputPaused(paused: boolean) { inputPaused = paused; if (current && !disposed) render(); },
-    onPlaybackPaused(paused: boolean) { if (current && !disposed) outputRetry.hidden = !paused; },
+    onPlaybackPaused(paused: boolean) {
+      if (!current || disposed || provider !== 'legacy') return;
+      if (paused && legacyHasSpeech) void restoreOutput();
+      if (!paused) { legacyAudioBlocked = false; showPlaybackRetry(); }
+    },
     onFrame(data: string) {
       if (provider !== 'legacy' || !current || !connected || disposed || separateCallActive) return;
       renewCameraWindow();
@@ -420,10 +474,31 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
       advanceBackgroundMedia();
     },
     onError(cause: Error) {
-      audioFailure = microphoneError(cause); audio.stop(); outputRetry.hidden = !current; render();
+      audioFailure = microphoneError(cause); audio.stop(); legacyOutputAttempt++; legacyAudioBlocked = false; showPlaybackRetry(); render();
     },
   };
   const audio = options.audioFactory ? options.audioFactory(audioOptions) : new VoiceAudio(audioOptions);
+  let pendingOutput: ReturnType<VoiceAudio['reserveOutput']> | undefined;
+  function useReservedOutput(legacy: boolean) {
+    pendingOutput?.(legacy); pendingOutput = undefined;
+  }
+  function discardPreparedPlayback() {
+    useReservedOutput(false);
+    if (directAudio.hasAttribute('src')) {
+      directAudio.removeAttribute('src');
+      if (!directAudio.srcObject) directAudio.load();
+    }
+  }
+  function preparePlayback() {
+    if (disposed || current) return;
+    discardPreparedPlayback();
+    pendingOutput = audio.reserveOutput?.();
+    // A 10 ms silent PCM clip unlocks this same unmuted element on Safari even when
+    // the peer has not joined yet. A muted element or play() without a source cannot do this.
+    directAudio.src = 'data:audio/wav;base64,UklGRnQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YVAAAACAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgA==';
+    directAudio.muted = false;
+    try { void directAudio.play()?.catch(() => {}); } catch { /* Only a failed peer playback warrants a prompt. */ }
+  }
   const microphoneReady = () => provider === 'trtc' ? !!audio.inputTrack : audio.ready;
   function rtcError(owner: typeof rtc, cause: unknown) {
     if (!owner || rtc !== owner) return;
@@ -450,12 +525,30 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
   function closeDirect() {
     const old = direct; direct = null;
     old?.dispose();
-    blockedDirectPlayers.clear(); showPlaybackRetry();
+    directAttempts.audio++; directAttempts.video++;
+    directBlocked.audio = false; directBlocked.video = false; showPlaybackRetry();
     for (const element of [directVideo, directAudio]) if (element.srcObject) element.srcObject = null;
     directState = ''; directVideo.hidden = true;
     win.clearTimeout(fallbackTimer); fallbackTimer = 0;
     if (old) remoteReady = cloudCameraAvailable;
   }
+  async function playDirect(kind: 'audio' | 'video') {
+    const element = kind === 'audio' ? directAudio : directVideo;
+    const stream = element.srcObject;
+    if (!direct || !stream) return;
+    const attempt = ++directAttempts[kind];
+    let blocked = false;
+    try { await element.play(); }
+    catch (error) { blocked = error?.name === 'NotAllowedError'; }
+    if (attempt !== directAttempts[kind] || element.srcObject !== stream) return;
+    directBlocked[kind] = blocked;
+    showPlaybackRetry();
+  }
+  directAudio.addEventListener('playing', () => {
+    if (direct && directAudio.srcObject && !directAudio.paused) {
+      directAttempts.audio++; directBlocked.audio = false; showPlaybackRetry();
+    }
+  });
   function requestCloud() {
     win.clearTimeout(fallbackTimer); fallbackTimer = 0;
     if (!current || !fallbackReason || avTransport !== 'direct' || !connected || !peerOnline || !authoritativePeer) return;
@@ -471,14 +564,13 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
         if (direct !== owner) return;
         const element = kind === 'audio' ? directAudio : directVideo;
         const stream = track ? new MediaStream([track]) : null;
+        if (kind === 'audio' && stream) directAudio.removeAttribute('src');
         element.srcObject = stream;
-        blockedDirectPlayers.delete(element); showPlaybackRetry();
+        directAttempts[kind]++; directBlocked[kind] = false; showPlaybackRetry();
         if (kind === 'video') remoteReady = !!track;
         if (kind === 'audio') directAudio.muted = separateCallActive;
         render();
-        if (stream) void element.play().catch(() => {
-          if (direct === owner && element.srcObject === stream) { blockedDirectPlayers.add(element); showPlaybackRetry(); }
-        });
+        if (stream) void playDirect(kind);
       },
       onConnection(state) { if (direct === owner) { directState = state; render(); } },
       onFallback(reason) {
@@ -497,7 +589,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
       cloudRetiring = done;
       void done.then(() => { if (cloudRetiring === done) cloudRetiring = null; });
     }
-    cloudCameraAvailable = false; cloudPlaybackBlocked = false; showPlaybackRetry();
+    cloudCameraAvailable = false; cloudAudioBlocked = false; cloudCameraBlocked = false; cloudScreenBlocked = false; showPlaybackRetry();
     if (!direct) remoteReady = false;
     rtcCameraHost.hidden = true; rtcState = ''; rtcFailure = '';
     screen?.setTrtcRemote(false); teacherDesktop.available(false); teacherDesktop.blocked(false);
@@ -557,7 +649,13 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
           if (avTransport === 'trtc' && !direct) { remoteReady = available; render(); }
         }
       },
-      onAutoplayBlocked(blocked) { if (rtc === owner) { cloudPlaybackBlocked = blocked; teacherDesktop.blocked(blocked); showPlaybackRetry(); } },
+      onAutoplayBlocked(blocked, kind) {
+        if (rtc !== owner) return;
+        if (kind === 'audio') cloudAudioBlocked = blocked;
+        else if (kind === 'camera') cloudCameraBlocked = blocked;
+        else if (kind === 'screen') { cloudScreenBlocked = blocked; teacherDesktop.blocked(blocked); }
+        showPlaybackRetry();
+      },
       onError(error) { rtcError(owner, error); },
     });
     rtc = owner; rtcState = 'connecting';
@@ -584,6 +682,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     const changed = provider !== next;
     if (provider !== 'pending' && changed) { closeRtc(); audio.stop(); clearRemote(); }
     provider = next; rtcTicket = ticket;
+    useReservedOutput(provider === 'legacy');
     if (changed) startCaptureClock(captureTimerWindow);
     if (next === 'legacy') return;
     if (!ticket) { closeRtc(); rtcFailure = '课堂没有收到腾讯音视频凭证，请重新进入。'; render(); return; }
@@ -600,31 +699,23 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
   async function restoreOutput() {
     if (provider === 'pending') return;
     if (provider === 'trtc') {
-      const owner = rtc;
-      const jobs: Promise<void>[] = [];
-      // Start both playbacks while the Safari click still carries user activation.
-      if (owner) jobs.push(owner.resumePlayback().then(() => {
-        if (rtc === owner) cloudPlaybackBlocked = false;
-      }, () => { if (rtc === owner) cloudPlaybackBlocked = true; }));
-      if (direct) for (const element of [directVideo, directAudio]) {
-        const stream = element.srcObject;
-        if (!stream) continue;
-        jobs.push(element.play().then(() => {
-          if (element.srcObject === stream) blockedDirectPlayers.delete(element);
-        }, () => { if (element.srcObject === stream) blockedDirectPlayers.add(element); }));
-      }
-      await Promise.all(jobs); showPlaybackRetry();
+      // Execute all pending players inside the same click, including a cloud
+      // screen alongside direct sound. Each player reports its own recovery.
+      await Promise.allSettled([rtc?.resumePlayback(), playDirect('audio'), playDirect('video')]);
       return;
     }
     if (!current || disposed || !audio.listen || separateCallActive) return;
-    const attempt = generation;
-    try { await audio.listen(); if (attempt === generation) outputRetry.hidden = true; }
-    catch { if (attempt === generation) outputRetry.hidden = false; }
+    const attempt = ++legacyOutputAttempt;
+    let blocked = false;
+    try { await audio.listen(); }
+    catch (error) { blocked = error?.name === 'VoicePlaybackBlockedError' && error.browserBlocked === true; }
+    if (attempt === legacyOutputAttempt) { legacyAudioBlocked = blocked; showPlaybackRetry(); }
   }
   function syncCallAudio() {
     const active = win.__onebyoneVoiceAudioUid === config.uid;
     if (active === separateCallActive) return;
     separateCallActive = active;
+    showPlaybackRetry();
     // Drop already scheduled speech so the two conversations cannot overlap.
     audio.resetReceive();
     audio.setTransmitting(provider === 'legacy' && !!current && connected && audio.ready && !active && !audioResuming);
@@ -738,6 +829,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
 
   function render() {
     if (disposed) return;
+    setPlaybackRetryVisible(!outputRetry.hidden);
     const cameraOn = !!cameraStream;
     localVideo.hidden = !cameraOn || beautyPreview; localPreview.hidden = !cameraOn || !beautyPreview; localPlaceholder.hidden = cameraOn;
     const isTeacher = !!current && config.uid === current.teacherUid;
@@ -762,7 +854,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     root.classList.toggle('is-viewing-screen', watching);
     if (observingDock !== watching) {
       observingDock = watching;
-      if (watching) for (const node of [root, grid, header, controls, screenStatus, status, beautyControls]) dockObserver?.observe(node);
+      if (watching) for (const node of [root, grid, header, outputRetry, controls, screenStatus, status, beautyControls]) dockObserver?.observe(node);
       else dockObserver?.disconnect();
     }
     screenView.update(isTeacher && screenState.watching, screenState.peerSharing, showingScreen, screenState.waitingForDetail, screenState.delayedDetail);
@@ -823,7 +915,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     const learner = remoteTile.classList.contains('is-compact') ? 40 : (wide ? (width - 1) / 2 : width) * 9 / 16;
     const maximum = pip ? pip.innerHeight : parseFloat(host.getComputedStyle(root).maxHeight);
     if (!Number.isFinite(maximum) || maximum <= 0) return 0;
-    let remaining = maximum - header.offsetHeight - controls.offsetHeight - (root.offsetHeight - root.clientHeight);
+    let remaining = maximum - header.offsetHeight - outputRetry.offsetHeight - controls.offsetHeight - (root.offsetHeight - root.clientHeight);
     for (const row of Array.from(content.children) as HTMLElement[]) {
       if (row === grid || row.hidden) continue;
       const style = host.getComputedStyle(row);
@@ -848,6 +940,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     remoteVideo.removeAttribute('src'); remoteVideo.hidden = true;
     remotePlaceholder.hidden = false; remotePlaceholder.textContent = peerOnline ? '等待对方的摄像头画面' : '等待对方加入';
     audio.resetReceive(); remoteAudioStream = ''; remoteVideoStream = ''; remoteAudioSequence = -1;
+    legacyOutputAttempt++; legacyHasSpeech = false; legacyAudioBlocked = false; showPlaybackRetry();
   }
   function place(next: { x: number; y: number }) {
     const width = root.offsetWidth || 360; const height = root.offsetHeight || 230;
@@ -897,7 +990,6 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     } catch (cause) {
       if (attempt === generation && current) {
         audioFailure = permissionDenied(cause) ? devicePermissionHint('麦克风') : microphoneError(cause);
-        if ((cause as Error)?.name === 'VoicePlaybackBlockedError') outputRetry.hidden = false;
       }
     }
     finally { if (attempt === generation) { audioStarting = false; audioResuming = false; render(); } }
@@ -1099,14 +1191,15 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     } finally { if (attempt === generation) { pipPending = false; render(); } }
   }
   function release(preserve?: LessonDesktopReservation) {
-    outputRetry.hidden = true;
+    legacyAudioBlocked = false; legacyHasSpeech = false; setPlaybackRetryVisible(false);
     recoverCamera.clear(); recoverAudio.clear();
     for (const reservation of reservations) if (reservation !== preserve) cancelDesktop(reservation);
     generation++; cameraStarting = false; audioStarting = false; audioResuming = false; pipPending = false;
     closeRtc(); rtcTicket = undefined; pendingMicrophone = false; provider = options.negotiateTransport ? 'pending' : 'legacy';
     authoritativePeer = ''; negotiatedFlow = false; screen?.stop(); stopCamera(); audio.stop(); clearRemote(); closeDesktop();
   }
-  function stop(preserve?: LessonDesktopReservation) {
+  function stop(preserve?: LessonDesktopReservation, starting = false) {
+    if (!starting) discardPreparedPlayback();
     dismissExit(); beautyExpanded = false;
     release(preserve); current = null; connected = false; peerOnline = false; root.hidden = true;
   }
@@ -1403,7 +1496,8 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     takeDisplayStats() { return provider === 'legacy' && visibleCamera() && peerOnline ? displayStats.sample(win.performance.now()) : undefined; },
     async start(lesson: LessonMediaRoom, reservation?: LessonDesktopReservation) {
       if (disposed) return;
-      stop(reservation); current = lesson;
+      stop(reservation, true); current = lesson;
+      if (provider === 'legacy') useReservedOutput(true);
       const attempt = generation;
       screen?.start(lesson);
       const preferences = devicePreferences(lesson);
@@ -1495,7 +1589,13 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
         }
         if (message.seq <= remoteAudioSequence) return;
         remoteAudioSequence = message.seq;
-        if (!separateCallActive && cameraFlow.acceptSpeech(message.ticket)) audio.receive(message.seq, message.data);
+        if (!separateCallActive && cameraFlow.acceptSpeech(message.ticket)) {
+          const firstSpeech = !legacyHasSpeech;
+          legacyHasSpeech = true;
+          if (audio.receive(message.seq, message.data)) {
+            if (legacyAudioBlocked) { legacyAudioBlocked = false; showPlaybackRetry(); }
+          } else if (firstSpeech) void restoreOutput();
+        }
         advanceBackgroundMedia();
       }
     },
@@ -1528,7 +1628,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
       }
       render();
     },
-    prepareDesktop,
+    prepareDesktop, preparePlayback, discardPreparedPlayback,
     cancelDesktop,
     openDesktop,
     stop,
@@ -1544,7 +1644,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
       dockObserver?.disconnect(); teacherDesktop.dispose(); screenView.dispose(); nativeCamera.dispose();
       stopCaptureClocks();
       win.clearInterval(staleTimer);
-      win.removeEventListener('resize', resize); root.remove();
+      win.removeEventListener('resize', resize); root.remove(); directAudio.remove(); pageOutputRetry.remove(); soundStyle.remove();
     },
   };
 }

@@ -38,7 +38,7 @@ async function fixture(t, options = {}) {
     if (options.copiedTabId) window.sessionStorage.setItem(`onebyone.lesson.tab:${uid}`, options.copiedTabId);
     const rows = structuredClone([...new Map([...(options.lessons || []), ...(options.history || [])].map(row => [row._id, row])).values()]);
     const requests = []; const messages = []; const shareEvents = []; const mediaReceives = []; const mediaConnections = [];
-    const desktopEvents = []; const desktopReservations = []; const mediaStartArgs = [];
+    const playbackEvents = []; const desktopEvents = []; const desktopReservations = []; const mediaStartArgs = [];
     let mediaStarts = 0; let mediaStops = 0; let mediaDisposes = 0; let mediaCallbacks;
     const sockets = []; const notificationSockets = []; const notificationMessages = [];
     let delayRead = false; let heldRead; let heldMutation; let heldResume; let heldExit; let delayInbox = false; let heldInbox;
@@ -96,10 +96,15 @@ async function fixture(t, options = {}) {
         if (body.operation === 'end') { row.status = 'ended'; accepted.delete(row._id); }
         return response({ lesson: row });
     }
-    const media = { prepareDesktop() {
-        const reservation = { id: desktopReservations.length + 1, cancelled: false };
-        desktopReservations.push(reservation); desktopEvents.push('prepare'); return reservation;
-    }, cancelDesktop(reservation) { reservation.cancelled = true; desktopEvents.push('cancel'); },
+    const media = {
+        preparePlayback() { playbackEvents.push('prepare'); },
+        discardPreparedPlayback() { playbackEvents.push('discard'); },
+        prepareDesktop() {
+            assert.equal(playbackEvents.at(-1), 'prepare', 'audio is activated before PiP consumes the gesture');
+            if (options.noDesktop) return undefined;
+            const reservation = { id: desktopReservations.length + 1, cancelled: false };
+            desktopReservations.push(reservation); desktopEvents.push('prepare'); return reservation;
+        }, cancelDesktop(reservation) { reservation.cancelled = true; desktopEvents.push('cancel'); },
         start: async (lesson, reservation) => { mediaStarts++; mediaStartArgs.push({ lesson, reservation }); desktopEvents.push('start'); },
         receive: message => mediaReceives.push(message),
         setConnected: value => mediaConnections.push(value), stop: () => { mediaStops++; }, dispose: () => { mediaDisposes++; } };
@@ -150,7 +155,7 @@ async function fixture(t, options = {}) {
     }
     const click = async selector => { const node = document.querySelector(selector); assert(node, `Missing ${selector}`); node.click(); await settle(); };
     return { window, document, rows, requests, messages, sockets, notificationSockets, notificationMessages, shareEvents, mediaReceives, mediaConnections,
-        desktopEvents, desktopReservations, mediaStartArgs, confirmations, options, accepted, releaseMutation: data => heldMutation?.(data),
+        playbackEvents, desktopEvents, desktopReservations, mediaStartArgs, confirmations, options, accepted, releaseMutation: data => heldMutation?.(data),
         releaseResume: data => heldResume?.(data),
         releaseExit: data => heldExit?.(data),
         get hint() { return JSON.parse(window.localStorage.getItem(`onebyone.lesson.recovery:${uid}`)); },
@@ -174,6 +179,7 @@ it('an offline learner can be booked in Beijing wall-clock time with no device o
     assert.equal(created.body.durationMinutes, 60); assert.match(created.body.tabId, /^[a-f0-9]{32}$/);
     assert.equal(f.mediaStarts, 0); assert.equal(f.sockets.length, 0);
     assert.equal(f.desktopReservations.length, 0, 'booking never opens a desktop window');
+    assert.deepEqual(f.playbackEvents, []);
     assert.match(f.document.querySelector('[data-lesson-home]').textContent, /19:30/);
     assert.match(f.document.querySelector('[data-lesson-home]').textContent, /睿睿/);
     assert(f.document.querySelector('.ui-pinned-contest__action'), 'the competition entry remains available');
@@ -187,6 +193,7 @@ it('an accepted unfinished lesson resumes on another classroom page without a ne
         savedHint: { lessonId: row._id, apiUrl: '/d/C0001/lesson', socketUrl: '/d/C0001/lesson/conn', mode: 'broadcast' } });
     await f.advance();
     assert.equal(f.mediaStarts, 1); assert.equal(f.desktopReservations.length, 0);
+    assert.deepEqual(f.playbackEvents, [], 'an automatic reload has no trusted join gesture');
     assert.equal(f.sockets[0].url, 'wss://onebyone.test/d/C0001/lesson/conn');
     assert(f.requests.some(item => item.url === '/d/C0002/lesson/resume'));
     assert.notEqual(f.requests.find(item => item.url.endsWith('/resume')).body.tabId, copiedTabId, 'a copied session tab must get a fresh owner identity');
@@ -393,6 +400,7 @@ it('a scheduled lesson becomes a centered reminder at its time but captures only
     assert.equal(reminder.open, true); assert.match(reminder.textContent, /上课时间到了/);
     assert.equal(f.mediaStarts, 0); assert.equal(f.sockets.length, 0);
     assert.equal(f.desktopReservations.length, 0, 'a due reminder alone never opens a desktop window');
+    assert.deepEqual(f.playbackEvents, []);
     await f.click('[data-lesson-reminder-join]'); await f.advance();
     assert.equal(f.mediaStarts, 1); assert.equal(f.sockets.length, 1); assert.equal(reminder.open, false);
     assert(f.messages.some(item => item.type === 'join'));
@@ -400,6 +408,7 @@ it('a scheduled lesson becomes a centered reminder at its time but captures only
     assert.deepEqual(f.desktopEvents.slice(0, 3), ['prepare', 'request:join', 'start']);
     assert.equal(f.mediaStartArgs[0].reservation, f.desktopReservations[0]);
     assert.equal(f.desktopReservations[0].cancelled, false);
+    assert.deepEqual(f.playbackEvents, ['prepare']);
 });
 
 it('immediate teaching reserves desktop floating in the click before the REST request and transfers that exact window', async t => {
@@ -411,6 +420,7 @@ it('immediate teaching reserves desktop floating in the click before the REST re
     assert.equal(f.desktopReservations.length, 1);
     assert.equal(f.mediaStartArgs[0].reservation, f.desktopReservations[0]);
     assert.equal(f.desktopReservations[0].cancelled, false);
+    assert.deepEqual(f.playbackEvents, ['prepare']);
 });
 
 it('the homepage join entry also reserves desktop floating before joining', async t => {
@@ -418,6 +428,14 @@ it('the homepage join entry also reserves desktop floating before joining', asyn
     await f.click('[data-lesson-home] [data-lesson-join]');
     assert.deepEqual(f.desktopEvents.slice(0, 3), ['prepare', 'request:join', 'start']);
     assert.equal(f.mediaStartArgs[0].reservation, f.desktopReservations[0]);
+});
+
+it('prepares and discards speaker output for a rejected join even without document picture-in-picture', async t => {
+    const f = await fixture(t, { noDesktop: true, lessons: [makeLesson()], mutationStatus: 403,
+        mutationResponse: { error: 'FORBIDDEN', message: '没有课堂权限' } });
+    await f.click('[data-lesson-home] [data-lesson-join]');
+    assert.equal(f.desktopReservations.length, 0);
+    assert.equal(f.mediaStarts, 0); assert.deepEqual(f.playbackEvents, ['prepare', 'discard']);
 });
 
 it('failed and malformed entry replies close their reserved desktop window without starting media', async t => {
@@ -432,6 +450,7 @@ it('failed and malformed entry replies close their reserved desktop window witho
             assert.equal(f.desktopReservations.length, 1);
             assert.equal(f.desktopReservations[0].cancelled, true, `${operation} must release a failed reservation`);
             assert.equal(f.mediaStarts, 0); assert.equal(f.sockets.length, 0);
+            assert.deepEqual(f.playbackEvents, ['prepare', 'discard']);
             assert.deepEqual(f.desktopEvents.slice(0, 3), ['prepare', `request:${operation}`, 'cancel']);
             f.cleanup();
         }

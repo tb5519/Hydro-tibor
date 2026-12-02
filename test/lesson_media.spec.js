@@ -142,6 +142,7 @@ function fixture(t, options = {}) {
     vm.runInNewContext(code, {
         module, exports: module.exports, window, document: window.document, navigator: window.navigator,
         HTMLElement: window.HTMLElement, HTMLVideoElement: window.HTMLVideoElement, Image: window.Image,
+        MediaStream: class { constructor(tracks) { this.getTracks = () => tracks; } },
         sessionStorage: window.sessionStorage, performance: window.performance,
         requestAnimationFrame: window.requestAnimationFrame.bind(window), cancelAnimationFrame: window.cancelAnimationFrame.bind(window),
         setTimeout: window.setTimeout.bind(window), clearTimeout: window.clearTimeout.bind(window),
@@ -196,7 +197,7 @@ function fixture(t, options = {}) {
     t.after(() => { media.dispose(); window.close(); });
     return { window, document: window.document, media, sent, captures, streams, audio, audioFrames, encodes, beautyInstances, draws, leaveConfirmations,
         screenCaptures, screenStreams, rtcInstances, resolveScreen: () => delayedScreenResolve?.(),
-        resolveCamera: () => delayedResolve?.(), sendAudio: (data) => audioOptions.onFrame(data),
+        resolveCamera: () => delayedResolve?.(), sendAudio: (data) => audioOptions.onFrame(data), audioOptions,
         resolveAudioResume: () => resumeResolve?.(),
         advance(milliseconds) {
             now += milliseconds;
@@ -260,6 +261,24 @@ it('hanging up a separate call opens classroom playback even when its microphone
     f.media.setConnected(true);
     await tick();
     assert.equal(listens, 1); assert.equal(f.audio.transmitting, false); assert.equal(f.audioStarts, 1);
+});
+
+it('legacy sound prompts only for received speech with confirmed autoplay blocking, and device interruptions never ask to hear sound', async t => {
+    const f = fixture(t, { microphoneDenied: true });
+    const prompt = f.root.querySelector('[data-lesson-resume-sound]');
+    const speech = { type: 'audio', lessonId: lesson._id, uid: lesson.studentUid, streamId: 'sender', seq: 1, data: 'speech' };
+    const refusal = Object.assign(new Error('resume was blocked'), { name: 'VoicePlaybackBlockedError', browserBlocked: true });
+    f.audio.listen = async () => { throw refusal; };
+    await f.media.start(lesson); f.media.setConnected(true); await tick();
+    assert.equal(prompt.hidden, true, 'entry or microphone refusal alone does not show a sound prompt');
+    f.media.receive(speech); await tick(); assert.equal(prompt.hidden, false);
+    prompt.click(); await tick(); assert.equal(prompt.hidden, false);
+    f.audio.listen = async () => {}; prompt.click(); await tick(); assert.equal(prompt.hidden, true);
+    f.audio.listen = async () => { throw Object.assign(new Error('device interrupted'), { name: 'VoicePlaybackBlockedError', browserBlocked: false }); };
+    f.audioOptions.onPlaybackPaused(true); await tick(); assert.equal(prompt.hidden, true);
+    f.audio.listen = async () => { throw refusal; };
+    f.audioOptions.onPlaybackPaused(true); await tick(); assert.equal(prompt.hidden, false);
+    f.media.setConnected(false); assert.equal(prompt.hidden, true);
 });
 
 it('camera permission rejection leaves the classroom usable and keeps an independently permitted microphone', async (t) => {
@@ -1081,12 +1100,42 @@ it('subscribes the teacher only to an expanded cloud screen while the direct cal
     assert.equal(cloud.last('setRemoteView')[2], screenHost);
     assert.equal(cloud.last('setRemoteAudioMuted')[1], true);
     assert(!cloud.calls.some(([method, kind, view]) => method === 'setRemoteView' && kind === 'camera' && view));
-    cloud.callbacks.onAutoplayBlocked(true);
+    cloud.callbacks.onAutoplayBlocked(true, 'screen');
     const resume = f.root.querySelector('[data-lesson-resume-sound]');
-    assert.equal(resume.hidden, false); resume.click(); await tick();
+    assert.equal(resume.hidden, true);
+    const screenRetry = [...screenHost.parentNode.querySelectorAll('button')].find(b => b.textContent === '点击播放学员屏幕');
+    assert.equal(screenRetry.hidden, false); screenRetry.click(); await tick();
     assert(cloud.last('resumePlayback'));
+    cloud.callbacks.onAutoplayBlocked(false, 'screen');
+    assert.equal(screenRetry.hidden, true);
     f.root.querySelector('[data-lesson-screen-toggle]').click();
     assert(cloud.last('dispose')); assert.equal(peers[0].disposed, false);
+});
+
+it('direct speech prompts only for a current remote audio policy denial and clears after playback, track withdrawal or fallback', async t => {
+    const { f, peers } = fixtureWithDirect(t, lesson.studentUid);
+    await connectDirect(f);
+    const emit = (kind, exists = true) => peers[0].callbacks.onRemoteTrack(kind, exists ? { kind, readyState: 'live' } : null);
+    const prompt = f.root.querySelector('[data-lesson-resume-sound]');
+    const speaker = f.document.querySelector('[data-lesson-direct-audio]');
+    const fail = async name => { throw Object.assign(new Error(name), { name }); };
+    f.root.querySelector('[data-lesson-direct-camera]').play = () => fail('NotAllowedError');
+    emit('video'); await tick(); assert.equal(prompt.hidden, true);
+    speaker.play = () => fail('AbortError'); emit('audio'); await tick(); assert.equal(prompt.hidden, true);
+    let rejectFirst;
+    speaker.play = () => new Promise((_, reject) => { rejectFirst = reject; }); emit('audio');
+    speaker.play = async () => {}; emit('audio');
+    rejectFirst(Object.assign(new Error(), { name: 'NotAllowedError' })); await tick();
+    assert.equal(prompt.hidden, true, 'replaced streams cannot change the current player');
+    speaker.play = () => fail('NotAllowedError'); emit('audio'); await tick(); assert.equal(prompt.hidden, false);
+    prompt.click(); await tick(); assert.equal(prompt.hidden, false, 'a second denial keeps the button');
+    speaker.play = async () => {}; prompt.click(); await tick(); assert.equal(prompt.hidden, true);
+    speaker.play = () => fail('NotAllowedError'); emit('audio'); await tick(); emit('audio', false);
+    assert.equal(prompt.hidden, true);
+    emit('audio'); await tick(); assert.equal(prompt.hidden, false);
+    f.media.receive({ type: 'av-transport', avTransport: 'trtc', lessonId: lesson._id });
+    f.rtcInstances[0].callbacks.onConnection('connected');
+    assert.equal(prompt.hidden, true);
 });
 
 it('publishes classroom devices as separate native tracks and changes only the stream controlled by each button', async t => {

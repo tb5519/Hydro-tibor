@@ -53,6 +53,123 @@ document.querySelector('#join').onclick=()=>{const desktop=media.prepareDesktop(
     return { context, page, errors };
 }
 
+it('only a denied remote audio playback offers the sound button, and one click resumes that track', async t => {
+    const { page, context } = await fixture(t);
+    await page.evaluate(() => {
+        media.dispose();
+        const noop = async () => {};
+        window.media = LessonMedia.mountLessonMedia({ uid: 5 }, {
+            negotiateTransport: true, send: () => true, onLeave() {},
+            directFactory(callbacks) {
+                window.remote = callbacks.onRemoteTrack;
+                return { setCamera: noop, setAudio: noop, setPeer: noop, dispose: noop };
+            },
+        });
+        // Keep native play() for the successful retry. Only inject errors at the
+        // browser boundary so the real classroom uses its usual recovery path.
+        const nativePlay = HTMLMediaElement.prototype.play;
+        HTMLMediaElement.prototype.play = function (...args) {
+            const remoteTrack = this.srcObject?.getTracks?.()[0];
+            if (remoteTrack && remoteTrack === window.injectedTrack && window.playError) {
+                this.autoplay = false; this.pause();
+                window.rejections++;
+                return Promise.reject(new DOMException('Browser playback result', playError));
+            }
+            return nativePlay.apply(this, args);
+        };
+        window.rejections = 0;
+        document.querySelector('#join').onclick = () => {
+            const desktop = media.prepareDesktop();
+            const tone = new AudioContext();
+            const oscillator = tone.createOscillator();
+            const output = tone.createMediaStreamDestination();
+            oscillator.connect(output); oscillator.start(); void tone.resume();
+            window.inject = (kind, error) => {
+                window.playError = error;
+                window.injectedTrack = kind === 'audio' ? output.stream.getAudioTracks()[0].clone()
+                    : document.createElement('canvas').captureStream(5).getVideoTracks()[0];
+                remote(kind, injectedTrack);
+            };
+            window.joined = media.start(room, desktop).then(() => {
+                media.configureTransport('trtc', { userId: '5', peerUserId: '2' }, { avTransport: 'direct', ownStreamId: 'self', iceServers: [] });
+                media.setConnected(true);
+                media.receive({ type: 'peer', online: true, streamId: 'teacher' });
+            });
+        };
+    });
+    await page.click('#join'); await page.evaluate(() => joined);
+    await page.waitForFunction(() => documentPictureInPicture.window?.document.querySelector('[data-lesson-resume-sound]'));
+    const desktop = context.pages().find(other => other !== page);
+    const retry = desktop.locator('[data-lesson-resume-sound]');
+    const pageRetry = page.locator('[data-lesson-page-resume-sound]');
+    for (const [i, [kind, error]] of [['video', 'NotAllowedError'], ['audio', 'AbortError'], ['audio', 'NotAllowedError']].entries()) {
+        await page.evaluate(([kind, error]) => inject(kind, error), [kind, error]);
+        await page.waitForFunction(count => rejections >= count, i + 1);
+        assert.equal(await retry.isVisible(), i === 2, kind + ' / ' + error);
+        assert.equal(await pageRetry.isVisible(), i === 2, 'classroom tab agrees with its floating window');
+    }
+    assert.equal(await retry.innerText(), '点一下，听课堂声音');
+    if (process.env.LESSON_AUDIO_SCREENSHOT) await desktop.screenshot({ path: process.env.LESSON_AUDIO_SCREENSHOT });
+    await page.evaluate(() => { window.playError = null; });
+    await retry.click();
+    await page.waitForFunction(() => {
+        const player = [...document.querySelectorAll('audio')].find(a => a.srcObject?.getAudioTracks()[0] === injectedTrack);
+        return player && !player.paused && !player.muted && player.currentTime > 0;
+    });
+    assert.equal(await retry.isVisible(), false);
+    assert.equal(await pageRetry.isVisible(), false);
+    await page.evaluate(() => inject('audio', 'NotAllowedError'));
+    await pageRetry.waitFor();
+    await page.evaluate(() => { window.playError = null; });
+    await pageRetry.click();
+    await retry.waitFor({ state: 'hidden' });
+    assert.equal(await pageRetry.isVisible(), false);
+});
+
+it('a recovered classroom with no prior click reports a native autoplay denial and plays after one click', async t => {
+    const restricted = await chromium.launch({ executablePath, args: ['--autoplay-policy=document-user-activation-required'] });
+    t.after(() => restricted.close());
+    const { page, context } = await fixture(t, { browser: restricted, noDocumentPip: true });
+    // Playwright evaluate() grants user activation; install this before the
+    // navigation so the test receives the browser's genuine autoplay verdict.
+    await context.addInitScript(() => window.addEventListener('load', async () => {
+        const nativePlay = HTMLMediaElement.prototype.play;
+        HTMLAudioElement.prototype.play = function (...args) {
+            return nativePlay.apply(this, args).catch(error => {
+                window.playbackDenial = error.name; throw error;
+            });
+        };
+        Object.defineProperty(navigator.mediaDevices, 'getUserMedia', { value: () =>
+            Promise.reject(new DOMException('No input device', 'NotFoundError')) });
+        media.dispose();
+        const noop = async () => {};
+        window.media = LessonMedia.mountLessonMedia({ uid: 5 }, {
+            negotiateTransport: true, send: () => true, onLeave() {},
+            directFactory(callbacks) {
+                window.deliverTrack = callbacks.onRemoteTrack;
+                return { setAudio: noop, setCamera: noop, setPeer: noop, dispose: noop };
+            },
+        });
+        await media.start(room);
+        media.configureTransport('trtc', { userId: '5', peerUserId: '2' }, { avTransport: 'direct', ownStreamId: 'self', iceServers: [] });
+        media.setConnected(true);
+        media.receive({ type: 'peer', online: true, streamId: 'teacher' });
+        const source = new AudioContext();
+        const output = source.createMediaStreamDestination();
+        const tone = source.createOscillator(); tone.connect(output); tone.start();
+        document.addEventListener('click', () => { void source.resume(); }, { capture: true, once: true });
+        window.hadGesture = navigator.userActivation.hasBeenActive;
+        deliverTrack('audio', output.stream.getAudioTracks()[0]);
+    }));
+    await page.reload();
+    const retry = page.getByRole('button', { name: '点一下，听课堂声音', exact: true });
+    await retry.waitFor({ timeout: 5000 });
+    assert.deepEqual(await page.evaluate(() => [hadGesture, playbackDenial]), [false, 'NotAllowedError']);
+    await retry.click();
+    await page.waitForFunction(() => [...document.querySelectorAll('audio')].some(a => a.srcObject && !a.paused && !a.muted && a.currentTime > 0));
+    assert.equal(await retry.isVisible(), false);
+});
+
 it('real Document PiP monitor selection supplies Tencent-compatible teacher and learner tracks', async t => {
     // A synthetic Chromium monitor exercises the real native picker without reading a physical display.
     const captureBrowser = await chromium.launch({ executablePath, headless: true, args: [
@@ -198,8 +315,15 @@ it('a learner can retry each real device after browser denial and remembered gra
         window.hearTeacher = () => { const samples = new Float32Array(outputMeter.fftSize); outputMeter.getFloatTimeDomainData(samples); return samples.some(v => Math.abs(v) > .05); };
     });
     await page.waitForFunction(() => hearTeacher());
-    await page.evaluate(() => roomOutput.suspend());
-    await page.getByRole('button', { name: '点一下，听课堂声音' }).click();
+    await page.evaluate(async () => {
+        window.resumeRoomOutput = roomOutput.resume.bind(roomOutput);
+        roomOutput.resume = () => Promise.reject(new DOMException('Browser requires a click', 'NotAllowedError'));
+        await roomOutput.suspend();
+    });
+    const sound = page.getByRole('button', { name: '点一下，听课堂声音' });
+    await sound.waitFor();
+    await page.evaluate(() => { roomOutput.resume = resumeRoomOutput; });
+    await sound.click();
     await page.waitForFunction(() => roomOutput.state === 'running' && hearTeacher());
     await page.evaluate(() => clearInterval(teacherSpeech));
     assert.equal(await page.evaluate(() => deviceRequests.length), 2, 'resuming classroom speakers never reopens either device permission');
@@ -1042,9 +1166,11 @@ for (const { pair, late } of [...screenPairs.map(pair => ({ pair, late: false })
                             const listeners = new Map();
                             window.blockTeacherPlayback = () => {
                                 video.pause();
-                                listeners.get('AUTOPLAY_FAILED')({ userId: String(peer), mediaType: 'video', resume: () => {
+                                listeners.get('AUTOPLAY_FAILED')({ userId: String(peer), mediaType: 'screen', resume: () => {
                                     window.resumedByClick = navigator.userActivation.isActive;
-                                    return video.play();
+                                    return video.play().then(() => listeners.get('VIDEO_PLAY_STATE_CHANGED')?.({
+                                        userId: String(peer), state: 'PLAYING', streamType: 'sub',
+                                    }));
                                 } });
                             };
                             const sdk = { EVENT: new Proxy({}, { get: (_, key) => key }),
@@ -1199,6 +1325,7 @@ for (const { pair, late } of [...screenPairs.map(pair => ({ pair, late: false })
             assert.equal(await student.evaluate(() => !!documentPictureInPicture.window), true);
             await student.locator('.lesson-teacher-desktop__waiting').waitFor({ state: 'hidden' });
             await student.evaluate(() => blockTeacherPlayback());
+            assert.equal(await student.locator('[data-lesson-page-resume-sound]').isVisible(), false, 'a blocked screen leaves classroom speakers alone');
             await student.getByRole('button', { name: '点击播放老师的屏幕' }).click();
             await student.locator('.lesson-teacher-desktop__waiting').waitFor({ state: 'hidden' });
             assert.equal(await student.evaluate(() => resumedByClick), true);

@@ -693,7 +693,9 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
     const old = socket; socket = null;
     if (old) { old.onclose = old.onerror = old.onmessage = old.onopen = null; old.close(); }
   }
-  function prepareDesktop() {
+  function prepareEntry() {
+    // Both calls need the original teacher/student click. Request PiP last as it consumes activation.
+    media.preparePlayback();
     const reservation = media.prepareDesktop();
     if (reservation) pendingDesktop.add(reservation);
     return reservation;
@@ -909,7 +911,7 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
     joining = true; enter.disabled = true; enter.textContent = '正在进入…';
     reminderError.hidden = true; renderSchedules();
     const version = generation;
-    const desktop = prepareDesktop();
+    const desktop = prepareEntry();
     let transferred = false;
     try {
       const result = await api({ operation: 'join', lessonId: lesson._id,
@@ -925,6 +927,7 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
       const text = errorText(cause); showMessage(text);
       reminderError.textContent = text; reminderError.hidden = false;
     } finally {
+      if (!transferred && version === generation) media.discardPreparedPlayback();
       if (desktop) { pendingDesktop.delete(desktop); if (!transferred) media.cancelDesktop(desktop); }
       joining = false; enter.disabled = false; enter.textContent = lesson.status === 'active' ? '上课' : '点击上课';
       if (!disposed) { renderSchedules(); applyPageScope(); }
@@ -947,7 +950,7 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
     recoveryPaused = false;
     busy = true; close.disabled = true; immediate.disabled = reserve.disabled = true; renderRoster();
     const version = generation;
-    const desktop = booking ? undefined : prepareDesktop();
+    const desktop = booking ? undefined : prepareEntry();
     let transferred = false;
     try {
       const result = await api({ operation: 'create', studentUid: selection, ...(startAt ? { startAt } : {}),
@@ -959,6 +962,7 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
     } catch (cause) {
       if (!disposed) { formError.textContent = errorText(cause); formError.hidden = false; }
     } finally {
+      if (!booking && !transferred && version === generation) media.discardPreparedPlayback();
       if (desktop) { pendingDesktop.delete(desktop); if (!transferred) media.cancelDesktop(desktop); }
       busy = false; close.disabled = false; immediate.disabled = reserve.disabled = false;
       if (!disposed) { renderRoster(); renderSchedules(); applyPageScope(); }

@@ -19,10 +19,10 @@ const css = ['lesson.page.styl', 'voice_call.page.styl'].map(name => {
 
 const engines = process.env.LESSON_MAC_BROWSERS === '1' ? ['chromium', 'webkit'] : ['chromium'];
 const browsers = new Map();
+const executablePath = [process.env.HERO_CHROMIUM_PATH, chromium.executablePath(),
+    path.join(os.homedir(), 'Library/Caches/ms-playwright/chromium-1140/chrome-mac/Chromium.app/Contents/MacOS/Chromium')]
+    .find(file => file && fs.existsSync(file));
 before(async () => {
-    const executablePath = [process.env.HERO_CHROMIUM_PATH, chromium.executablePath(),
-        path.join(os.homedir(), 'Library/Caches/ms-playwright/chromium-1140/chrome-mac/Chromium.app/Contents/MacOS/Chromium')]
-        .find(file => file && fs.existsSync(file));
     assert(executablePath, 'Install Chromium to run the classroom permission browser checks');
     browsers.set('chromium', await chromium.launch({ executablePath, headless: true,
         args: ['--autoplay-policy=no-user-gesture-required'] }));
@@ -78,12 +78,12 @@ function installDeviceBoundary(initial) {
     };
     Object.defineProperties(devices, {
         getDisplayMedia: { value: constraints => request('screen', constraints) },
-        getUserMedia: { value: constraints => request(constraints.audio ? 'microphone' : 'camera', constraints) },
+        getUserMedia: { configurable: true, value: constraints => request(constraints.audio ? 'microphone' : 'camera', constraints) },
     });
 }
 
 async function fixture(t, engine, options = {}) {
-    const context = await browsers.get(engine).newContext({ viewport: options.viewport || { width: 1280, height: 800 },
+    const context = await (options.browser || browsers.get(engine)).newContext({ viewport: options.viewport || { width: 1280, height: 800 },
         locale: 'zh-CN', reducedMotion: 'reduce' });
     t.after(() => context.close());
     const page = await context.newPage(); const errors = [];
@@ -120,13 +120,17 @@ async function fixture(t, engine, options = {}) {
             fetch: async (_url, options) => {
                 if (_url.endsWith('/resume')) return new Response(JSON.stringify({ uid, lesson: null, serverNow: new Date().toISOString() }));
                 const operation = options.body && JSON.parse(options.body).operation;
-                if (operation === 'join') { joinCount++; room[uid === 2 ? 'teacherJoined' : 'studentJoined'] = true; }
+                if (operation === 'join') {
+                    if (window.audioRoom) await new Promise(resolve => setTimeout(resolve, 120));
+                    joinCount++; room[uid === 2 ? 'teacherJoined' : 'studentJoined'] = true;
+                }
                 return new Response(JSON.stringify(operation ? { lesson: room } : { lessons: [room], history: [], students: [], serverNow: new Date().toISOString() }));
             },
             socketFactory() {
                 const s = { readyState: 0, bufferedAmount: 0, send(data) {
                     const msg = JSON.parse(data); messages.push(msg);
-                    if (msg.type === 'join') queueMicrotask(() => deliver({ type: 'ready', lesson: room, peerOnline: true }));
+                    if (msg.type === 'join') queueMicrotask(() => deliver({ type: 'ready', lesson: room, peerOnline: true, ...window.audioRoom }));
+                    if (msg.type === 'av-signal') void window.sendSignal?.(msg);
                 }, close() { this.readyState = 3; } };
                 window.socket = s;
                 setTimeout(() => { s.readyState = 1; s.onopen?.({}); }, 0);
@@ -164,6 +168,75 @@ async function waitForDevice(page, name, count = 1) {
     }
 }
 for (const engine of engines) {
+    it(`${engine}: both real classroom join buttons start incoming audio, including when the peer joins later`, async t => {
+        // Use the normal autoplay policy, without the permissive flag used by the
+        // permission walkthrough tests. No test clicks the audio recovery button.
+        const browser = engine === 'webkit' ? browsers.get(engine) : await chromium.launch({
+            executablePath,
+            args: ['--autoplay-policy=document-user-activation-required'],
+        });
+        if (engine === 'chromium') t.after(() => browser.close());
+        const roles = ['teacher', 'student'];
+        const sessions = await Promise.all(roles.map(role => fixture(t, engine, { role, browser })));
+        const peers = sessions.map(s => s.page);
+        for (const [i, page] of peers.entries()) {
+            const remote = peers[1 - i];
+            await page.exposeFunction('sendSignal', message => {
+                if (!remote.isClosed()) return remote.evaluate(m => socket.onmessage({ data: JSON.stringify(m) }),
+                    { ...message, uid: i === 0 ? 2 : 5, streamId: roles[i] });
+            });
+            await page.evaluate(({ role, uid, peer }) => {
+                window.audioRoom = { peerOnline: false, ownStreamId: role, avTransport: 'direct', mediaProvider: 'trtc',
+                    trtc: { sdkAppId: 1, userId: String(uid), peerUserId: String(peer), strRoomId: lesson._id, userSig: 'test', privateMapKey: 'test' } };
+                Object.defineProperty(HTMLVideoElement.prototype, 'requestPictureInPicture', { configurable: true, value: undefined });
+                Object.defineProperty(HTMLVideoElement.prototype, 'webkitSetPresentationMode', { configurable: true, value: undefined });
+                const source = new AudioContext();
+                const output = source.createMediaStreamDestination();
+                const oscillator = source.createOscillator(); oscillator.connect(output); oscillator.start();
+                window.inputMeter = source.createAnalyser();
+                // Generate microphone samples without requiring physical audio devices.
+                let joining = false;
+                window.soundPrimedByClick = false;
+                document.addEventListener('click', event => {
+                    if (!event.isTrusted) return;
+                    joining = true; void source.resume();
+                    setTimeout(() => { joining = false; }, 0);
+                }, { once: true, capture: true });
+                const play = HTMLMediaElement.prototype.play;
+                HTMLMediaElement.prototype.play = function (...args) {
+                    if (this instanceof HTMLAudioElement && joining && !this.muted) window.soundPrimedByClick = true;
+                    return play.apply(this, args);
+                };
+                Object.defineProperty(navigator.mediaDevices, 'getUserMedia', { configurable: true, value: async constraints => {
+                    if (constraints.audio) return output.stream.clone();
+                    throw new DOMException('Camera unavailable', 'NotFoundError');
+                } });
+                window.isPlayingPeer = () => {
+                    const player = [...document.querySelectorAll('audio')].find(el => el.srcObject?.getAudioTracks()[0] && !el.muted && !el.paused);
+                    if (!player || player.currentTime <= 0) return false;
+                    if (window.measuredStream !== player.srcObject) {
+                        window.measuredStream = player.srcObject;
+                        window.remoteSource?.disconnect();
+                        window.remoteSource = source.createMediaStreamSource(player.srcObject); remoteSource.connect(inputMeter);
+                    }
+                    const data = new Float32Array(inputMeter.fftSize); inputMeter.getFloatTimeDomainData(data);
+                    return data.some(v => Math.abs(v) > .05);
+                };
+            }, { role: roles[i], uid: i === 0 ? 2 : 5, peer: i === 0 ? 5 : 2 });
+        }
+        await join(peers[0], 'teacher');
+        assert.equal(await peers[0].locator('[data-lesson-resume-sound]').isVisible(), false, 'a room waiting for its peer is silent');
+        await join(peers[1]);
+        // Notify the answering peer first, as the signaling service does.
+        for (const i of [1, 0]) await peers[i].evaluate(streamId => socket.onmessage({ data: JSON.stringify({ type: 'peer', online: true, streamId }) }), roles[1 - i]);
+        await Promise.all(peers.map(page => page.waitForFunction(() => isPlayingPeer(), null, { timeout: 18000 })));
+        for (const { page, errors } of sessions) {
+            assert.equal(await page.evaluate(() => soundPrimedByClick), true, 'remote player was primed inside the classroom button gesture before the join response');
+            assert.equal(await page.locator('[data-lesson-resume-sound]').isVisible(), false);
+            assert.deepEqual(errors, []);
+        }
+    });
+
     it(`${engine}: entering a lesson does not open a chooser; a teacher request and learner click open it once`, async t => {
         const { page, errors } = await fixture(t, engine, { permissions: { microphone: 'granted', camera: 'granted' } });
         await join(page);

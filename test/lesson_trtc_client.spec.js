@@ -98,12 +98,39 @@ test('only specified peer is subscribed, audio can suspend separately, and Safar
     assert.equal(c.calls.find(([action]) => action === 'updateRemoteVideo')[1].view, floating);
     let resumes = 0; c.emit('AUTOPLAY_FAILED', { userId: 'student', mediaType: 'audio', resume: () => { resumes++; return Promise.resolve(); } });
     const unlock = rtc.resumePlayback(); assert.equal(resumes, 1); await unlock;
+    assert.deepEqual(blocked, [true], 'SDK resume can resolve before audio actually plays');
+    c.emit('AUDIO_PLAY_STATE_CHANGED', { userId: 'student', state: 'PLAYING' });
     assert.deepEqual(blocked, [true, false]);
     c.emit('CONNECTION_STATE_CHANGED', { state: 'CONNECTING', isReconnecting: true });
     c.emit('CONNECTION_STATE_CHANGED', { state: 'CONNECTED' });
     assert.equal(connection.at(-1), 'connected'); assert.equal(clients.length, 1);
     c.emit('REMOTE_USER_EXIT', { userId: 'student' }); await tick();
     assert.deepEqual(videos.slice(-2), [['camera', false], ['screen', false]]);
+    await rtc.dispose();
+});
+
+test('screen, camera and speech policy refusals are independent and withdrawn publications cannot leave sound alerts', async () => {
+    const { clients, sdk } = fakeSdk();
+    const events = []; const resumed = [];
+    const rtc = createLessonTrtc({ onAutoplayBlocked: (blocked, kind) => events.push([kind, blocked]) }, async () => sdk);
+    await rtc.join(ticket); const [c] = clients;
+    await rtc.setRemoteView('camera', {}); await rtc.setRemoteView('screen', {});
+    const block = (mediaType, userId = 'student') => c.emit('AUTOPLAY_FAILED', { userId, mediaType,
+        resume: async () => { resumed.push(mediaType); } });
+    block('audio'); block('video', 'teacher');
+    c.emit('REMOTE_AUDIO_AVAILABLE', { userId: 'student' });
+    block('audio', ''); block('audio', 'stranger'); block('screen'); block('video'); block('audio');
+    assert.deepEqual(events, [['screen', true], ['camera', true], ['audio', true]]);
+    await rtc.resumePlayback();
+    assert.deepEqual(resumed, ['screen', 'video', 'audio']);
+    c.emit('VIDEO_PLAY_STATE_CHANGED', { userId: 'student', state: 'PLAYING', streamType: 'sub' });
+    c.emit('REMOTE_AUDIO_UNAVAILABLE', { userId: 'student' });
+    await rtc.setRemoteView('camera', null);
+    assert.deepEqual(events.slice(3), [['screen', false], ['audio', false], ['camera', false]]);
+    c.emit('REMOTE_AUDIO_AVAILABLE', { userId: 'student' }); block('audio');
+    await rtc.setRemoteAudioMuted(true); block('audio');
+    assert.deepEqual(events.slice(6), [['audio', true], ['audio', false]]);
+    await rtc.resumePlayback(); assert.equal(resumed.length, 3);
     await rtc.dispose();
 });
 
