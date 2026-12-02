@@ -56,11 +56,14 @@ export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
   const failed = (cause?) => options.onError?.(sdkError(cause));
   const streamType = (sdk, kind: VideoKind) => kind === 'camera' ? sdk.TYPE.STREAM_TYPE_MAIN : sdk.TYPE.STREAM_TYPE_SUB;
   type Published = { source: MediaStreamTrack; owned: MediaStreamTrack };
+  type ScreenDirection = 'publish' | 'subscribe';
+  type ScreenRetry = { delay: number; timer?: ReturnType<typeof setTimeout> };
   interface Room {
     sdk: any; client: any; ticket: TrtcTicket; joined: boolean; lost: boolean; reconnecting: boolean; kicked: boolean;
     published: Partial<Record<TrackKind, Published>>; available: Set<VideoKind>;
     playing: Partial<Record<VideoKind, HTMLElement>>; audioAvailable: boolean; audioMuted?: boolean;
     resumes: Map<string, () => Promise<void>>; copies: Map<MediaStreamTrack, TrackKind>;
+    screenRetries: Partial<Record<ScreenDirection, ScreenRetry>>;
   }
   let room: Room | null = null;
   const active = (r: Room) => !disposed && r === room;
@@ -68,7 +71,7 @@ export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
     void enqueue(async () => { if (active(r) && r.joined && !r.lost) await job(); }).catch(failed);
   };
 
-  const syncTrack = async (r: Room, kind: TrackKind) => {
+  const publishTrack = async (r: Room, kind: TrackKind) => {
     const source = tracks[kind]?.readyState === 'live' ? tracks[kind] : null;
     let old = r.published[kind];
     if (old && (!source || old.owned.readyState === 'ended')) {
@@ -117,20 +120,54 @@ export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
     }
   };
 
-  const syncView = async (r: Room, kind: VideoKind) => {
+  const playView = async (r: Room, kind: VideoKind, reattach = false) => {
     const view = views[kind];
     const previous = r.playing[kind];
     const id = { userId: r.ticket.peerUserId, streamType: streamType(r.sdk, kind) };
-    if (!r.available.has(kind)) { delete r.playing[kind]; return; }
     if (!view) {
       if (previous) await r.client.stopRemoteVideo(id);
       delete r.playing[kind]; return;
     }
-    if (previous === view) return;
+    if (!r.available.has(kind) && !reattach && !previous) return;
+    if (reattach && previous) {
+      await r.client.stopRemoteVideo(id);
+      delete r.playing[kind];
+      if (!active(r) || views[kind] !== view) return;
+    } else if (previous === view) return;
     const config = { ...id, view, option: { fillMode: 'contain' } };
-    if (previous) await r.client.updateRemoteVideo(config); else await r.client.startRemoteVideo(config);
+    if (r.playing[kind]) await r.client.updateRemoteVideo(config); else await r.client.startRemoteVideo(config);
     r.playing[kind] = view;
   };
+  function clearScreenRetry(r: Room, direction: ScreenDirection) {
+    clearTimeout(r.screenRetries[direction]?.timer);
+    delete r.screenRetries[direction];
+  }
+  // The signaling heartbeat reports intent only. A rejected publish or subscribe
+  // may never generate another SDK event; retry just the affected operation.
+  async function syncScreen(r: Room, direction: ScreenDirection, reattach = false) {
+    try {
+      if (direction === 'publish') await publishTrack(r, 'screen');
+      else await playView(r, 'screen', reattach);
+      clearScreenRetry(r, direction);
+    } catch (error) {
+      const wanted = direction === 'publish' ? tracks.screen?.readyState === 'live' : !!views.screen;
+      if (active(r) && !r.lost && !r.kicked && wanted) {
+        const retry = r.screenRetries[direction] ??= { delay: 1000 };
+        if (!retry.timer) {
+          retry.timer = setTimeout(() => {
+            retry.timer = undefined;
+            eventJob(r, async () => {
+              if (r.screenRetries[direction] === retry) await syncScreen(r, direction, reattach);
+            });
+          }, retry.delay);
+          retry.delay = Math.min(15000, retry.delay * 2);
+        }
+      }
+      throw error;
+    }
+  }
+  const syncTrack = (r: Room, kind: TrackKind) => kind === 'screen' ? syncScreen(r, 'publish') : publishTrack(r, kind);
+  const syncView = (r: Room, kind: VideoKind) => kind === 'screen' ? syncScreen(r, 'subscribe') : playView(r, kind);
   const syncAudio = async (r: Room) => {
     if (!r.audioAvailable || r.audioMuted === muted) return;
     const next = muted;
@@ -152,6 +189,7 @@ export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
   };
   const close = async (r: Room) => {
     r.client.off('*'); resetRemote(r);
+    clearScreenRetry(r, 'publish'); clearScreenRetry(r, 'subscribe');
     for (const track of r.copies.keys()) track.stop();
     r.copies.clear();
     try { if (r.joined) await r.client.exitRoom(); }
@@ -222,10 +260,15 @@ export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
     if (next.expiresAt <= Date.now()) throw new Error('课堂音视频凭证已过期');
     if (room) { const old = room; room = null; await close(old); }
     if (disposed || ticket !== next) return;
-    const sdk = await getSdk();
+    let sdk: Awaited<ReturnType<typeof getSdk>>;
+    try { sdk = await getSdk(); }
+    catch (error) {
+      if (!disposed && ticket === next) { options.onConnection?.('disconnected'); scheduleRetry(); }
+      throw sdkError(error);
+    }
     if (disposed || ticket !== next) return;
     const r: Room = { sdk, client: sdk.create({ enableAutoPlayDialog: false }), ticket: next,
-      joined: false, lost: false, reconnecting: false, kicked: false, published: {}, available: new Set(), playing: {}, audioAvailable: false, resumes: new Map(), copies: new Map() };
+      joined: false, lost: false, reconnecting: false, kicked: false, published: {}, available: new Set(), playing: {}, audioAvailable: false, resumes: new Map(), copies: new Map(), screenRetries: {} };
     room = r; listen(r); options.onConnection?.('connecting');
     try {
       await r.client.enterRoom({ sdkAppId: next.sdkAppId, userId: next.userId, userSig: next.userSig, strRoomId: next.strRoomId,
@@ -268,6 +311,9 @@ export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
     setCamera: (track: MediaStreamTrack | null) => setTrack('camera', track),
     setScreen: (track: MediaStreamTrack | null) => setTrack('screen', track),
     setRemoteView(kind: VideoKind, view: HTMLElement | null) { views[kind] = view; return update((r) => syncView(r, kind)); },
+    retryRemoteScreen() {
+      return update(async (r) => { if (views.screen) await syncScreen(r, 'subscribe', true); });
+    },
     setRemoteAudioMuted(value: boolean) { muted = value; return update(syncAudio); },
     async resumePlayback() {
       const r = room;

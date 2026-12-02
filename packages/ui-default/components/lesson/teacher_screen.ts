@@ -1,7 +1,8 @@
 /** A classroom desktop broadcast. Only a local teacher gesture can acquire the source. */
-export function createTeacherScreen(doc: Document, changed: () => void, returnToPage: () => void) {
+export function createTeacherScreen(doc: Document, changed: () => void, returnToPage: () => void,
+  retryPlayback: (userGesture: boolean) => void) {
   const button = doc.createElement('button');
-  button.type = 'button'; button.className = 'lesson-teacher-share'; button.dataset.lessonTeacherShare = '';
+  button.type = 'button'; button.dataset.lessonTeacherShare = '';
   const panel = doc.createElement('section'); panel.className = 'lesson-teacher-desktop'; panel.hidden = true;
   panel.dataset.lessonTeacherDesktop = ''; panel.dataset.lessonUi = ''; panel.dataset.liveSharePrivate = '';
   panel.setAttribute('aria-label', '老师分享的整个屏幕');
@@ -9,16 +10,51 @@ export function createTeacherScreen(doc: Document, changed: () => void, returnTo
   label.textContent = '老师的屏幕';
   const size = doc.createElement('button'); size.type = 'button'; size.textContent = '收起';
   const host = doc.createElement('div'); host.className = 'lesson-teacher-desktop__video';
-  const waiting = doc.createElement('span'); waiting.className = 'lesson-teacher-desktop__waiting';
-  waiting.textContent = '正在连接老师的屏幕…';
+  const waiting = doc.createElement('div'); waiting.className = 'lesson-teacher-desktop__waiting';
+  const message = doc.createElement('span'); message.setAttribute('role', 'status');
+  const retry = doc.createElement('button'); retry.type = 'button'; retry.textContent = '重新连接画面';
+  waiting.append(message, retry);
   header.append(label, size); panel.append(header, host, waiting); doc.body.append(panel);
   let stream: MediaStream | null = null;
   let selecting = false; let receiving = false; let available = false; let epoch = 0; let error = '';
   let allowed = false;
+  let waitTimer = 0; let retryDelay = 10000; let playbackBlocked = false;
+  const win = doc.defaultView!;
+  function clearWait() {
+    win.clearTimeout(waitTimer); waitTimer = 0; retryDelay = 10000;
+  }
+  function updatePlayer() {
+    const video = host.querySelector('video');
+    const playing = video && video.readyState >= 2 && video.videoWidth > 0 && !video.paused;
+    waiting.hidden = !receiving || !!playing;
+    if (waiting.hidden) clearWait();
+    else if (!waitTimer) {
+      waitTimer = win.setTimeout(() => {
+        waitTimer = 0; retryDelay = Math.min(60000, retryDelay * 2);
+        updatePlayer();
+        if (!waiting.hidden && !playbackBlocked) retryPlayback(false);
+      }, retryDelay);
+    }
+    const needsClick = playbackBlocked && available && !playing;
+    const delayed = retryDelay > 10000;
+    message.textContent = needsClick ? '浏览器暂停了屏幕播放。'
+      : delayed ? '还没收到老师的画面，正在重连…' : '正在连接老师的屏幕…';
+    retry.textContent = needsClick ? '点击播放老师的屏幕' : '重新连接画面';
+    retry.hidden = !needsClick && !delayed;
+  }
+  retry.addEventListener('click', () => {
+    if (!receiving) return;
+    clearWait(); retryPlayback(true); updatePlayer();
+  });
+  // The SDK can announce a stream before attaching its player, and can replace the player on reconnect.
+  const players = new win.MutationObserver(updatePlayer);
+  players.observe(host, { childList: true, subtree: true });
+  for (const event of ['loadeddata', 'playing', 'resize', 'pause', 'emptied', 'error']) host.addEventListener(event, updatePlayer, true);
   function paint() {
-    button.textContent = stream ? '停止分享整屏' : selecting ? '正在选择屏幕…' : '分享整个屏幕';
+    button.title = stream ? '停止分享整屏' : selecting ? '正在选择屏幕…' : '分享整个屏幕';
+    button.setAttribute('aria-label', button.title);
     button.setAttribute('aria-pressed', String(!!stream)); button.disabled = selecting || (!allowed && !stream);
-    panel.hidden = !receiving; waiting.hidden = !receiving || available;
+    panel.hidden = !receiving;
   }
   size.addEventListener('click', () => {
     const compact = panel.classList.toggle('is-compact');
@@ -35,7 +71,9 @@ export function createTeacherScreen(doc: Document, changed: () => void, returnTo
   button.addEventListener('click', async () => {
     if (stream) { stop(); return; }
     if (!allowed || selecting) return;
-    const devices = button.ownerDocument.defaultView?.navigator.mediaDevices;
+    // The Tencent SDK lives in the classroom page and checks the track's window-specific constructor.
+    // Call the page's picker during the click even when the controls are in Document PiP.
+    const devices = win.navigator.mediaDevices;
     if (!devices?.getDisplayMedia) {
       if (button.ownerDocument !== doc) returnToPage();
       error = '当前窗口无法选择屏幕，请在支持屏幕共享的电脑浏览器中重试。'; changed(); return;
@@ -57,7 +95,7 @@ export function createTeacherScreen(doc: Document, changed: () => void, returnTo
       if (epoch === request) {
         const detached = button.ownerDocument !== doc;
         if (detached) returnToPage();
-        error = detached ? '请在摄像头下方再点一次「分享整个屏幕」，从课堂网页打开系统选择器。'
+        error = detached ? '请在课堂网页再点一次摄像头开关左边的「分享整个屏幕」。'
           : (cause as Error)?.name === 'NotAllowedError' ? '屏幕共享未开启，需要时可重新选择。'
             : '未能获取屏幕，请检查浏览器和系统的屏幕录制权限后重试。';
       }
@@ -76,10 +114,11 @@ export function createTeacherScreen(doc: Document, changed: () => void, returnTo
       receiving = value;
       if (!value) available = false;
       if (!value) { panel.classList.remove('is-compact'); size.textContent = '收起'; size.setAttribute('aria-expanded', 'true'); }
-      paint(); changed();
+      paint(); updatePlayer(); changed();
     },
-    available(value: boolean) { available = value; paint(); },
-    reset() { allowed = false; receiving = false; available = false; error = ''; panel.classList.remove('is-compact'); size.textContent = '收起'; stop(); },
-    dispose() { stop(); panel.remove(); },
+    available(value: boolean) { available = value; updatePlayer(); },
+    blocked(value: boolean) { playbackBlocked = value; updatePlayer(); },
+    reset() { allowed = false; receiving = false; available = false; playbackBlocked = false; error = ''; clearWait(); panel.classList.remove('is-compact'); size.textContent = '收起'; stop(); },
+    dispose() { receiving = false; clearWait(); players.disconnect(); stop(); panel.remove(); },
   };
 }

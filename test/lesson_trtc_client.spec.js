@@ -143,6 +143,22 @@ test('SDK terminal reconnect failure uses refreshed credentials and a kicked dev
     await rtc.dispose();
 });
 
+test('retrying a missed desktop availability event subscribes once and reliably releases the screen', async t => {
+    const { sdk, clients } = fakeSdk();
+    const rtc = createLessonTrtc({}, async () => sdk);
+    t.after(() => rtc.dispose());
+    await rtc.join(ticket);
+    const view = {};
+    await rtc.setRemoteView('screen', view);
+    assert.equal(clients[0].count('startRemoteVideo'), 0);
+    await rtc.retryRemoteScreen();
+    await rtc.setRemoteView('screen', view);
+    assert.equal(clients[0].count('startRemoteVideo'), 1);
+    await rtc.setRemoteView('screen', null);
+    const stopped = clients[0].calls.filter(([call]) => call === 'stopRemoteVideo');
+    assert.deepEqual(stopped.map(([, v]) => [v.userId, v.streamType]), [['student', 'sub']]);
+});
+
 test('initial network timeout retries, and leaving releases a pending capture before the network responds', async () => {
     const { clients, sdk } = fakeSdk();
     const original = sdk.create;
@@ -254,4 +270,46 @@ test('teacher and learner see both shared desktops independently, including chan
     await learner.setRemoteView('screen', null); await learner.setScreen(null);
     assert.equal(fresh.isSending(), false); assert.equal(a.isSending(), true);
     assert.equal(last(fresh, 'stopRemoteVideo').userId, 'teacher'); assert.equal(teacherMonitor.copy.readyState, 'live');
+});
+
+test('a failed screen subscription recovers without a second availability notification', async t => {
+    const { sdk, clients } = fakeSdk();
+    const rtc = createLessonTrtc({}, async () => sdk);
+    t.after(() => rtc.dispose());
+    await rtc.join(ticket);
+    const [client] = clients;
+    const host = {};
+    await rtc.setRemoteView('screen', host);
+    let attempts = 0;
+    let resolveFrame;
+    const subscribed = new Promise(resolve => { resolveFrame = resolve; });
+    client.startRemoteVideo = async ({ userId, streamType, view }) => {
+        if (++attempts === 1) throw new Error('peer is temporarily unavailable');
+        resolveFrame({ userId, streamType, view });
+    };
+    client.emit('REMOTE_VIDEO_AVAILABLE', { userId: 'student', streamType: 'sub' });
+    let timer;
+    t.after(() => clearTimeout(timer));
+    const result = await Promise.race([subscribed, new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('the screen subscription was never retried')), 5000);
+    })]);
+    assert.equal(result.view, host); assert.equal(result.userId, 'student'); assert.equal(result.streamType, 'sub');
+    assert.equal(client.count('enterRoom'), 1);
+});
+
+test('withdrawing a failed teacher publication cancels retries using the old grant', async t => {
+    const { sdk, clients } = fakeSdk();
+    const rtc = createLessonTrtc({ screenPublisher: 'teacher' }, async () => sdk);
+    t.after(() => rtc.dispose());
+    await rtc.join(ticket);
+    let attempts = 0;
+    clients[0].startScreenShare = async () => { attempts++; throw new Error('temporary error'); };
+    const monitor = track();
+    await rtc.setScreen(monitor).catch(() => {});
+    assert.equal(attempts, 1); assert.equal(monitor.copy.readyState, 'ended');
+    await rtc.setScreen(null);
+    await new Promise(resolve => setTimeout(resolve, 1400));
+    assert.equal(attempts, 1);
+    assert.equal(monitor.readyState, 'live');
+    assert.equal(clients[0].count('enterRoom'), 1);
 });

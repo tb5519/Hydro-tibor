@@ -214,6 +214,9 @@
     &[data-lesson-screen-toggle][aria-pressed="true"]
       background: #4338ca
 
+    &[data-lesson-teacher-share][aria-pressed="true"]
+      background: #22615c
+
     svg
       width: 17px
       height: 17px
@@ -250,7 +253,7 @@
 
   &__name
     z-index: 2
-    max-width: calc(100% - 90px)
+    max-width: calc(100% - var(--controls-space, 90px) - 6px)
     overflow: hidden
     text-overflow: ellipsis
     white-space: nowrap
@@ -381,19 +384,6 @@
   .lesson-media
     transition: none
 
-.lesson-teacher-share
-  display: block
-  width: 100%
-  padding: 4px 8px
-  border: 0
-  border-top: 1px solid #3b506a
-  background: #263b54
-  color: #f3f8ff
-  font: 600 12px/20px system-ui, sans-serif
-  cursor: pointer
-  &[aria-pressed="true"]
-    background: #22615c
-
 .lesson-teacher-desktop
   position: fixed
   inset: 6vh 5vw auto
@@ -436,8 +426,18 @@
   &__waiting
     position: absolute
     inset: 50% 0 auto
+    display: grid
+    justify-items: center
+    gap: 10px
     text-align: center
     color: #cbd5e1
+    button
+      padding: 5px 12px
+      border: 1px solid #6684a1
+      border-radius: 6px
+      background: #304963
+      color: white
+      cursor: pointer
   &.is-compact
     inset: auto auto 12px 12px
     width: min(300px, 80vw)

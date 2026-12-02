@@ -63,7 +63,7 @@ const PIP_STYLE = `
 .lesson-media__tile video,.lesson-media__tile img,.lesson-media__tile canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}.lesson-media__tile video,.lesson-media__preview{transform:scaleX(-1)}
 .lesson-media__tile [data-lesson-rtc-camera] video{transform:none}
 .lesson-media__tile img[data-lesson-remote-screen]{object-fit:contain;transform:none;background:#0b1220}.lesson-media__tile.is-screen .lesson-media__name{max-width:calc(100% - 42px)}
-.lesson-media__name{z-index:2;max-width:calc(100% - 90px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lesson-media__name{z-index:2;max-width:calc(100% - var(--controls-space,90px) - 6px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .lesson-media__screen-consent{margin:6px 8px;padding:8px;border:1px solid #64748b;border-radius:8px;background:#1e293b;font-size:11px;line-height:1.5}.lesson-media__screen-consent strong{display:block;font-size:12px}.lesson-media__screen-consent p{margin:4px 0 6px;color:#cbd5e1}.lesson-media__screen-actions{display:flex;gap:5px;flex-wrap:wrap}.lesson-media__screen-actions button{border:1px solid #64748b;border-radius:6px;background:#334155;color:#f8fafc;padding:5px 7px;font:inherit;cursor:pointer}.lesson-media__screen-actions button:first-child{background:#4338ca}.lesson-media__screen-status{font-size:10px;line-height:1.5;margin:5px 10px;color:#cbd5e1}.lesson-media__icon[data-lesson-screen-toggle][aria-pressed="true"]{background:#4338ca}
 .lesson-media__placeholder{color:#cbd5e1;font-size:12px;padding:16px;text-align:center}.lesson-media__name{position:absolute;bottom:5px;left:5px;border-radius:5px;background:#111827cc;padding:3px 6px;font-size:11px}
 .lesson-media__status{font-size:11px;color:#cbd5e1;padding:6px 10px;margin:0;line-height:1.5}.lesson-media__controls{position:relative;z-index:5;flex:1 0 auto;align-content:flex-start;align-items:flex-start;padding:8px;display:flex;gap:5px;flex-wrap:wrap;background:#111827;border-top:1px solid #34435b}
@@ -75,7 +75,7 @@ const PIP_STYLE = `
 @media(min-aspect-ratio:3/2) and (min-width:320px){.lesson-media:not(.is-viewing-screen) .lesson-media__grid.has-two-pictures{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(min-width:320px){.is-viewing-screen.is-wide-screen .lesson-media__grid.has-two-pictures{grid-template-columns:repeat(2,minmax(0,1fr))}.is-wide-screen .lesson-media__grid.has-two-pictures>.lesson-screen-dock{grid-column:2}}
 .lesson-media.is-viewing-screen .lesson-media__controls{flex:0 0 auto;padding-block:4px}
-.lesson-teacher-share{display:block;width:100%;padding:4px 8px;margin:0;border:0;border-top:1px solid #40536b;background:#263b54;color:#eef6ff;font:600 12px/20px system-ui;cursor:pointer}.lesson-teacher-share[aria-pressed=true]{background:#22615c}
+.lesson-media__icon[data-lesson-teacher-share][aria-pressed=true]{background:#22615c}
 [hidden]{display:none!important}.lesson-media__pip-composite{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
 `;
 
@@ -312,10 +312,17 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
   let teacherShareVersion = 0;
   let lastShareSignal = 0;
   let stopRetries = 0;
-  const teacherCameraGroup = el('div');
   const teacherDesktop = createTeacherScreen(doc, syncTeacherDesktop, () => {
     closeDesktop(); win.focus(); teacherDesktop.button.focus();
+  }, userGesture => {
+    if (!current || config.uid !== current.studentUid || !teacherDesktop.receiving) return;
+    if (userGesture && cloudPlaybackBlocked) { void restoreOutput(); return; }
+    ensureCloud(true);
+    const owner = rtc;
+    if (owner) void owner.retryRemoteScreen().catch(error => rtcError(owner, error));
   });
+  icon(teacherDesktop.button, 'M3 4h18v13H3zM8 21h8m-4-4v4m0-8V7m-3 3 3-3 3 3');
+  tileControls.insertBefore(teacherDesktop.button, camera);
 
   function announceTeacherScreen() {
     if (!supportsTeacherScreen || !connected || !peerOnline || !authoritativePeer || config.uid !== current?.teacherUid) return;
@@ -493,7 +500,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     cloudCameraAvailable = false; cloudPlaybackBlocked = false; showPlaybackRetry();
     if (!direct) remoteReady = false;
     rtcCameraHost.hidden = true; rtcState = ''; rtcFailure = '';
-    screen?.setTrtcRemote(false); teacherDesktop.available(false);
+    screen?.setTrtcRemote(false); teacherDesktop.available(false); teacherDesktop.blocked(false);
   }
   function closeRtc() {
     win.clearTimeout(rtcGrace); rtcGrace = 0;
@@ -550,7 +557,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
           if (avTransport === 'trtc' && !direct) { remoteReady = available; render(); }
         }
       },
-      onAutoplayBlocked(blocked) { if (rtc === owner) { cloudPlaybackBlocked = blocked; showPlaybackRetry(); } },
+      onAutoplayBlocked(blocked) { if (rtc === owner) { cloudPlaybackBlocked = blocked; teacherDesktop.blocked(blocked); showPlaybackRetry(); } },
       onError(error) { rtcError(owner, error); },
     });
     rtc = owner; rtcState = 'connecting';
@@ -735,9 +742,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     localVideo.hidden = !cameraOn || beautyPreview; localPreview.hidden = !cameraOn || !beautyPreview; localPlaceholder.hidden = cameraOn;
     const isTeacher = !!current && config.uid === current.teacherUid;
     const teacherButton = isTeacher && supportsTeacherScreen;
-    if (teacherButton && localTile.parentElement === grid) {
-      grid.insertBefore(teacherCameraGroup, localTile); teacherCameraGroup.append(localTile, teacherDesktop.button);
-    } else if (!teacherButton && teacherCameraGroup.parentElement === grid) teacherCameraGroup.replaceWith(localTile);
+    teacherDesktop.button.hidden = !teacherButton;
     teacherDesktop.enable(teacherButton && connected && peerOnline);
     const screenState = screen!.snapshot();
     screenView.setDetail(!!detailCanvas || screenState.trtcVisible);
@@ -770,7 +775,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     const screenLabel = screenState.watching ? '停止查看学员屏幕' : '查看学员整个屏幕';
     screenToggle.title = screenLabel; screenToggle.setAttribute('aria-label', screenLabel);
     screenToggle.setAttribute('aria-pressed', String(screenState.watching));
-    localTile.style.setProperty('--controls-space', isTeacher ? '102px' : '70px');
+    localTile.style.setProperty('--controls-space', teacherButton ? '134px' : isTeacher ? '102px' : '70px');
     remoteTile.style.setProperty('--controls-space', isTeacher ? '38px' : '6px');
     if (hasScreenRequest !== screenState.requested) {
       hasScreenRequest = screenState.requested;
@@ -825,7 +830,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
       remaining -= row.getBoundingClientRect().height + parseFloat(style.marginTop || '0') + parseFloat(style.marginBottom || '0');
     }
     if (!beautyControls.hidden) remaining -= beautyControls.offsetHeight + 1;
-    remaining -= (teacherCameraGroup.parentElement === grid ? teacherDesktop.button.offsetHeight : 0) + (wide ? 1 : 2);
+    remaining -= wide ? 1 : 2;
     const desired = wide ? 2 * learner : teacher + 2 * learner;
     if (measureOnly) return Math.max(0, Math.ceil(desired - remaining));
     const self = wide ? 0 : Math.min(teacher, Math.max(Math.min(32, teacher), remaining - learner * 2));

@@ -538,7 +538,7 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
     starting = true; error = ''; permissionHelp = false; needsPageAuthorization = false;
     try {
       // Invoke the native picker in the learner's click, before crossing an await.
-      const choice = selectMonitor(source);
+      const choice = selectMonitor(trtc ? window : source);
       notify();
       const selected = await choice;
       if (attempt !== generation || !available() || !remoteWatching || dismissed) {

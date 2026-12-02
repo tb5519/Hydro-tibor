@@ -1012,7 +1012,8 @@ it('requires a teacher gesture for monitor capture and keeps the opposite detail
     const { f, peers } = fixtureWithDirect(t, lesson.teacherUid); await connectDirect(f);
     f.media.receive({ type: 'peer', online: true, streamId: 'student-screen-tab', teacherScreen: true });
     const share = f.root.querySelector('[data-lesson-teacher-share]');
-    assert.equal(share.previousElementSibling.dataset.lessonParticipant, 'teacher');
+    assert.equal(share.closest('[data-lesson-participant]').dataset.lessonParticipant, 'teacher');
+    assert.equal(share.nextElementSibling, f.root.querySelector('[data-lesson-camera]'));
     assert.equal(f.screenCaptures.length, 0);
     share.click(); await tick();
     assert.equal(f.screenCaptures.length, 1); assert.equal(f.screenCaptures[0].video.displaySurface, 'monitor');
