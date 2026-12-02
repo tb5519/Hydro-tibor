@@ -360,7 +360,8 @@ export function validateShareMessage(payload: any) {
         throw new LiveShareError('INVALID_MESSAGE', '共享窗口状态不正确。');
     }
     if (payload.type === 'hello') {
-        if (!shareId(payload.tabId) || !shareId(payload.pageId) || !shareId(payload.deviceId) || typeof payload.url !== 'string' || payload.url.length > 2048
+        if ((payload.desktop !== undefined && typeof payload.desktop !== 'boolean')
+            || !shareId(payload.tabId) || !shareId(payload.pageId) || !shareId(payload.deviceId) || typeof payload.url !== 'string' || payload.url.length > 2048
             || typeof payload.title !== 'string' || payload.title.length > 160 || typeof payload.visible !== 'boolean') {
             throw new LiveShareError('INVALID_HELLO', '共享页面信息不完整，请刷新页面。');
         }
@@ -411,7 +412,7 @@ export class ShareRateLimit {
         this.bytes = Math.min(2 * 1024 * 1024, this.bytes + elapsed * 1024 * 1024);
         this.controls = Math.min(12, this.controls + elapsed * 2);
         const bytes = Buffer.byteLength(JSON.stringify(payload), 'utf8');
-        const control = ['list', 'start', 'stop', 'switch', 'hello', 'page', 'broadcast:start', 'broadcast:stop', 'broadcast:sync'].includes(payload.type);
+        const control = ['list', 'start', 'stop', 'switch', 'hello', 'page', 'broadcast:start', 'broadcast:stop', 'broadcast:sync', 'broadcast:desktop-ticket'].includes(payload.type);
         if (this.events < 1 || this.bytes < bytes || (control && this.controls < 1)) {
             throw new LiveShareError('RATE_LIMIT', '共享操作过于频繁，请稍候。');
         }

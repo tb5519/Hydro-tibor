@@ -25,6 +25,7 @@ let installed: (() => void) | undefined;
 export function installLiveShare(config: LiveShareConfig, options: {
   loadAdapters?: () => Promise<Adapters>; socketFactory?: (url: string) => WebSocket;
   loadBroadcastAdapters?: () => Promise<typeof import('./broadcast_adapters')>;
+  getDesktopSdk?: () => Promise<any>;
 } = {}) {
   if (installed || !config?.enabled || !config.uid || window.top !== window) return installed;
   // The first eligible page can start this service after the host booted. Never
@@ -345,11 +346,13 @@ export function installLiveShare(config: LiveShareConfig, options: {
       status: switching ? '正在切换画面…' : statusMessage || '画面已同步',
       switchDisabled: !ready || !contentReady || !config.pageGrant,
       canChooseStudent: !viewing.connectionId || viewing.connectionId === viewing.sessionId });
+    else if (room?.mode === 'desktop') controls.update({ mode: 'desktop', studentName: room.viewers?.[0]?.name || '整个屏幕',
+      status: broadcast?.teacherStatus });
     else if (room) controls.update({ mode: 'broadcast', students: room.viewers, busy,
       status: switching ? '正在切换画面…' : broadcast?.teacherStatus,
       switchDisabled: !ready });
     else if (!switching) controls.update(null);
-    if (lessonLink && !lessonLink.cancelled && (viewing || room)) {
+    if (lessonLink && !lessonLink.cancelled && room?.mode !== 'desktop' && (viewing || room)) {
       const participant = viewing?.studentUid ?? (room?.studentUids?.length === 1 ? room.studentUids[0] : undefined);
       if (participant === lessonLink.studentUid) window.dispatchEvent(new CustomEvent('onebyone:lesson-share-state', {
         detail: { lessonId: lessonLink.lessonId, state: switching ? 'pending' : 'active', mode: switching?.mode ?? (viewing ? 'assist' : 'broadcast') },
@@ -362,7 +365,7 @@ export function installLiveShare(config: LiveShareConfig, options: {
   }
   function switchMode(studentUid?: number) {
     const current = viewing || broadcast?.teacherRoom;
-    if (!ready || !current || switching || ending || (viewing && (!contentReady || !config.pageGrant))) return;
+    if (!ready || !current || broadcast?.teacherRoom?.mode === 'desktop' || switching || ending || (viewing && (!contentReady || !config.pageGrant))) return;
     const change = { sessionId: current.sessionId, connectionId: current.connectionId || current.sessionId,
       requestId: randomId(), mode: viewing ? 'broadcast' as const : 'assist' as const };
     switching = change;
@@ -739,7 +742,7 @@ export function installLiveShare(config: LiveShareConfig, options: {
       switchedSessions.add(message.sessionId);
       if (message.connectionVersion > (connectionVersions.get(connectionId) || 0)) connectionVersions.set(connectionId, message.connectionVersion);
     }
-    if (connectionId && ['started', 'share-start', 'broadcast:started', 'broadcast:view'].includes(message.type)) {
+    if (connectionId && ['started', 'share-start', 'broadcast:started', 'broadcast:view', 'broadcast:desktop-started', 'broadcast:desktop-view'].includes(message.type)) {
       const version = message.connectionVersion || 0;
       if (version < (connectionVersions.get(connectionId) || 0)) return;
       connectionVersions.set(connectionId, version);
@@ -858,7 +861,7 @@ export function installLiveShare(config: LiveShareConfig, options: {
       } catch { /* Keep the stable in-memory identity if storage is unavailable. */ }
       announcedPageId = pageId;
       helloPageUpdate = pendingPageUpdate;
-      send({ type: 'hello', tabId, pageId, pageGrant: config.pageGrant, deviceId,
+      send({ type: 'hello', tabId, pageId, pageGrant: config.pageGrant, deviceId, desktop: true,
         url: contentReady ? currentPageUrl : '', title: currentPageTitle, visible: !document.hidden, activate: windowHasFocus() });
       activationPending = false;
       clearInterval(pulseTimer);
@@ -987,6 +990,13 @@ export function installLiveShare(config: LiveShareConfig, options: {
   on(window, 'onebyone:lesson-share-start', (event: CustomEvent) => {
     const detail = event.detail;
     if (!config.canTeach || typeof detail?.lessonId !== 'string' || !Number.isSafeInteger(detail.studentUid) || detail.studentUid <= 1) return;
+    if (broadcast?.teacherRoom?.mode === 'desktop') {
+      event.stopImmediatePropagation();
+      window.dispatchEvent(new CustomEvent('onebyone:lesson-share-state', { detail: {
+        lessonId: detail.lessonId, state: 'error', message: '请先停止老师助手里的屏幕分享，再切换课堂画面。',
+      } }));
+      return;
+    }
     const current = viewing || broadcast?.teacherRoom;
     const participant = viewing?.studentUid ?? (broadcast?.teacherRoom?.studentUids?.length === 1 ? broadcast.teacherRoom.studentUids[0] : undefined);
     const same = lessonLink?.lessonId === detail.lessonId && !lessonLink.cancelled;
@@ -1163,7 +1173,7 @@ export function installLiveShare(config: LiveShareConfig, options: {
   }, pageId: () => pageId, sourceReady: () => contentReady, ready: () => ready,
     sharing: () => !!viewing || !!source || !!pendingStart || !!switching || ending,
     onActiveChange: () => { updateLocalDrawing(); updateControls(); } },
-  { loadAdapters: options.loadBroadcastAdapters,
+  { loadAdapters: options.loadBroadcastAdapters, getDesktopSdk: options.getDesktopSdk,
     loadSourceAdapters: platformShell ? () => {
       const factories = (contentWindow() as any)?.__onebyoneLiveShareSources;
       return factories?.loadBroadcastAdapters ? factories.loadBroadcastAdapters() : Promise.reject(new Error('Page is loading'));

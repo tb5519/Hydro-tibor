@@ -15,6 +15,7 @@
   {% if name == 'chart' %}<path d="M4 4v16h16M8 15v-4m5 4V7m5 8v-6"/>
   {% elif name == 'people' %}<circle cx="9" cy="8" r="3"/><path d="M3 20v-2a6 6 0 0 1 12 0v2M16 5a3 3 0 0 1 0 6m2 3a5 5 0 0 1 3 4v2"/>
   {% elif name == 'phone' %}<path d="M7 3H4a1 1 0 0 0-1 1c0 9.4 7.6 17 17 17a1 1 0 0 0 1-1v-3l-5-2-2 2a14 14 0 0 1-7-7l2-2-2-5Z"/>
+  {% elif name == 'desktop' %}<rect x="2.5" y="4" width="19" height="13" rx="2"/><path d="M8 21h8m-4-4v4m0-8V8m-3 3 3-3 3 3"/>
   {% elif name == 'settings' %}<path d="M4 7h16M4 17h16M8 4v6m8 4v6"/>
   {% elif name == 'book' %}<path d="M4 4h6a2 2 0 0 1 2 2v15a3 3 0 0 0-3-2H4V4Zm16 0h-6a2 2 0 0 0-2 2v15a3 3 0 0 1 3-2h5V4Z"/>
   {% else %}<rect x="4" y="4" width="6" height="6" rx="1.5"/><rect x="14" y="4" width="6" height="6" rx="1.5"/><rect x="4" y="14" width="6" height="6" rx="1.5"/><rect x="14" y="14" width="6" height="6" rx="1.5"/>{% endif %}
@@ -76,6 +77,11 @@
       </button>
       {% endif %}
       {% if UiContext.liveShare and UiContext.liveShare.canTeach %}
+      <button type="button" class="teacher-assistant__link teacher-assistant__share" data-teacher-desktop-open>
+        <span class="teacher-assistant__icon">{{ assistantIcon('desktop') }}</span>
+        <span class="teacher-assistant__copy"><strong>分享整个屏幕</strong><span>选择一位学员，给他看我的桌面</span></span>
+        <span class="teacher-assistant__arrow" aria-hidden="true">↗</span>
+      </button>
       <button type="button" class="teacher-assistant__link teacher-assistant__share" data-teacher-broadcast-open>
         <span class="teacher-assistant__icon">{{ assistantIcon('book') }}</span>
         <span class="teacher-assistant__copy"><strong>分享模式</strong><span>展示我的画面，一起看示范</span></span>

@@ -1,6 +1,6 @@
 export interface TeacherShareStudent { uid: number; name: string; online?: boolean }
 export interface TeacherShareControlState {
-  mode: 'assist' | 'broadcast';
+  mode: 'assist' | 'broadcast' | 'desktop';
   studentName?: string;
   label?: string;
   status?: string;
@@ -53,7 +53,8 @@ export function createTeacherShareControls(actions: {
   switchButton.append(icon('M3 6h13m-3-3 3 3-3 3M17 14H4m3-3-3 3 3 3'), switchText);
   const end = make('button', 'teacher-share-controls__end') as HTMLButtonElement;
   end.type = 'button'; end.dataset.shareEnd = '';
-  end.append(icon('M10 2v7M5 4.5a7 7 0 1 0 10 0'), make('span', '', '结束'));
+  const endText = make('span', '', '结束');
+  end.append(icon('M10 2v7M5 4.5a7 7 0 1 0 10 0'), endText);
   const actionRow = make('div', 'teacher-share-controls__actions'); actionRow.append(switchButton, end);
   const picker = make('div', 'teacher-share-controls__picker'); picker.hidden = true;
   picker.setAttribute('role', 'group'); picker.setAttribute('aria-label', '选择要查看的学员');
@@ -179,7 +180,7 @@ export function createTeacherShareControls(actions: {
     }
   }
   switchButton.addEventListener('click', () => {
-    if (!state || state.busy || state.switchDisabled) return;
+    if (!state || state.mode === 'desktop' || state.busy || state.switchDisabled) return;
     const students = availableStudents();
     if (state.mode === 'broadcast' && students.length > 1) {
       if (pickerOpen) { closePicker(); return; }
@@ -219,13 +220,16 @@ export function createTeacherShareControls(actions: {
       status.hidden = !nextStatus;
       switchText.textContent = state.mode === 'assist' ? '分享我的画面' : '查看学员画面';
       switchButton.setAttribute('aria-label', switchText.textContent);
+      switchButton.hidden = state.mode === 'desktop';
       const students = availableStudents();
       const nobodyOnline = state.mode === 'broadcast' && students.length > 0 && students.every((student) => student.online === false);
       switchButton.disabled = !!(state.busy || state.switchDisabled || nobodyOnline);
       switchButton.title = nobodyOnline ? '学员上线后可查看画面' : state.switchDisabled ? '当前页面暂不能切换分享' : switchText.textContent;
       if (state.mode === 'broadcast' && students.length > 1) switchButton.setAttribute('aria-haspopup', 'true');
       else switchButton.removeAttribute('aria-haspopup');
-      end.setAttribute('aria-label', state.mode === 'assist' ? '断开共享' : '结束分享'); end.disabled = !!state.busy;
+      endText.textContent = state.mode === 'desktop' ? '停止分享屏幕' : '结束';
+      end.setAttribute('aria-label', state.mode === 'desktop' ? endText.textContent : state.mode === 'assist' ? '断开共享' : '结束分享');
+      end.disabled = !!state.busy;
       if (state.mode === 'broadcast') end.dataset.broadcastStop = '';
       else delete end.dataset.broadcastStop;
       choose.hidden = !state.canChooseStudent || !actions.onChooseStudent; choose.disabled = !!state.busy;

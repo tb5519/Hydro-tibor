@@ -66,6 +66,18 @@ it('one student switches immediately and mode updates retain a single toolbar', 
     assert.equal(await page.locator('[data-teacher-share-controls]').isVisible(), false);
   } finally { await page.close(); }
 });
+it('entire desktop sharing names its recipient and offers a stop action without direction switching', async () => {
+  const page = await fixture({ mode: 'desktop', studentName: '青禾', status: '正在分享整个屏幕' });
+  try {
+    assert.equal(await page.locator('.live-share-controls__name').textContent(), '青禾');
+    assert.equal(await page.locator('[data-share-switch-mode]').isVisible(), false);
+    assert.equal(await page.getByRole('button', { name: '切换学员' }).count(), 0);
+    await page.getByRole('button', { name: '停止分享屏幕', exact: true }).click();
+    assert.deepEqual(await page.evaluate(() => calls), [['end']]);
+    await page.evaluate(value => controls.update(value), broadcast);
+    assert(await page.getByRole('button', { name: '查看学员画面', exact: true }).isVisible());
+  } finally { await page.close(); }
+});
 it('multiple students show a compact chooser, disable offline students, and Escape restores focus', async () => {
   const state = { ...broadcast, students: [...broadcast.students, { uid: 41, name: '橙子', online: false }, { uid: 42, name: '睿睿', online: true }] };
   const page = await fixture(state);

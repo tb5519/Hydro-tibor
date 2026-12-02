@@ -12,7 +12,7 @@ import workspace from './workspace';
 export interface SharePresence {
     _id: string; uid: number; tabId: string; pageId: string; connectionId: string; deviceId: string;
     domainId: string; workspaceId: string; url: string; title: string;
-    visible: boolean; lastActivatedAt?: Date; canTeach: boolean; connected: boolean; expiresAt: Date; serverId: string;
+    visible: boolean; desktop?: boolean; lastActivatedAt?: Date; canTeach: boolean; connected: boolean; expiresAt: Date; serverId: string;
 }
 interface ShareGrant { _id: string; uid: number; domainId: string; url: string; expiresAt: Date }
 export interface ShareEvent {
@@ -84,7 +84,8 @@ export const transportRetired = (id: string) => (retiredTransports.get(id) || 0)
 
 /** The teacher's single occupancy row is the atomic authority across both room collections. */
 export async function currentTransport(room: ShareConnection) {
-    if (transportRetired(room._id) || ('mode' in room && room.mode !== undefined && room.mode !== 'assist')) return false;
+    if (transportRetired(room._id) || ('mode' in room && room.mode !== undefined && room.mode !== 'assist'
+        && !(room.mode === 'desktop' && 'viewers' in room))) return false;
     const slot = await occupancy.findOne({ _id: room.teacherUid });
     if (!slot) return false;
     return slot.roomId === connectionKey(room) && !slot.closed && (!slot.transportId || slot.transportId === room._id);
@@ -432,8 +433,8 @@ export async function listStudents(teacherUid: number, domainId: string, now = D
     return studentAccounts.filter((account) => profile(account) && !systemAdmin(account)
         && (account.priv & PRIV.PRIV_JUDGE) !== PRIV.PRIV_JUDGE && !excluded.has(account._id)).map((account) => {
         const tabs = online.filter((item) => item.uid === account._id && byUid.get(account._id).includes(item.domainId))
-            .map((item) => ({ tabId: item.tabId, title: item.title, visible: item.visible }));
-        return { uid: account._id, name: nameOf(account), online: tabs.length > 0, tabs };
+            .map((item) => ({ tabId: item.tabId, title: item.title, visible: item.visible, ...(item.desktop && { desktop: true }) }));
+        return { uid: account._id, name: nameOf(account), online: tabs.length > 0, tabs, ...(tabs.some((item) => item.desktop) && { desktop: true }) };
     }).sort((a, b) => Number(b.online) - Number(a.online) || a.uid - b.uid);
 }
 

@@ -28,6 +28,7 @@ export async function switchDirection(teacher: share.SharePresence, request: Swi
     const old = await findRoom(request.sessionId);
     if (!old || old.teacherUid !== teacher.uid || old.teacherTabId !== teacher.tabId
         || old.workspaceId !== teacher.workspaceId) throw new LiveShareError('FORBIDDEN', '不能切换其他连接。');
+    if (isBroadcast(old) && old.mode === 'desktop') throw new LiveShareError('INVALID_SWITCH', '请先结束桌面分享。');
     const teacherScope = await share.teacherScope(teacher.uid, teacher.domainId);
     if (teacherScope.workspaceId !== old.workspaceId) throw new LiveShareError('FORBIDDEN', '不能跨工作区切换。');
     const connectionId = share.connectionKey(old);

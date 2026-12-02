@@ -1,6 +1,6 @@
 /** A classroom desktop broadcast. Only a local teacher gesture can acquire the source. */
 export function createTeacherScreen(doc: Document, changed: () => void, returnToPage: () => void,
-  retryPlayback: (userGesture: boolean) => void) {
+  retryPlayback: (userGesture: boolean) => void, endViewing?: () => void) {
   const button = doc.createElement('button');
   button.type = 'button'; button.dataset.lessonTeacherShare = '';
   const panel = doc.createElement('section'); panel.className = 'lesson-teacher-desktop'; panel.hidden = true;
@@ -19,7 +19,12 @@ export function createTeacherScreen(doc: Document, changed: () => void, returnTo
   const message = doc.createElement('span'); message.setAttribute('role', 'status');
   const retry = doc.createElement('button'); retry.type = 'button'; retry.textContent = '重新连接画面';
   waiting.append(message, retry);
-  actions.append(original, size); header.append(label, actions); viewport.append(host);
+  actions.append(original, size);
+  if (endViewing) {
+    const leave = doc.createElement('button'); leave.type = 'button'; leave.textContent = '结束观看';
+    leave.addEventListener('click', endViewing); actions.append(leave);
+  }
+  header.append(label, actions); viewport.append(host);
   panel.append(header, viewport, waiting); doc.body.append(panel);
   let stream: MediaStream | null = null;
   let selecting = false; let receiving = false; let available = false; let epoch = 0; let error = '';
@@ -87,7 +92,7 @@ export function createTeacherScreen(doc: Document, changed: () => void, returnTo
     paint(); if (previous) changed();
   }
   function ended() { stop(); }
-  button.addEventListener('click', async () => {
+  async function toggleCapture() {
     if (stream) { stop(); return; }
     if (!allowed || selecting) return;
     // The Tencent SDK lives in the classroom page and checks the track's window-specific constructor.
@@ -122,10 +127,11 @@ export function createTeacherScreen(doc: Document, changed: () => void, returnTo
       picked?.getTracks().forEach(track => track.stop());
       if (epoch === request) { selecting = false; paint(); changed(); }
     }
-  });
+  }
+  button.addEventListener('click', toggleCapture);
   paint();
   return {
-    button, host, get track() { return stream?.getVideoTracks()[0] || null; },
+    button, host, toggleCapture, get track() { return stream?.getVideoTracks()[0] || null; },
     get receiving() { return receiving; }, get error() { return error; },
     enable(value: boolean) { allowed = value; paint(); },
     receive(value: boolean) {

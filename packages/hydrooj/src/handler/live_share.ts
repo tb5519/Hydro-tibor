@@ -5,6 +5,7 @@ import {
     authorizeRelay, checkShareOrigin, LIVE_SHARE_MAX_BYTES, LiveShareError, ShareRateLimit, ShareSession,
     sessionRole, sharePage, validateRelayData, validateShareMessage,
 } from '../lib/live_share';
+import { createDesktopTrtcTicket, readLessonMediaConfig } from '../lib/lesson_trtc';
 import { broadcastDrawing, validateBroadcastMessage, validateBroadcastRelay } from '../lib/teacher_broadcast';
 import { PERM, PRIV } from '../model/builtin';
 import * as share from '../model/live_share';
@@ -54,6 +55,7 @@ export class LiveShareConnectionHandler extends ConnectionHandler {
     private lastBroadcastDiscovery = 0;
     private checkingBroadcast = false;
     private broadcastPaused = false;
+    private desktopTicketExpiry = 0;
     private lastAuthorization = 0;
     private lastPeerCheck = 0;
     private lastLoginCheck = 0;
@@ -109,7 +111,7 @@ export class LiveShareConnectionHandler extends ConnectionHandler {
         if (this.disposed) return;
         const known = error instanceof LiveShareError;
         this.send({ type: isBroadcast ? 'broadcast:error' : 'error', code: known ? error.code : 'UNAVAILABLE', message: known ? error.message : '共享暂时不可用，请稍后重新连接。',
-            ...(['page', 'switch'].includes(payload?.type) ? { operation: payload.type,
+            ...(['page', 'switch', 'broadcast:start'].includes(payload?.type) ? { operation: payload.type,
                 requestId: typeof payload.requestId === 'string' ? payload.requestId.slice(0, 96) : undefined } : {}) });
     }
 
@@ -145,9 +147,13 @@ export class LiveShareConnectionHandler extends ConnectionHandler {
             }
             const scope = this.canTeach ? await share.teacherScope(this.user._id, this.domain._id)
                 : await share.studentScope(this.user._id, this.domain._id);
+            let desktop = false;
+            if (payload.desktop === true) {
+                try { desktop = readLessonMediaConfig().provider === 'trtc'; } catch { /* Other assistant features remain available. */ }
+            }
             this.peer = await share.connectPresence({ uid: this.user._id, tabId: payload.tabId, pageId: payload.pageId,
                 connectionId: this.connectionId, deviceId: payload.deviceId, domainId: this.domain._id, workspaceId: scope.workspaceId,
-                url: pageAllowed ? payload.url : '', title: payload.title, visible: payload.visible, canTeach: this.canTeach, serverId,
+                url: pageAllowed ? payload.url : '', title: payload.title, visible: payload.visible, canTeach: this.canTeach, desktop, serverId,
                 ...(payload.activate === true ? { lastActivatedAt: new Date() } : {}) }, Date.now(), payload.activate === false);
             if (!this.peer) { this.close(4002, 'Tab identity in use'); return; }
             this.activePageGrant = pageAllowed ? payload.pageGrant : undefined;
@@ -155,7 +161,7 @@ export class LiveShareConnectionHandler extends ConnectionHandler {
             emitLiveShare({ uid: this.peer.uid, tabId: this.peer.tabId,
                 message: { type: 'peer-connected', connectionId: this.connectionId } });
             this.lastPeerCheck = Date.now();
-            this.send({ type: 'ready', uid: this.user._id, canTeach: this.canTeach });
+            this.send({ type: 'ready', uid: this.user._id, canTeach: this.canTeach, ...(desktop && { desktop: true }) });
             await share.followStudentTab(this.peer, emitLiveShare, Date.now(), payload.activate);
             await broadcast.follow(this.peer, emitLiveShare, Date.now(), payload.activate);
             this.currentSession = await share.sessionFor(this.peer);
@@ -265,7 +271,8 @@ export class LiveShareConnectionHandler extends ConnectionHandler {
                 throw new LiveShareError('ENDED', '分享已结束。');
             }
             const teacher = await share.livePresence(room.teacherUid, room.teacherTabId);
-            if (!teacher || !teacher.visible || !teacher.url || teacher.pageId !== room.pageId) {
+            if (!teacher || (room.mode === 'desktop' ? broadcast.role(room, teacher) !== 'teacher'
+                : !teacher.visible || !teacher.url || teacher.pageId !== room.pageId)) {
                 throw new LiveShareError('PAUSED', '老师正在切换页面，稍后自动恢复。');
             }
             if (teacher.serverId !== this.peer.serverId || teacher.workspaceId !== room.workspaceId
@@ -282,22 +289,54 @@ export class LiveShareConnectionHandler extends ConnectionHandler {
         return room;
     }
 
+    private async desktopTicket(sessionId: string) {
+        // Never publish cloud credentials on the shared event bus. Issue for the authenticated socket itself.
+        this.lastBroadcastAuthorization = 0;
+        await this.checkLogin();
+        const room = await this.authorizeBroadcast(sessionId);
+        const owner = await share.livePresence(this.peer.uid, this.peer.tabId);
+        if (room.mode !== 'desktop' || !room.trtcSdkAppId || room.viewers.length !== 1
+            || owner?.connectionId !== this.connectionId || !broadcast.role(room, owner)) {
+            throw new LiveShareError('FORBIDDEN', '桌面分享已结束或连接已经更换。');
+        }
+        const viewer = room.viewers[0];
+        await share.authorizePair(room.teacherUid, viewer.uid, viewer.domainId);
+        const config = readLessonMediaConfig(undefined, undefined, room.trtcSdkAppId);
+        if (config.provider !== 'trtc') throw new LiveShareError('UNAVAILABLE', '桌面分享暂时不可用。');
+        const ticket = createDesktopTrtcTicket(config, { ...room, studentUid: viewer.uid }, this.peer.uid);
+        this.desktopTicketExpiry = ticket.expiresAt;
+        return ticket;
+    }
+
     private async processBroadcast(payload: any) {
         if (payload.type === 'broadcast:start') {
             if (!this.canTeach) throw new LiveShareError('FORBIDDEN', '只有老师可以发起分享。');
-            this.currentBroadcast = await broadcast.start(this.peer, payload.studentUids, emitLiveShare);
+            let appId: number;
+            if (payload.mode === 'desktop') {
+                const config = readLessonMediaConfig();
+                if (!this.peer.desktop || config.provider !== 'trtc') throw new LiveShareError('UNAVAILABLE', '桌面分享暂时不可用，请刷新页面后重试。');
+                appId = config.sdkAppId;
+            }
+            this.currentBroadcast = await broadcast.start(this.peer, payload.studentUids, emitLiveShare, Date.now(), appId, payload.requestId);
             this.lastBroadcastAuthorization = 0;
             return;
         }
         if (payload.type === 'broadcast:stop') {
             const room = await broadcast.rooms.findOne({ _id: payload.sessionId });
-            if (!room || broadcast.role(room, this.peer) !== 'teacher') throw new LiveShareError('FORBIDDEN', '只有当前老师可以结束分享。');
-            if (room.active) await broadcast.end(room, '老师已结束分享。', emitLiveShare);
+            const role = room && broadcast.role(room, this.peer);
+            if (!role || (room.mode !== 'desktop' && role !== 'teacher')) throw new LiveShareError('FORBIDDEN', '你不能结束这次分享。');
+            if (room.active) await broadcast.end(room, role === 'teacher' ? '老师已结束分享。' : '学员已结束观看。', emitLiveShare);
             else this.send({ type: 'broadcast:ended', sessionId: room._id, ...await share.connectionDeparture(room), reason: '分享已结束。' });
+            return;
+        }
+        if (payload.type === 'broadcast:desktop-ticket') {
+            const trtc = await this.desktopTicket(payload.sessionId);
+            if (!this.disposed) this.send({ type: 'broadcast:desktop-ticket', sessionId: payload.sessionId, trtc });
             return;
         }
         if (payload.type === 'broadcast:relay' && share.transportRetired(payload.sessionId)) return;
         const room = await this.authorizeBroadcast(payload.sessionId);
+        if (room.mode === 'desktop') throw new LiveShareError('INVALID_BROADCAST', '这次分享仅传输老师的桌面。');
         if (payload.pageId !== room.pageId) throw new LiveShareError('STALE_PAGE', '老师已切换页面，正在重新同步。');
         if (payload.type === 'broadcast:sync') {
             await broadcast.requestSnapshot(room, emitLiveShare);
@@ -339,13 +378,17 @@ export class LiveShareConnectionHandler extends ConnectionHandler {
             this.currentBroadcast = stored;
             const refreshed = broadcast.role(stored, this.peer) === 'teacher' ? await broadcast.refresh(stored, emitLiveShare) : stored;
             const teacher = refreshed && await share.livePresence(refreshed.teacherUid, refreshed.teacherTabId);
-            if (!refreshed || !teacher || !teacher.visible || !teacher.url) {
+            if (!refreshed || !teacher || (stored.mode !== 'desktop' && (!teacher.visible || !teacher.url))) {
                 if (!this.broadcastPaused) this.send({ type: 'broadcast:paused', sessionId: stored._id, reason: '老师正在切换页面或暂时离线，等待重新连接。' });
                 this.broadcastPaused = true; return;
             }
             this.lastBroadcastAuthorization = 0;
             await this.authorizeBroadcast(refreshed._id);
-            if (announce || this.broadcastPaused || stored.pageId !== refreshed.pageId
+            if (refreshed.mode === 'desktop' && !announce && !this.broadcastPaused && this.desktopTicketExpiry
+                && this.desktopTicketExpiry <= Date.now() + 120_000) {
+                await this.processBroadcast({ type: 'broadcast:desktop-ticket', sessionId: refreshed._id });
+            }
+            if (announce || this.broadcastPaused || (refreshed.mode === 'desktop' && !this.desktopTicketExpiry) || stored.pageId !== refreshed.pageId
                 || stored.viewers.length !== refreshed.viewers.length) await broadcast.notify(refreshed, emitLiveShare);
             this.currentBroadcast = refreshed; this.broadcastPaused = false;
         } catch (error) { this.report(error, true); }
@@ -444,8 +487,12 @@ export class LiveShareConnectionHandler extends ConnectionHandler {
                     if (current && broadcast.role(current, this.peer)) return;
                 }
                 if (message.switched) share.retireTransport(message.sessionId);
-                if (this.currentBroadcast?._id === message.sessionId) this.currentBroadcast = null;
+                if (this.currentBroadcast?._id === message.sessionId) { this.currentBroadcast = null; this.desktopTicketExpiry = 0; }
                 this.lastBroadcastAuthorization = 0; this.lastBroadcastDiscovery = 0;
+            } else if (['broadcast:desktop-started', 'broadcast:desktop-view'].includes(message.type)) {
+                const trtc = await this.desktopTicket(message.sessionId);
+                if (!this.disposed) this.send({ ...message, trtc });
+                return;
             } else if (message.type === 'broadcast:paused') {
                 const room = await broadcast.rooms.findOne({ _id: message.sessionId, active: true });
                 if (!room || !broadcast.role(room, this.peer)) return;

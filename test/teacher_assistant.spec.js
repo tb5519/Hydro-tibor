@@ -148,7 +148,9 @@ it('shows teaching and demonstration controls without a separate learner observa
         assert.doesNotMatch(html, /data-live-observe-open|只看页面，不打断操作/);
         assert.match(html, /data-live-share-open/);
         assert.match(html, /data-teacher-broadcast-open/);
+        assert.match(html, /data-teacher-desktop-open/);
     }
+    assert.doesNotMatch(render({ role: 'student', liveShare: { enabled: true, canTeach: false } }), /data-teacher-desktop-open/);
 });
 
 test('opens on click or keyboard, closes with Escape and outside click, and supports repeated initialization', async () => {

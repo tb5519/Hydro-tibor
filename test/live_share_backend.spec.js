@@ -17,6 +17,8 @@ function load(file, dependencies = {}, globals = {}) {
     return module.exports;
 }
 const protocol = load('packages/hydrooj/src/lib/live_share.ts');
+const desktopTrtc = load('packages/hydrooj/src/lib/lesson_trtc.ts', { './lesson': load('packages/hydrooj/src/lib/lesson.ts') });
+const testTrtcConfig = { provider: 'trtc', sdkAppId: 12345, secretKey: 'isolated-test-key' };
 const broadcastProtocol = load('packages/hydrooj/src/lib/teacher_broadcast.ts', { './live_share': protocol });
 const { Router } = load('framework/framework/router.ts');
 const errorCode = (code) => (error) => error.code === code;
@@ -73,6 +75,7 @@ before(async () => {
         '../lib/live_share': protocol, '../model/live_share': model, '../model/workspace': ws, '../model/builtin': { PERM, PRIV },
         '../lib/teacher_broadcast': broadcastProtocol, '../model/teacher_broadcast': broadcasts,
         '../model/live_share_switch': switches,
+        '../lib/lesson_trtc': { ...desktopTrtc, readLessonMediaConfig: () => testTrtcConfig },
         '../model/token': { TYPE_SESSION: 0, get: async (id) => logins.get(id) },
         '../service/bus': { parallel: async (name, event) => {
             busEvents.push(event);
@@ -582,6 +585,93 @@ describe('teacher broadcast protocol and multi-learner isolation', () => {
         assert.equal((await broadcasts.rooms.findOne({ _id: started.sessionId })).active, false);
         logins.set('login-3', { uid: 3, scope: '1', expireAt: new Date(Date.now() + 60000) });
         await assert.rejects(connection(3).instance.prepare(), errorCode('FORBIDDEN'));
+    });
+});
+
+describe('assistant desktop sharing', () => {
+    async function start() {
+        const teacher = connection(2); const viewer = connection(10); const other = connection(11); const secondTab = connection(10);
+        await hello(teacher, 2, { desktop: true, url: '', pageGrant: undefined });
+        await hello(viewer, 10, { desktop: true, activate: true });
+        await hello(other, 11, { desktop: true }); await hello(secondTab, 10, { tabId: 'different-student-tab' });
+        await teacher.instance.message({ type: 'list' }); await settle();
+        assert(teacher.sent.find(m => m.type === 'students').students.find(s => s.uid === 10).desktop);
+        await teacher.instance.message({ type: 'broadcast:start', mode: 'desktop', studentUids: [10], requestId: 'desktop-share-1' });
+        await settle();
+        const started = teacher.sent.find(m => m.type === 'broadcast:desktop-started');
+        assert(started, JSON.stringify(teacher.sent.map(({type, code}) => ({type, code}))));
+        return { teacher, viewer, other, secondTab, started };
+    }
+
+    function permissions(ticket) {
+        const sig = JSON.parse(require('node:zlib').inflateSync(Buffer.from(ticket.privateMapKey
+            .replace(/\*/g, '+').replace(/-/g, '/').replace(/_/g, '='), 'base64')));
+        const bytes = Buffer.from(sig['TLS.userbuf'], 'base64');
+        return bytes.readUInt32BE(3 + bytes.readUInt16BE(1) + 12);
+    }
+
+    it('issues personal screen-only credentials to the selected learner and teacher from a private teacher page', async () => {
+        const { teacher, viewer, other, secondTab, started } = await start();
+        const view = viewer.sent.find(m => m.type === 'broadcast:desktop-view');
+        assert.equal(started.requestId, 'desktop-share-1'); assert.deepEqual([...view.studentUids], [10]);
+        assert.equal(started.trtc.peerUserId, view.trtc.userId); assert.equal(started.trtc.strRoomId, view.trtc.strRoomId);
+        assert.equal(permissions(started.trtc), 67); assert.equal(permissions(view.trtc), 131);
+        const room = await broadcasts.rooms.findOne({ _id: started.sessionId });
+        assert(!JSON.stringify(room).includes('privateMapKey')); assert(!JSON.stringify(busEvents).includes('privateMapKey'));
+        assert.notEqual(started.trtc.strRoomId, desktopTrtc.createLessonTrtcTicket(testTrtcConfig,
+            { _id: room._id, studentUid: 10, teacherUid: 2 }, 2).strRoomId);
+        for (const unselected of [other, secondTab]) {
+            assert(!unselected.sent.some(m => m.trtc));
+            await unselected.instance.message({ type: 'broadcast:desktop-ticket', sessionId: room._id });
+            assert(!unselected.sent.some(m => m.trtc));
+        }
+        assert(!viewer.sent.some(m => ['broadcast:view', 'broadcast:resync'].includes(m.type)));
+        for (const message of [{ type: 'broadcast:sync', sessionId: room._id, pageId: room.pageId },
+            { type: 'broadcast:relay', sessionId: room._id, pageId: room.pageId, kind: 'mirror', data: {} },
+            { type: 'switch', sessionId: room._id, mode: 'assist', requestId: 'desktop-switch' }]) {
+            await teacher.instance.message(message);
+            assert.equal(teacher.sent.at(-1).code, message.type === 'switch' ? 'INVALID_SWITCH' : 'INVALID_BROADCAST');
+        }
+        await teacher.instance.message({ type: 'broadcast:start', mode: 'desktop', studentUids: [10], requestId: 'desktop-share-1' });
+        await settle();
+        assert.equal(teacher.sent.at(-1).sessionId, room._id); assert.equal(await broadcasts.rooms.countDocuments({}), 1);
+    });
+
+    it('keeps sharing other applications, renews tickets, restores a viewer socket and ends when the learner closes', async () => {
+        const { teacher, viewer, started } = await start();
+        await teacher.instance.message({ type: 'pulse', visible: false }); await settle();
+        const sessionId = started.sessionId;
+        teacher.instance.desktopTicketExpiry = Date.now() + 2000;
+        await teacher.instance.checkBroadcast(); await settle();
+        assert.equal(teacher.sent.at(-1).type, 'broadcast:desktop-ticket');
+        await viewer.instance.cleanup(); const reconnected = connection(10);
+        await hello(reconnected, 10, { desktop: true }); await settle();
+        assert(reconnected.sent.some(m => m.type === 'broadcast:desktop-view' && m.trtc && m.sessionId === sessionId));
+        await reconnected.instance.message({ type: 'broadcast:stop', sessionId }); await settle();
+        assert(teacher.sent.some(m => m.type === 'broadcast:ended' && m.sessionId === sessionId));
+        assert.equal(await broadcasts.rooms.countDocuments({ active: true }), 0);
+        await reconnected.instance.message({ type: 'broadcast:desktop-ticket', sessionId });
+        assert.equal(reconnected.sent.at(-1).code, 'STALE_SESSION');
+    });
+
+    it('rejects multiple viewers, incompatible old pages and stale learner membership', async () => {
+        const teacher = connection(2); const viewer = connection(10);
+        await hello(teacher, 2, { desktop: true }); await hello(viewer, 10);
+        const request = { type: 'broadcast:start', mode: 'desktop', studentUids: [10], requestId: 'desktop-eligibility' };
+        await teacher.instance.message({ ...request, studentUids: [10, 11] });
+        assert.equal(teacher.sent.at(-1).code, 'INVALID_BROADCAST');
+        await teacher.instance.message(request); assert.equal(teacher.sent.at(-1).code, 'OFFLINE');
+        assert.equal(teacher.sent.at(-1).requestId, request.requestId);
+        await viewer.instance.message({ type: 'hello', tabId: 'tab-10-testing', deviceId: 'device-10-testing', pageId: 'page-10-testing',
+            url: '/d/class-a/p/1000', pageGrant: await model.issuePageGrant(10, 'class-a', '/d/class-a/p/1000'), title: '题目', visible: true, desktop: true });
+        await teacher.instance.message(request); await settle();
+        const started = teacher.sent.find(m => m.type === 'broadcast:desktop-started');
+        await workspaceStudents.updateOne({ uid: 10 }, { $set: { status: 'disabled' } });
+        const tickets = viewer.sent.filter(m => m.trtc).length;
+        await viewer.instance.message({ type: 'broadcast:desktop-ticket', sessionId: started.sessionId });
+        assert.equal(viewer.sent.filter(m => m.trtc).length, tickets);
+        await teacher.instance.checkBroadcast(); await settle();
+        assert.equal(await broadcasts.rooms.countDocuments({ active: true }), 0);
     });
 });
 

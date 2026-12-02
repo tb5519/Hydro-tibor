@@ -80,8 +80,8 @@ function stringRoomPermissions(userId: string, roomId: string, sdkAppId: number,
     return buf;
 }
 
-// Caller must first validate the currently connected media owner against the live lesson lease.
-export function createLessonTrtcTicket(config: TrtcConfig, room: Room, uid: number, at = Date.now()) {
+// Both callers validate the current media owner against the live room lease before signing.
+function createRoomTicket(config: TrtcConfig, room: Room, uid: number, at: number, privileges: number) {
     if (uid !== room.studentUid && uid !== room.teacherUid) throw new LessonError('FORBIDDEN', '你不在这节课中。');
     const hash = createHash('sha256').update(room._id).digest('hex').slice(0, 32);
     const strRoomId = `obo_${hash}`;
@@ -91,9 +91,17 @@ export function createLessonTrtcTicket(config: TrtcConfig, room: Room, uid: numb
     const peerUserId = userIdFor(teacher ? room.studentUid : room.teacherUid);
     const now = Math.floor(at / 1000);
     const expires = now + ticketSeconds;
-    // Each member can publish their own secondary stream and watch the other
-    // member's. The signature binds these permissions to this identity and room.
-    const permissions = stringRoomPermissions(userId, strRoomId, config.sdkAppId, expires, 0xff);
+    const permissions = stringRoomPermissions(userId, strRoomId, config.sdkAppId, expires, privileges);
     return { sdkAppId: config.sdkAppId, strRoomId, userId, peerUserId, expiresAt: expires * 1000,
         userSig: sign(config, userId, now), privateMapKey: sign(config, userId, now, permissions) };
+}
+
+export function createLessonTrtcTicket(config: TrtcConfig, room: Room, uid: number, at = Date.now()) {
+    return createRoomTicket(config, room, uid, at, 0xff);
+}
+
+export function createDesktopTrtcTicket(config: TrtcConfig, room: Room, uid: number, at = Date.now()) {
+    // Both endpoints may arrive first. Only the teacher can send a screen and only the learner can receive it.
+    // Tencent's secondary video bits: https://trtc.io/document/35157
+    return createRoomTicket(config, { ...room, _id: `assistant-desktop:${room._id}` }, uid, at, 3 | (uid === room.teacherUid ? 64 : 128));
 }

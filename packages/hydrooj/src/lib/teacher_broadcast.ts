@@ -9,14 +9,17 @@ export function validateBroadcastMessage(value: any) {
     if (!value || typeof value !== 'object' || Array.isArray(value)
         || Buffer.byteLength(JSON.stringify(value)) > LIVE_SHARE_MAX_BYTES) fail();
     const fields = {
-        'broadcast:start': ['type', 'studentUids'],
+        'broadcast:start': ['type', 'studentUids', 'mode', 'requestId'],
+        'broadcast:desktop-ticket': ['type', 'sessionId'],
         'broadcast:stop': ['type', 'sessionId'],
         'broadcast:sync': ['type', 'sessionId', 'pageId'],
         'broadcast:relay': ['type', 'sessionId', 'pageId', 'kind', 'data'],
     };
     if (!Object.hasOwn(fields, value.type) || Object.keys(value).some((key) => !fields[value.type].includes(key))) fail();
     if (value.type === 'broadcast:start') {
-        if (!Array.isArray(value.studentUids) || !value.studentUids.length || value.studentUids.length > BROADCAST_MAX_STUDENTS
+        if ((value.requestId !== undefined && (value.mode !== 'desktop' || !shareId(value.requestId)))
+            || (value.mode !== undefined && value.mode !== 'desktop') || (value.mode === 'desktop' && value.studentUids?.length !== 1)
+            || !Array.isArray(value.studentUids) || !value.studentUids.length || value.studentUids.length > BROADCAST_MAX_STUDENTS
             || !value.studentUids.every((uid) => Number.isSafeInteger(uid) && uid > 1)
             || new Set(value.studentUids).size !== value.studentUids.length) fail();
     } else if (!shareId(value.sessionId)) fail();

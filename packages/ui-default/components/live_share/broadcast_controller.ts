@@ -1,9 +1,11 @@
 import type { LiveShareConfig } from './controller';
 import { clearSessionAnnotations } from './annotation_cache';
 import { createBroadcastPresence } from './broadcast_presence';
+import { createAssistantDesktop } from './broadcast_desktop';
+import type { TrtcTicket } from '../lesson/trtc';
 
-interface Student { uid: number; name: string; online: boolean; tabs?: { title: string; visible: boolean }[] }
-interface Room { sessionId: string; connectionId?: string; pageId: string; teacherName: string; teacherUid: number; studentUids?: number[]; viewers?: Student[] }
+interface Student { uid: number; name: string; online: boolean; desktop?: boolean; tabs?: { title: string; visible: boolean }[] }
+interface Room { mode?: 'desktop'; sessionId: string; connectionId?: string; pageId: string; teacherName: string; teacherUid: number; studentUids?: number[]; viewers?: Student[] }
 type Adapters = typeof import('./broadcast_adapters');
 type Adapter = { receive(kind: string, data: any, role?: 'teacher' | 'student'): void; snapshot?(): void; setConnected(value: boolean): void; dispose(): void };
 export interface BroadcastBridge {
@@ -21,6 +23,7 @@ export interface BroadcastBridge {
 export function installBroadcastController(config: LiveShareConfig, bridge: BroadcastBridge, options: {
   loadAdapters?: () => Promise<Adapters>;
   loadSourceAdapters?: () => Promise<Adapters>;
+  getDesktopSdk?: () => Promise<any>;
 } = {}) {
   const resumeKey = `onebyone.broadcast.resume:${config.uid}`;
   const el = (tag: string, cls = '', text = '') => {
@@ -47,6 +50,9 @@ export function installBroadcastController(config: LiveShareConfig, bridge: Broa
   let loader: Promise<Adapters> | null = null;
   let wantsSnapshot = false;
   let pending = false;
+  let desktopReady = false; let desktopPicker = false;
+  let desktop: ReturnType<typeof createAssistantDesktop> | null = null;
+  let picking: { uid: number; requestId: string; media: ReturnType<typeof createAssistantDesktop>; sent: boolean } | null = null;
   let pendingTimer = 0;
   let disconnectTimer = 0;
   let disconnectDeadline = 0;
@@ -100,7 +106,7 @@ export function installBroadcastController(config: LiveShareConfig, bridge: Broa
     const request = lessonShare;
     if (!request || request.cancelled || request.starting || disposed) return;
     if (room) {
-      if (source && room.studentUids?.includes(request.studentUid)) { lessonState('active'); return; }
+      if (source && room.mode !== 'desktop' && room.studentUids?.includes(request.studentUid)) { lessonState('active'); return; }
       lessonFailure('请先结束当前分享，再进入上课模式。'); return;
     }
     if (bridge.sharing() || pending) { lessonFailure('请先结束当前共享，再开始课堂分享。'); return; }
@@ -288,6 +294,7 @@ export function installBroadcastController(config: LiveShareConfig, bridge: Broa
     fit();
   }
   function clearRoom(restoreFocus = true) {
+    desktop?.dispose(); desktop = null;
     presence?.pause(); generation++; adapter?.dispose(); adapter = null; room = null;
     retainedView?.adapter.dispose(); retainedView = null; adapterLoading = false; frameReady = false;
     clearTimeout(frameTimer); frameTimer = 0; frameRetries = 0;
@@ -309,7 +316,7 @@ export function installBroadcastController(config: LiveShareConfig, bridge: Broa
     bridge.onActiveChange();
   }
   function stopSharing() {
-    if (!room || !source) return;
+    if (!room || (!source && room.mode !== 'desktop')) return;
     const { sessionId, connectionId = sessionId } = room;
     ended.add(sessionId); presence?.end(sessionId); bridge.send({ type: 'broadcast:stop', sessionId });
     saveResume(false); clearRoom(); clearSessionAnnotations(connectionId); closePicker();
@@ -327,10 +334,10 @@ export function installBroadcastController(config: LiveShareConfig, bridge: Broa
   }
   function waitForFrame() {
     clearTimeout(frameTimer); frameTimer = 0;
-    if (source || !room || !connected || frameReady) return;
+    if (source || !room || room.mode === 'desktop' || !connected || frameReady) return;
     frameTimer = window.setTimeout(() => {
       frameTimer = 0;
-      if (source || !room || !connected || frameReady) return;
+      if (source || !room || room.mode === 'desktop' || !connected || frameReady) return;
       // Cursor, focus and presence updates cannot prove that a complete picture
       // arrived. Only actual rrweb traffic extends this progress deadline.
       if (Date.now() - frameStarted >= 60000) { recover('画面正在重新同步…'); return; }
@@ -452,7 +459,7 @@ export function installBroadcastController(config: LiveShareConfig, bridge: Broa
     }
   }
   function receiveRelay(message: any) {
-    if (!room || room.sessionId !== message.sessionId || room.pageId !== message.pageId) return;
+    if (!room || room.mode === 'desktop' || room.sessionId !== message.sessionId || room.pageId !== message.pageId) return;
     if (message.senderUid === room.teacherUid && message.kind === 'mirror' && /^rrweb(?:-chunk|-batch)?$/.test(message.data?.type)) frameProgress = Date.now();
     if (!adapter) {
       const bytes = JSON.stringify(message).length;
@@ -481,12 +488,12 @@ export function installBroadcastController(config: LiveShareConfig, bridge: Broa
         }
       }, 125000);
     }
-    if (!value) { pending = false; clearTimeout(pendingTimer); }
+    if (!value) { if (picking) cancelSelection(); if (changed) desktop?.pause(); pending = false; clearTimeout(pendingTimer); }
     else if (changed) waitForFrame();
   }
   function authenticationLost() {
     const connectionId = room?.connectionId || room?.sessionId;
-    pending = false; clearTimeout(pendingTimer); ended.clear(); presence?.end(); saveResume(false); clearRoom(); closePicker();
+    cancelSelection(); pending = false; clearTimeout(pendingTimer); ended.clear(); presence?.end(); saveResume(false); clearRoom(); closePicker();
     if (connectionId) clearSessionAnnotations(connectionId);
     connected = false; showMessage('登录已失效，分享已结束，请重新登录。');
   }
@@ -498,16 +505,19 @@ export function installBroadcastController(config: LiveShareConfig, bridge: Broa
       .sort((a, b) => Number(b.online) - Number(a.online) || a.name.localeCompare(b.name, 'zh'));
     for (const student of matches) {
       const row = el('label', `teacher-broadcast-student${!student.online ? ' is-offline' : ''}`);
-      const check = document.createElement('input'); check.type = 'checkbox'; check.value = String(student.uid);
-      check.checked = selected.has(student.uid); check.disabled = !student.online || pending || !connected;
+      const check = document.createElement('input'); check.type = desktopPicker ? 'radio' : 'checkbox'; check.value = String(student.uid);
+      if (desktopPicker) check.name = 'assistant-desktop-learner';
+      check.checked = selected.has(student.uid); check.disabled = !student.online || pending || !connected || (desktopPicker && !student.desktop);
       check.setAttribute('aria-label', `分享给${student.name}`);
       check.addEventListener('change', () => {
+        if (desktopPicker) selected.clear();
         if (check.checked && selected.size >= 30) { check.checked = false; showMessage('一次最多选择 30 位学员。'); return; }
         if (check.checked) selected.add(student.uid); else selected.delete(student.uid); updateCount();
       });
       const avatar = el('span', 'live-share-student__avatar', student.name.slice(0, 1));
       const copy = el('span', 'live-share-student__copy'); copy.append(el('strong', '', student.name));
-      copy.append(el('span', '', student.online ? student.tabs?.find((tab) => tab.visible)?.title || '在线，可以加入分享' : '离线 · 上线后可选择'));
+      copy.append(el('span', '', !student.online ? '离线 · 上线后可选择' : desktopPicker && !student.desktop
+        ? '刷新平台后可接收屏幕' : student.tabs?.find((tab) => tab.visible)?.title || '在线，可以加入分享'));
       row.append(check, avatar, copy, el('span', `teacher-broadcast-student__state${student.online ? ' is-online' : ''}`, student.online ? '在线' : '离线'));
       list.append(row);
     }
@@ -517,8 +527,62 @@ export function installBroadcastController(config: LiveShareConfig, bridge: Broa
   function updateCount() {
     const online = [...selected].filter((uid) => students.some((student) => student.uid === uid && student.online));
     if (count) count.textContent = `已选 ${online.length} 位`;
-    if (start) { start.disabled = !connected || pending || !online.length || bridge.sharing() || !config.pageGrant
-      || bridge.sourceReady?.() === false; start.textContent = pending ? '正在开始…' : '开始分享'; }
+    if (start) {
+      const ready = desktopPicker ? desktopReady && online.length === 1 && students.some(s => s.uid === online[0] && s.desktop)
+        : !!config.pageGrant && bridge.sourceReady?.() !== false && online.length > 0;
+      start.disabled = !connected || pending || !ready || bridge.sharing();
+      start.textContent = pending ? '正在开始…' : desktopPicker ? '选择屏幕并分享' : '开始分享';
+    }
+  }
+  function cancelSelection() {
+    if (!picking) return;
+    const selection = picking; picking = null; pending = false; clearTimeout(pendingTimer);
+    selection.media.dispose();
+  }
+  function startDesktop() {
+    const uid = [...selected][0];
+    if (!connected || pending || room || !desktopReady || bridge.sharing()
+      || selected.size !== 1 || !students.some(s => s.uid === uid && s.online && s.desktop)) return;
+    const media = createAssistantDesktop(true, () => {
+      if (desktop === media) stopSharing();
+      else if (picking?.media === media) { cancelSelection(); renderStudents(); }
+    }, showMessage, () => { if (room?.mode === 'desktop') bridge.send({ type: 'broadcast:desktop-ticket', sessionId: room.sessionId }); }, options.getDesktopSdk);
+    const selection = { media, uid, requestId: Array.from(window.crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join(''), sent: false };
+    picking = selection; pending = true; if (error) error.hidden = true; renderStudents();
+    // Invoking the native picker before any await preserves Safari's click activation.
+    void media.select().then(ok => {
+      if (disposed || picking !== selection) return;
+      selection.sent = ok && connected && !bridge.sharing();
+      if (!selection.sent || !bridge.send({ type: 'broadcast:start', mode: 'desktop', studentUids: [uid], requestId: selection.requestId })) {
+        const reason = media.error || '未能开始分享，请重新选择在线学员。';
+        cancelSelection(); renderStudents(); showMessage(reason); return;
+      }
+      if (picking !== selection) return;
+      pendingTimer = window.setTimeout(() => {
+        if (picking !== selection) return;
+        cancelSelection(); renderStudents(); showMessage('开始分享超时，请重新选择学员。');
+      }, 15000);
+    }).catch(() => {
+      if (picking === selection) { cancelSelection(); renderStudents(); showMessage('屏幕共享未开启，请重试。'); }
+    });
+  }
+  function beginDesktop({ trtc, ...next }: Room & { trtc: TrtcTicket; requestId?: string }, teacher: boolean) {
+    if (!next.sessionId || teacher !== config.canTeach || !trtc
+      || (teacher ? next.teacherUid !== config.uid : next.studentUids?.length !== 1 || next.studentUids[0] !== config.uid)) return;
+    if (ended.has(next.sessionId)) { bridge.send({ type: 'broadcast:stop', sessionId: next.sessionId }); return; }
+    if (room?.mode === 'desktop' && room.sessionId === next.sessionId && desktop) {
+      Object.assign(room, next); setConnected(true); void desktop.join(trtc); updateState(); return;
+    }
+    const selection = picking;
+    if (teacher && (!selection?.sent || !selection.media.live || next.requestId !== selection.requestId || next.studentUids?.length !== 1 || next.studentUids[0] !== selection.uid)) {
+      // A cancelled/stale picker or page reload must never recapture or publish.
+      bridge.send({ type: 'broadcast:stop', sessionId: next.sessionId }); return;
+    }
+    picking = null; pending = false; clearTimeout(pendingTimer); closePicker(); clearRoom();
+    source = teacher; room = { ...next, mode: 'desktop' };
+    desktop = teacher ? selection!.media : createAssistantDesktop(false, stopSharing, showMessage,
+      () => { if (room?.mode === 'desktop') bridge.send({ type: 'broadcast:desktop-ticket', sessionId: room.sessionId }); }, options.getDesktopSdk);
+    setConnected(true); bridge.onActiveChange(); void desktop.join(trtc);
   }
   async function startSharing() {
     if (!connected || pending || bridge.sharing() || !config.pageGrant || bridge.sourceReady?.() === false) return;
@@ -535,36 +599,42 @@ export function installBroadcastController(config: LiveShareConfig, bridge: Broa
     } catch { pending = false; renderStudents(); showMessage('连接准备失败，请稍后重试。'); }
   }
   function closePicker() {
-    if (pending) return;
+    if (pending && !picking) return;
+    cancelSelection(); desktopPicker = false;
     picker?.remove(); picker = null; list = null; search = null; error = null; count = null; start = null;
     clearInterval(rosterTimer);
   }
-  function open() {
+  function open(mode?: 'desktop') {
     if (!config.canTeach || disposed) return;
     if (room) { showMessage('正在分享中，结束后可以重新选择学员。'); return; }
     if (bridge.sharing()) { showMessage('请先结束当前共享，再分享你的画面。'); return; }
     if (picker) { search?.focus(); return; }
-    if (!config.pageGrant) { showMessage('当前页面不支持分享，请进入学习页面后再试。'); return; }
-    if (bridge.sourceReady?.() === false) { showMessage('页面正在准备，请稍候。'); return; }
+    if (mode !== 'desktop' && !config.pageGrant) { showMessage('当前页面不支持分享，请进入学习页面后再试。'); return; }
+    if (mode !== 'desktop' && bridge.sourceReady?.() === false) { showMessage('页面正在准备，请稍候。'); return; }
     document.querySelector<HTMLButtonElement>('[data-assistant-close]')?.click();
+    desktopPicker = mode === 'desktop'; if (desktopPicker) selected.clear();
     picker = el('div', 'live-share-picker teacher-broadcast-picker'); picker.dataset.liveSharePrivate = '';
     const dialog = el('section', 'live-share-picker__card'); dialog.setAttribute('role', 'dialog'); dialog.setAttribute('aria-modal', 'true');
     dialog.setAttribute('aria-labelledby', 'teacher-broadcast-title');
     const header = el('header', 'live-share-picker__header'); const titles = el('div');
-    const title = el('h2', '', '分享我的画面'); title.id = 'teacher-broadcast-title';
-    titles.append(el('span', 'live-share-picker__eyebrow', '你来示范，孩子一起看'), title);
+    const title = el('h2', '', desktopPicker ? '分享整个屏幕' : '分享我的画面'); title.id = 'teacher-broadcast-title';
+    if (!desktopPicker) titles.append(el('span', 'live-share-picker__eyebrow', '你来示范，孩子一起看'));
+    titles.append(title);
     const close = button('×', 'live-share-picker__close', closePicker); close.setAttribute('aria-label', '关闭分享选择'); header.append(titles, close); dialog.append(header);
-    dialog.append(el('p', 'live-share-picker__intro', '选择学员，一起看你的操作。孩子可用画笔圈出疑问。'));
+    dialog.append(el('p', 'live-share-picker__intro', desktopPicker ? '选择一位在线学员，再选择要分享的屏幕。' : '选择学员，一起看你的操作。孩子可用画笔圈出疑问。'));
     search = document.createElement('input'); search.type = 'search'; search.className = 'live-share-picker__search'; search.placeholder = '搜索姓名或 UID';
     search.setAttribute('aria-label', '搜索分享学员'); search.autocomplete = 'off'; search.addEventListener('input', renderStudents); dialog.append(search);
     const tools = el('div', 'teacher-broadcast-picker__tools'); count = el('span', '', '已选 0 位');
-    tools.append(button('选择在线学员', 'teacher-broadcast-text-button', () => {
+    if (desktopPicker) tools.append(count);
+    else tools.append(button('选择在线学员', 'teacher-broadcast-text-button', () => {
       selected.clear(); students.filter((student) => student.online).slice(0, 30).forEach((student) => selected.add(student.uid)); renderStudents();
-    }), button('清空', 'teacher-broadcast-text-button', () => { selected.clear(); renderStudents(); }), count); dialog.append(tools);
+    }), button('清空', 'teacher-broadcast-text-button', () => { selected.clear(); renderStudents(); }), count);
+    dialog.append(tools);
     list = el('div', 'live-share-picker__list'); dialog.append(list);
     error = el('p', 'teacher-broadcast-picker__error'); error.hidden = true; error.setAttribute('role', 'status'); dialog.append(error);
-    const footer = el('footer', 'teacher-broadcast-picker__footer'); footer.append(el('span', '', '只有选中的学员会进入观看'));
-    start = button('开始分享', 'teacher-broadcast-primary', () => { void startSharing(); }); footer.append(start); dialog.append(footer);
+    const footer = el('footer', 'teacher-broadcast-picker__footer'); if (!desktopPicker) footer.append(el('span', '', '只有选中的学员会进入观看'));
+    start = button('开始分享', 'teacher-broadcast-primary', () => { if (desktopPicker) startDesktop(); else void startSharing(); });
+    if (desktopPicker) start.dataset.broadcastDesktopStart = ''; footer.append(start); dialog.append(footer);
     picker.append(dialog); document.body.append(picker);
     picker.addEventListener('click', (event) => { if (event.target === picker) closePicker(); });
     picker.addEventListener('keydown', (event) => {
@@ -574,12 +644,14 @@ export function installBroadcastController(config: LiveShareConfig, bridge: Broa
       if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
     });
-    connected = bridge.ready(); renderStudents(); bridge.connect(); if (connected) bridge.send({ type: 'list' });
+    connected = bridge.ready(); renderStudents(); if (desktopPicker && connected && !desktopReady) showMessage('整屏分享服务暂不可用。'); bridge.connect(); if (connected) bridge.send({ type: 'list' });
     rosterTimer = window.setInterval(() => { if (picker && bridge.ready()) bridge.send({ type: 'list' }); }, 10000); search.focus();
   }
   function receive(message: any) {
     if (disposed) return;
     if (message.type === 'ready') {
+      desktopReady = message.desktop === true;
+      if (!desktopReady && desktopPicker) showMessage('整屏分享服务暂不可用。');
       // The socket being ready is not proof that the previous room still exists.
       // Only its current started/view announcement can cancel the recovery deadline.
       if (!room) connected = true;
@@ -587,6 +659,13 @@ export function installBroadcastController(config: LiveShareConfig, bridge: Broa
       if (picker) bridge.send({ type: 'list' }); renderStudents(); return;
     }
     if (message.type === 'students') { students = Array.isArray(message.students) ? message.students : []; renderStudents(); return; }
+    if (message.type === 'broadcast:desktop-started' || message.type === 'broadcast:desktop-view') {
+      beginDesktop(message, message.type === 'broadcast:desktop-started'); return;
+    }
+    if (message.type === 'broadcast:desktop-ticket') {
+      if (room?.mode === 'desktop' && room.sessionId === message.sessionId && connected) void desktop?.join(message.trtc);
+      return;
+    }
     if (message.type === 'broadcast:started') {
       const matchesLesson = lessonShare && message.teacherUid === config.uid && message.pageId === bridge.pageId()
         && message.studentUids?.length === 1 && message.studentUids[0] === lessonShare.studentUid;
@@ -623,8 +702,9 @@ export function installBroadcastController(config: LiveShareConfig, bridge: Broa
       if (!message.followed && !message.switched) clearSessionAnnotations(message.connectionId || message.sessionId);
     }
     if (message.type === 'broadcast:error' || ((message.type === 'error' || message.error) && (pending || picker || room))) {
+      if (message.requestId && picking && picking.requestId !== message.requestId) return;
       if (lessonShare) { lessonShare.starting = false; lessonFailure(message.message || '课堂分享暂时不可用，请重试。'); }
-      pending = false; clearTimeout(pendingTimer); renderStudents();
+      cancelSelection(); pending = false; clearTimeout(pendingTimer); renderStudents();
       const text = message.message || '分享暂时不可用，请稍后重试。';
       if (room) updateState(text); else showMessage(text);
       if (/^(?:FORBIDDEN|ENDED|LOGIN_REVOKED)$/.test(message.code || '')) { presence?.end(room?.sessionId); saveResume(false); clearRoom(); showMessage(text); }
@@ -633,8 +713,15 @@ export function installBroadcastController(config: LiveShareConfig, bridge: Broa
     }
   }
   const click = (event: MouseEvent) => {
+    if ((event.target as Element)?.closest?.('[data-teacher-desktop-open]')) { event.preventDefault(); open('desktop'); return; }
     if ((event.target as Element)?.closest?.('[data-teacher-broadcast-open]')) { event.preventDefault(); open(); }
   };
+  const pageHide = () => {
+    if (picking) { cancelSelection(); closePicker(); }
+    if (room?.mode === 'desktop') stopSharing();
+  };
+  // Notify the selected viewer before the outer presence controller closes its socket.
+  window.addEventListener('pagehide', pageHide, true);
   const resize = () => fit();
   document.addEventListener('click', click); window.addEventListener('resize', resize);
   window.addEventListener('onebyone:lesson-share-start', lessonStart);
@@ -653,7 +740,7 @@ export function installBroadcastController(config: LiveShareConfig, bridge: Broa
     pageReady() { renderStudents(); },
     pageLoading() {
       renderStudents();
-      if (!source || !room) return;
+      if (!source || !room || room.mode === 'desktop') return;
       // Keep room identity and the authenticated socket alive. The old document
       // may unload, so stop only its recorder/editors until the next granted page.
       generation++; adapter?.dispose(); adapter = null; adapterLoading = false;
@@ -661,6 +748,6 @@ export function installBroadcastController(config: LiveShareConfig, bridge: Broa
       updateState('正在切换页面…');
     },
     get active() { return !!room || pending; },
-    dispose() { disposed = true; pending = false; clearTimeout(pendingTimer); clearTimeout(flashTimer); clearTimeout(lessonTimer); lessonShare = null; flash?.remove(); closePicker(); clearRoom(); presence?.dispose(); document.removeEventListener('click', click); window.removeEventListener('resize', resize); window.removeEventListener('onebyone:lesson-share-start', lessonStart); window.removeEventListener('onebyone:lesson-share-stop', lessonStop); },
+    dispose() { disposed = true; window.removeEventListener('pagehide', pageHide, true); cancelSelection(); pending = false; clearTimeout(pendingTimer); clearTimeout(flashTimer); clearTimeout(lessonTimer); lessonShare = null; flash?.remove(); closePicker(); clearRoom(); presence?.dispose(); document.removeEventListener('click', click); window.removeEventListener('resize', resize); window.removeEventListener('onebyone:lesson-share-start', lessonStart); window.removeEventListener('onebyone:lesson-share-stop', lessonStop); },
   };
 }
