@@ -31,11 +31,25 @@ const loadSdk = async () => {
 };
 
 function screenProfile(track: MediaStreamTrack, publisher: TrtcOptions['screenPublisher']) {
-  const { width = 1920, height = 1080 } = track.getSettings();
-  const teacher = publisher === 'teacher';
-  const scale = Math.min(1920 / width, (teacher ? 1080 : 1200) / height);
+  const settings = track.getSettings();
+  const width = settings.width > 0 ? settings.width : 1920;
+  const height = settings.height > 0 ? settings.height : 1080;
+  if (publisher === 'teacher') {
+    // The teacher already selects a full-resolution monitor. Upscaling a smaller
+    // source here makes small glyphs soft before the viewer can choose a zoom.
+    const scale = Math.min(1, 1920 / width, 1080 / height);
+    const encodedWidth = Math.max(2, Math.floor(width * scale / 2) * 2);
+    const encodedHeight = Math.max(2, Math.floor(height * scale / 2) * 2);
+    // Give moving text and syntax highlighting more headroom at 30 fps. This
+    // is an encoder target; congestion control can still spend less on static pages.
+    const bitrate = Math.max(1000, Math.round(6000 * encodedWidth * encodedHeight / (1920 * 1080)));
+    return { width: encodedWidth, height: encodedHeight, frameRate: 30, bitrate };
+  }
+  // A learner's docked preview is intentionally small. On detach, enlarge the
+  // capture clone to its high-detail target independently of that preview.
+  const scale = Math.min(1920 / width, 1200 / height);
   return { width: Math.max(2, Math.round(width * scale / 2) * 2), height: Math.max(2, Math.round(height * scale / 2) * 2),
-    frameRate: 30, bitrate: Math.max(1600, Math.min(teacher ? 4000 : 6500, Math.round(width * height * scale * scale / 500))) };
+    frameRate: 30, bitrate: Math.max(1600, Math.min(6500, Math.round(width * height * scale * scale / 500))) };
 }
 
 export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {

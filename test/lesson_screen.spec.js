@@ -75,6 +75,7 @@ function fixture(t, options = {}) {
         videoWidth: { get: () => options.width || 1920 }, videoHeight: { get: () => options.height || 1080 },
     });
     window.HTMLCanvasElement.prototype.getContext = () => ({ fillStyle: '', fillRect() {}, clearRect() {},
+        getImageData(_x, _y, width, height) { return { width, height, data: new Uint8ClampedArray(width * height * 4) }; },
         drawImage(...args) { draws.push(args); } });
     window.HTMLCanvasElement.prototype.toDataURL = function (type, quality) {
         encodes.push({ width: this.width, height: this.height, type, quality });
@@ -1060,7 +1061,11 @@ it('cloud detail marks use the existing authorized local screen and retire when 
     f.screen.receive({ ...mark, detailVersion: 5 }); f.screen.receive({ ...mark, streamId: 'other-teacher' }); await tick();
     assert.equal(f.screen.hasMarks(), false);
     f.screen.receive(mark); await tick();
-    assert(f.screen.hasMarks()); assert(f.window.document.querySelector('[data-share-drawing-stroke]'));
+    assert(f.screen.hasMarks());
+    // The protocol accepted this stroke, but a geometry-free DOM cannot
+    // establish where on the captured monitor its viewport is located.
+    assert(!f.window.document.querySelector('[data-share-drawing-stroke]'));
+    assert(!f.window.document.querySelector('aside canvas'));
     assert.equal(f.captures.length, 1); assert.equal(f.userMediaCalls, 0);
     f.screen.receive(request(true, { requestId: 4, mode: 'preview' }));
     f.screen.receive(mark); await tick();

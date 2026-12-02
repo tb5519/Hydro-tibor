@@ -139,7 +139,8 @@ describe('daily quiz entry is isolated from teacher account inspection', () => {
 
     it('keeps authenticated classroom sharing and voice reachable during an unfinished quiz without bypassing study gates', async () => {
         for (const path of ['/live-share/conn', '/voice-call/conn', '/live-share/conn/', '/voice-call/conn/',
-            '/d/python/live-share/conn', '/d/scratch/voice-call/conn']) {
+            '/d/python/live-share/conn', '/d/scratch/voice-call/conn', '/lesson/notifications',
+            '/d/python/lesson/conn', '/d/scratch/lesson/notifications/']) {
             const f = await fixture({ json: true });
             Object.assign(f.handler.request, { path, originalPath: `/d/python${path}`, method: 'GET', websocket: true });
             assert.equal(await f.events.get('handler/before-prepare')(f.handler), undefined, path);
@@ -148,7 +149,7 @@ describe('daily quiz entry is isolated from teacher account inspection', () => {
             assert.equal(f.handler.response.status, undefined);
         }
         for (const path of ['/live-share/conn/anything', '/voice-call/conn/anything', '/live-share', '/voice-call',
-            '/record/1', '/p/1/submit', '/contest/abc/problems']) {
+            '/lesson/conn/extra', '/lesson/notifications/extra', '/record/1', '/p/1/submit', '/contest/abc/problems']) {
             const f = await fixture({ json: true });
             Object.assign(f.handler.request, { path, websocket: true });
             assert.equal(await f.events.get('handler/before-prepare')(f.handler), 'cleanup', path);
@@ -160,6 +161,27 @@ describe('daily quiz entry is isolated from teacher account inspection', () => {
             Object.assign(f.handler.request, { path, method: 'POST' });
             assert.equal(await f.events.get('handler/before-prepare')(f.handler), 'cleanup');
             assert.equal(f.handler.response.status, 403, 'the exception never authorizes POST actions');
+        }
+    });
+
+    it('lets invited learners receive, join, reconnect and leave while their daily practice stays pending', async () => {
+        const f = await fixture({ json: true });
+        const before = f.events.get('handler/before-prepare');
+        for (const [method, path, operation] of [
+            ['GET', '/d/python/lesson/inbox'], ['GET', '/lesson/'],
+            ['POST', '/d/python/lesson', 'join'], ['POST', '/lesson/resume'], ['POST', '/lesson/', 'leave'],
+        ]) {
+            Object.assign(f.handler.request, { path, method, body: { operation } });
+            assert.equal(await before(f.handler), undefined, method + ' ' + path);
+        }
+        assert.equal(f.reads.length, 0);
+        for (const [method, path, operation] of [
+            ['POST', '/lesson', 'create'], ['POST', '/lesson', 'end'], ['POST', '/lesson/inbox'],
+            ['POST', '/lesson/resume/extra'], ['POST', '/p/1/submit', 'join'],
+        ]) {
+            Object.assign(f.handler.request, { path, method, body: { operation } });
+            assert.equal(await before(f.handler), 'cleanup');
+            assert.equal(f.handler.response.body.code, 'daily_quiz_required');
         }
     });
 

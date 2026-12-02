@@ -105,12 +105,24 @@ const exemptPath = /^\/(?:daily-quiz|student-message\/ack|training-time\/(?:sess
 /** Teacher assistance remains available while the learner answers practice.
  * These exact connection routes still enforce login, origin, classroom scope,
  * page grants and peer authorization in their own handlers. */
-function isQuizAssistanceConnection(handler: Pick<Handler, 'request'>) {
+function isQuizAssistanceConnection(path: string, method: string) {
+    return method === 'GET' && /^\/(?:live-share\/conn|voice-call\/conn|lesson\/(?:notifications|conn))\/?$/.test(path);
+}
+
+function quizRoute(handler: Pick<Handler, 'request'>) {
     // WebSocket contexts retain the /d/:domainId prefix captured before the
     // domain layer; ordinary HTTP handlers usually receive the relative path.
-    const path = handler.request.path.replace(/^\/d\/[^/]+(?=\/|$)/, '');
-    return handler.request.method.toUpperCase() === 'GET'
-        && /^\/(?:live-share|voice-call)\/conn\/?$/.test(path);
+    return handler.request.path.replace(/^\/d\/[^/]+(?=\/|$)/, '');
+}
+
+function isQuizLessonRequest(handler: Pick<Handler, 'request'>) {
+    const path = quizRoute(handler);
+    const method = handler.request.method.toUpperCase();
+    if (isQuizAssistanceConnection(path, method)) return true;
+    if (method === 'GET') return /^\/lesson(?:\/inbox)?\/?$/.test(path);
+    if (method !== 'POST') return false;
+    if (/^\/lesson\/resume\/?$/.test(path)) return true;
+    return /^\/lesson\/?$/.test(path) && ['join', 'leave'].includes(handler.request.body?.operation);
 }
 
 /** Decorative reads keep their own authentication/ownership checks. Never
@@ -164,7 +176,7 @@ export async function apply(ctx: Context) {
     // The serial preparation phase follows authentication and workspace checks.
     ctx.on('handler/before-prepare', async (handler: Handler) => {
         if (isExemptAccount(handler) || exemptPath.test(handler.request.path)
-            || isQuizAssistanceConnection(handler)
+            || isQuizLessonRequest(handler)
             || isDailyQuizMediaRead(handler.request.path, handler.request.method)
             || isDailyQuizAchievementRequest(handler.request.path, handler.request.method)) return undefined;
         const { policy, session } = await quiz.getSession(handler.user._id);
@@ -184,7 +196,7 @@ export async function apply(ctx: Context) {
         return 'cleanup';
     });
     ctx.on('handler/create/ws', async (handler) => {
-        if (isExemptAccount(handler) || isQuizAssistanceConnection(handler)) return;
+        if (isExemptAccount(handler) || isQuizAssistanceConnection(quizRoute(handler), handler.request.method.toUpperCase())) return;
         const { policy, session } = await quiz.getSession(handler.user._id);
         if (quiz.presentSession(policy, session).required) throw new ForbiddenError('请先完成今天的每日问答');
     });

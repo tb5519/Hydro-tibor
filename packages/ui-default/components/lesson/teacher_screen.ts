@@ -8,13 +8,19 @@ export function createTeacherScreen(doc: Document, changed: () => void, returnTo
   panel.setAttribute('aria-label', '老师分享的整个屏幕');
   const header = doc.createElement('header'); const label = doc.createElement('strong');
   label.textContent = '老师的屏幕';
+  const actions = doc.createElement('div'); actions.className = 'lesson-teacher-desktop__actions';
+  const original = doc.createElement('button'); original.type = 'button'; original.textContent = '原始大小';
+  original.title = '按收到的画面尺寸查看，可滚动阅读小字'; original.setAttribute('aria-pressed', 'false'); original.hidden = true;
   const size = doc.createElement('button'); size.type = 'button'; size.textContent = '收起';
+  size.setAttribute('aria-expanded', 'true');
+  const viewport = doc.createElement('div'); viewport.className = 'lesson-teacher-desktop__viewport';
   const host = doc.createElement('div'); host.className = 'lesson-teacher-desktop__video';
   const waiting = doc.createElement('div'); waiting.className = 'lesson-teacher-desktop__waiting';
   const message = doc.createElement('span'); message.setAttribute('role', 'status');
   const retry = doc.createElement('button'); retry.type = 'button'; retry.textContent = '重新连接画面';
   waiting.append(message, retry);
-  header.append(label, size); panel.append(header, host, waiting); doc.body.append(panel);
+  actions.append(original, size); header.append(label, actions); viewport.append(host);
+  panel.append(header, viewport, waiting); doc.body.append(panel);
   let stream: MediaStream | null = null;
   let selecting = false; let receiving = false; let available = false; let epoch = 0; let error = '';
   let allowed = false;
@@ -26,6 +32,11 @@ export function createTeacherScreen(doc: Document, changed: () => void, returnTo
   function updatePlayer() {
     const video = host.querySelector('video');
     const playing = video && video.readyState >= 2 && video.videoWidth > 0 && !video.paused;
+    original.hidden = !receiving || !playing;
+    if (playing && video.videoHeight) {
+      host.style.setProperty('--frame-width', video.videoWidth + 'px');
+      host.style.setProperty('--frame-height', video.videoHeight + 'px');
+    }
     waiting.hidden = !receiving || !!playing;
     if (waiting.hidden) clearWait();
     else if (!waitTimer) {
@@ -56,6 +67,14 @@ export function createTeacherScreen(doc: Document, changed: () => void, returnTo
     button.setAttribute('aria-pressed', String(!!stream)); button.disabled = selecting || (!allowed && !stream);
     panel.hidden = !receiving;
   }
+  function originalSize(value: boolean) {
+    panel.classList.toggle('is-original', value);
+    original.setAttribute('aria-pressed', String(value));
+    original.textContent = value ? '适应窗口' : '原始大小';
+    original.title = value ? '在窗口内查看整个屏幕' : '按收到的画面尺寸查看，可滚动阅读小字';
+    viewport.scrollLeft = 0; viewport.scrollTop = 0;
+  }
+  original.addEventListener('click', () => originalSize(!panel.classList.contains('is-original')));
   size.addEventListener('click', () => {
     const compact = panel.classList.toggle('is-compact');
     size.textContent = compact ? '展开' : '收起'; size.setAttribute('aria-expanded', String(!compact));
@@ -113,12 +132,12 @@ export function createTeacherScreen(doc: Document, changed: () => void, returnTo
       if (value === receiving) return;
       receiving = value;
       if (!value) available = false;
-      if (!value) { panel.classList.remove('is-compact'); size.textContent = '收起'; size.setAttribute('aria-expanded', 'true'); }
+      if (!value) { originalSize(false); panel.classList.remove('is-compact'); size.textContent = '收起'; size.setAttribute('aria-expanded', 'true'); }
       paint(); updatePlayer(); changed();
     },
     available(value: boolean) { available = value; updatePlayer(); },
     blocked(value: boolean) { playbackBlocked = value; updatePlayer(); },
-    reset() { allowed = false; receiving = false; available = false; playbackBlocked = false; error = ''; clearWait(); panel.classList.remove('is-compact'); size.textContent = '收起'; stop(); },
+    reset() { allowed = false; receiving = false; available = false; playbackBlocked = false; error = ''; clearWait(); originalSize(false); panel.classList.remove('is-compact'); size.textContent = '收起'; size.setAttribute('aria-expanded', 'true'); stop(); },
     dispose() { receiving = false; clearWait(); players.disconnect(); stop(); panel.remove(); },
   };
 }

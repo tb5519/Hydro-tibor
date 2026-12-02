@@ -1122,6 +1122,12 @@ for (const { pair, late } of [...screenPairs.map(pair => ({ pair, late: false })
                         ctx.fillStyle = desktop ? (id === 2 ? '#207bcb' : '#d45322') : '#78967a';
                         ctx.fillRect(0, 0, canvas.width, canvas.height);
                         ctx.fillStyle = 'white'; ctx.fillRect(0, 0, 12, 3 + Math.floor(performance.now() / 30) % 25);
+                        if (desktop && id === 2) {
+                            ctx.fillStyle = 'white'; ctx.fillRect(128, 96, 180, 22);
+                            ctx.fillStyle = '#172235'; ctx.font = '13px monospace';
+                            ctx.fillText('if (x == 0) return 1;', 130, 112);
+                            window.teacherDesktopCanvas = canvas;
+                        }
                     };
                     fill(); const stream = canvas.captureStream(30); const track = stream.getVideoTracks()[0];
                     const timer = setInterval(() => { if (track.readyState === 'ended') clearInterval(timer); else fill(); }, 66);
@@ -1174,7 +1180,7 @@ for (const { pair, late } of [...screenPairs.map(pair => ({ pair, late: false })
                                 } });
                             };
                             const sdk = { EVENT: new Proxy({}, { get: (_, key) => key }),
-                                TYPE: { STREAM_TYPE_SUB: 'sub', STREAM_TYPE_MAIN: 'main', SCENE_RTC: 'rtc' },
+                                TYPE: { STREAM_TYPE_SUB: 'sub', STREAM_TYPE_MAIN: 'main', SCENE_RTC: 'rtc', QOS_PREFERENCE_CLEAR: 'clear' },
                                 create: () => ({
                                     on: (key, fn) => listeners.set(key, fn), off: () => listeners.clear(),
                                     enterRoom: async () => {
@@ -1185,7 +1191,12 @@ for (const { pair, late } of [...screenPairs.map(pair => ({ pair, late: false })
                                     exitRoom: noop, destroy: noop, muteRemoteAudio: noop,
                                     async startScreenShare({ option }) {
                                         if (++attempts.publish === 1) throw new Error('Temporary publication failure');
-                                        await sub.sender.replaceTrack(option.videoTrack); peerReports.push(true);
+                                        await sub.sender.replaceTrack(option.videoTrack);
+                                        const parameters = sub.sender.getParameters();
+                                        parameters.encodings[0].maxBitrate = option.profile.bitrate * 1000;
+                                        if (option.qosPreference === 'clear') parameters.degradationPreference = 'maintain-resolution';
+                                        await sub.sender.setParameters(parameters);
+                                        peerReports.push(true);
                                     },
                                     async startRemoteVideo({ view }) {
                                         if (++attempts.subscribe === 1) throw new Error('Temporary subscription failure');
@@ -1318,7 +1329,39 @@ for (const { pair, late } of [...screenPairs.map(pair => ({ pair, late: false })
         assert.equal(request.constraints.video.height.ideal, 1080); assert.equal(request.constraints.video.frameRate.ideal, 30);
         if (engines[0] === 'chromium') assert.equal(request.active, true);
         await actualFrame(student, true);
+        const original = student.getByRole('button', { name: '原始大小', exact: true });
+        await original.click();
+        const dimensions = await student.locator('.lesson-teacher-desktop__video').evaluate(host => {
+            const video = host.querySelector('video');
+            return { width: host.clientWidth, height: host.clientHeight, frame: [video.videoWidth, video.videoHeight],
+                scrollable: getComputedStyle(host.parentElement).overflow === 'auto' };
+        });
+        assert.deepEqual([dimensions.width, dimensions.height], dimensions.frame, 'original size preserves every decoded pixel for reading');
+        assert(dimensions.scrollable, 'students can scroll across code in the original frame');
+        await student.getByRole('button', { name: '适应窗口' }).click();
+        assert.equal(await original.getAttribute('aria-pressed'), 'false');
         if (late) {
+            const reference = await teacher.evaluate(() => {
+                const rgba = teacherDesktopCanvas.getContext('2d').getImageData(128, 96, 180, 22).data;
+                return Array.from(rgba.filter((_, i) => i % 4 === 0));
+            });
+            // Compare actual decoded glyph interiors and their white background separately:
+            // a blurry or blank image can pass an average across this mostly empty patch.
+            await student.waitForFunction(reference => {
+                const video = document.querySelector('[data-lesson-teacher-desktop] video');
+                if (video?.videoWidth !== 1920 || video.videoHeight !== 1080) return false;
+                const tile = document.createElement('canvas'); tile.width = 180; tile.height = 22;
+                const ctx = tile.getContext('2d'); ctx.drawImage(video, 128, 96, 180, 22, 0, 0, 180, 22);
+                const decoded = ctx.getImageData(0, 0, 180, 22).data;
+                const ink = reference.filter(value => value < 96).length;
+                const paper = reference.filter(value => value > 236).length;
+                let legibleInk = 0; let clearPaper = 0;
+                for (const [i, value] of reference.entries()) {
+                    if (value < 96 && decoded[i * 4] < 128) legibleInk++;
+                    if (value > 236 && decoded[i * 4] > 200) clearPaper++;
+                }
+                return ink > 80 && legibleInk / ink > .95 && clearPaper / paper > .99;
+            }, reference, { timeout: 12000 });
             assert.equal(await teacher.evaluate(() => attempts.publish), 2);
             assert.equal(await student.evaluate(() => attempts.subscribe), 2);
             assert.equal(await student.evaluate(() => picked.length), 0, 'watching the teacher does not grant learner capture');

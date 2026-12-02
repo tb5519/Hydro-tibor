@@ -275,7 +275,7 @@ test('teacher and learner see both shared desktops independently, including chan
     assert.equal(last(a, 'startRemoteVideo').view, teacherHost); assert.equal(last(a, 'startRemoteVideo').userId, 'student');
     assert.equal(last(b, 'startRemoteVideo').view, learnerHost); assert.equal(last(b, 'startRemoteVideo').userId, 'teacher');
     const profile = client => ({ ...last(client, 'startScreenShare').option.profile });
-    assert.deepEqual(profile(a), { width: 1728, height: 1080, frameRate: 30, bitrate: 3732 });
+    assert.deepEqual(profile(a), { width: 1728, height: 1080, frameRate: 30, bitrate: 5400 });
     assert.deepEqual(profile(b), { width: 1920, height: 1200, frameRate: 30, bitrate: 4608 });
     a.emit('CONNECTION_STATE_CHANGED', { state: 'DISCONNECTED' });
     await teacher.setScreen(null);
@@ -287,7 +287,7 @@ test('teacher and learner see both shared desktops independently, including chan
 
     teacherMonitor.getSettings = () => ({ width: 3840, height: 2160 });
     await teacher.setScreen(teacherMonitor); await tick();
-    assert.deepEqual(profile(a), { width: 1920, height: 1080, frameRate: 30, bitrate: 4000 });
+    assert.deepEqual(profile(a), { width: 1920, height: 1080, frameRate: 30, bitrate: 6000 });
     b.emit('CONNECTION_STATE_CHANGED', { state: 'DISCONNECTED' });
     await learner.join({ ...ticket, userId: 'student', peerUserId: 'teacher', userSig: 'renewed' });
     await tick();
@@ -297,6 +297,30 @@ test('teacher and learner see both shared desktops independently, including chan
     await learner.setRemoteView('screen', null); await learner.setScreen(null);
     assert.equal(fresh.isSending(), false); assert.equal(a.isSending(), true);
     assert.equal(last(fresh, 'stopRemoteVideo').userId, 'teacher'); assert.equal(teacherMonitor.copy.readyState, 'live');
+});
+
+test('teacher screen preserves native glyph pixels on a smaller monitor and sharpness policy across replacement', async t => {
+    const { clients, sdk } = fakeSdk();
+    const teacher = createLessonTrtc({ screenPublisher: 'teacher' }, async () => sdk);
+    t.after(() => teacher.dispose());
+    await teacher.join(ticket);
+    const small = track();
+    small.getSettings = () => ({ width: 1366, height: 768 });
+    await teacher.setScreen(small);
+    const option = clients[0].calls.find(([action]) => action === 'startScreenShare')[1].option;
+    assert.deepEqual({ ...option.profile }, { width: 1366, height: 768, frameRate: 30, bitrate: 3036 });
+    assert.equal(small.copy.constraints.width.ideal, 1366);
+    assert.equal(small.copy.contentHint, 'detail');
+    assert.equal(option.qosPreference, 'clear');
+
+    const retina = track();
+    retina.getSettings = () => ({ width: 3024, height: 1964 });
+    await teacher.setScreen(retina);
+    const replacement = clients[0].calls.find(([action]) => action === 'updateScreenShare')[1].option;
+    assert.equal(replacement.profile.height, 1080);
+    assert.equal(replacement.profile.width, 1662);
+    assert.equal(replacement.qosPreference, 'clear');
+    assert.equal(retina.copy.constraints.height.ideal, 1080);
 });
 
 test('a failed screen subscription recovers without a second availability notification', async t => {
