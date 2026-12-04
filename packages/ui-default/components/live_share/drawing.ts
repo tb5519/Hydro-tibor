@@ -210,6 +210,7 @@ export function attachTemporaryDrawing(options: {
   const watchedFrames = new Map<HTMLIFrameElement, () => void>();
   const localFrames = new Map<HTMLIFrameElement, { channel: string; href: string; lastSent: number; loaded: () => void }>();
   let connected = true;
+  let studentPenEnabled = true;
   let disposed = false;
   let flushTimer = 0;
   let scanTimer = 0;
@@ -292,7 +293,7 @@ export function attachTemporaryDrawing(options: {
     }, delay);
   }
   function receive(packet: DrawingPacket, role: DrawingRole = 'teacher') {
-    if (disposed || !connected || !validDrawingPacket(packet)) return;
+    if (disposed || !connected || (role === 'student' && !studentPenEnabled) || !validDrawingPacket(packet)) return;
     let stroke = strokes.get(packet.strokeId);
     if (packet.phase === 'start') {
       if (seen.has(packet.strokeId)) return;
@@ -569,7 +570,7 @@ export function attachTemporaryDrawing(options: {
   function cancelEvent(event: Event) { event.preventDefault(); event.stopImmediatePropagation(); }
   function bind(eventWindow: Window) {
     const down = (event: PointerEvent) => {
-      if (!connected || !within(event, eventWindow)) return;
+      if (!connected || (options.penRole === 'student' && !studentPenEnabled) || !within(event, eventWindow)) return;
       const image = eventWindow === win ? replayImageTarget(event) : undefined;
       if (image === null) return;
       const secondaryClick = (image || options.imageSurface) && inputButton === 2 && event.button === 0 && event.ctrlKey;
@@ -793,6 +794,14 @@ export function attachTemporaryDrawing(options: {
   }
   return {
     receive,
+    setStudentPenEnabled(value: boolean) {
+      studentPenEnabled = value;
+      if (value) return;
+      if (options.penRole === 'student' && active) {
+        active = null; win.clearTimeout(flushTimer); flushTimer = 0;
+      }
+      for (const [id, stroke] of strokes) if (stroke.role === 'student') remove(id);
+    },
     /** Autosave may read while the pointer is still held. Drain drafts without
      * ending that gesture; only pointer-up, pinning or disposal should do so. */
     flushPending() { flush(); flushNotes(); },

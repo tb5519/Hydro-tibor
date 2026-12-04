@@ -11,13 +11,16 @@ let playwright;
 for (const location of ['playwright', path.join(os.homedir(), '.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright')]) {
     try { playwright = require(location); break; } catch {}
 }
-const executablePath = [process.env.HERO_CHROMIUM_PATH, playwright?.chromium.executablePath(),
-    path.join(os.homedir(), 'Library/Caches/ms-playwright/chromium-1140/chrome-mac/Chromium.app/Contents/MacOS/Chromium')]
+const webkit = process.env.LIVE_SHARE_BROWSER === 'webkit';
+const engine = webkit ? playwright?.webkit : playwright?.chromium;
+const executablePath = (webkit ? [engine?.executablePath()] : [process.env.HERO_CHROMIUM_PATH, engine?.executablePath(),
+    path.join(os.homedir(), 'Library/Caches/ms-playwright/chromium-1140/chrome-mac/Chromium.app/Contents/MacOS/Chromium')])
     .find((p) => p && fs.existsSync(p));
 let browser; let server; let origin;
 before(async () => {
-    assert(executablePath, 'Chromium is required');
-    const result = await build({ entryPoints: [path.join(root, 'packages/ui-default/components/live_share/broadcast_adapters.ts')],
+    assert(executablePath, (webkit ? 'WebKit' : 'Chromium') + ' is required');
+    const result = await build({ stdin: { resolveDir: path.join(root, 'packages/ui-default/components/live_share'), contents:
+        "export * from './broadcast_adapters'; export { installBroadcastController } from './broadcast_controller'; export { createTeacherShareControls } from './share_controls';" },
         bundle: true, format: 'iife', globalName: 'Broadcast', write: false, loader: { '.css': 'empty' },
         plugins: [{ name: 'browser-dependencies', setup(builder) {
             builder.onResolve({ filter: /^monaco-editor\// }, () => ({ path: 'monaco', namespace: 'test' }));
@@ -53,7 +56,7 @@ before(async () => {
             <script src="/vs/loader.js"></script><script>require.config({paths:{vs:'/vs'}});require(['vs/editor/editor.main'],function(){var s=document.createElement('script');s.src='/adapter.js';s.onload=function(){window.ready=true};document.head.append(s)});</script></body></html>`);
     });
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve)); origin = `http://127.0.0.1:${server.address().port}`;
-    browser = await playwright.chromium.launch({ executablePath, headless: true });
+    browser = await engine.launch({ executablePath, headless: true });
 });
 after(async () => { await browser?.close(); if (server) await new Promise((resolve) => server.close(resolve)); });
 
@@ -361,4 +364,107 @@ it('records the actual content iframe and its Monaco registry inside a persisten
     await child.evaluate(() => adapter.dispose());
     await deliveries;
     assert.deepEqual(errors, []);
+});
+
+it('the teacher pen switch clears both learners on every screen and keeps old ink out after reconnect', { timeout: 45000 }, async (t) => {
+    const contexts = await Promise.all([0, 1, 2].map(() => browser.newContext({ viewport: { width: 1100, height: 850 } })));
+    const pages = await Promise.all(contexts.map(context => context.newPage()));
+    const [teacher, first, second] = pages;
+    for (const page of pages) page.setDefaultTimeout(6000);
+    const room = { sessionId: 'room-pen-permissions', pageId: 'teacher-lesson-page', teacherUid: 10, teacherName: '老师', studentUids: [11, 12] };
+    let penVersion = 0;
+    const ink = [];
+    let queue = Promise.resolve(); let closed = false;
+    t.after(async () => { closed = true; await queue; await Promise.all(contexts.map(context => context.close())); });
+    const deliver = (page, message) => page.evaluate(m => window.share.receive(m), message);
+    async function relay(index, message) {
+        const senderUid = 10 + index;
+        if (message.type === 'broadcast:viewer-pen') {
+            assert.equal(index, 0); assert.equal(message.viewerPenVersion, penVersion);
+            penVersion++;
+            await Promise.all(pages.map(page => deliver(page, { ...message, viewerPenVersion: penVersion })));
+        } else if (message.type === 'broadcast:sync') {
+            await deliver(teacher, { type: 'broadcast:resync', ...room });
+        } else if (message.type === 'broadcast:relay') {
+            if (index && message.kind === 'drawing') ink.push(message);
+            const packet = { ...message, senderUid };
+            if (message.kind === 'drawing') packet.data = { ...message.data, strokeId: 'u' + senderUid + '-' + message.data.strokeId };
+            await Promise.all(pages.filter(page => page !== pages[index]).map(page => deliver(page, packet)));
+        }
+    }
+    await Promise.all(pages.map(async (page, index) => {
+        await page.goto(origin + (index ? '/student' + index : '/teacher'));
+        await page.waitForFunction(() => window.ready);
+        await page.exposeFunction('sendPacket', message => {
+            queue = queue.then(() => { if (!closed) return relay(index, message); });
+        });
+        await page.evaluate(({ index, pageId }) => {
+            const teacher = index === 0;
+            const controls = teacher && Broadcast.createTeacherShareControls({ userId: 10, onSwitch() {}, onEnd() {},
+                onToggleViewerDrawing() { window.share.toggleViewerDrawing(); } });
+            window.share = Broadcast.installBroadcastController({ uid: 10 + index, canTeach: teacher, pageGrant: 'local-fixture' }, {
+                send(message) { window.sendPacket(message); return true; },
+                pageId: () => pageId, ready: () => true, sharing: () => false, connect() {}, reconnect() {},
+                onActiveChange() { if (controls && window.share?.teacherRoom) controls.update({ mode: 'broadcast', viewerDrawingAllowed: window.share.viewerDrawingAllowed }); },
+            }, { loadAdapters: async () => Broadcast, loadSourceAdapters: async () => Broadcast });
+        }, { index, pageId: room.pageId });
+    }));
+    const announce = (page, index) => deliver(page, { ...room, type: index ? 'broadcast:view' : 'broadcast:started', viewerPenVersion: penVersion });
+    await Promise.all(pages.map(announce));
+    for (const page of [first, second]) await page.locator('.teacher-broadcast-stage[data-ready=true]').waitFor();
+    const toggle = teacher.getByRole('button', { name: '允许学员批注' });
+    assert.equal(await toggle.getAttribute('title'), '关闭并清除学员批注');
+    assert.equal(await toggle.getAttribute('aria-pressed'), 'true');
+    // Route the three independent pointers through the browser's normal event
+    // capture. The teacher can click while a learner still holds the mouse.
+    const studentPointer = (page, type, x, y) => page.locator('[data-live-share-viewer]').last().dispatchEvent(type,
+        { pointerId: 4, pointerType: 'mouse', isPrimary: true, button: 0, buttons: type === 'pointerup' ? 0 : 1, clientX: x, clientY: y });
+    async function drawStudent(page, y, release = true) {
+        await studentPointer(page, 'pointerdown', 240, y);
+        await studentPointer(page, 'pointermove', 355, y + 12);
+        if (release) await studentPointer(page, 'pointerup', 355, y + 12);
+    }
+    const teacherInk = '[data-share-drawing-role="teacher"]';
+    const studentInk = '[data-share-drawing-role="student"]';
+    async function waitStrokeCounts(count) {
+        await Promise.all(pages.map(page => page.waitForFunction(({ studentInk, teacherInk, count }) =>
+            document.querySelectorAll(studentInk).length === count && !!document.querySelector(teacherInk), { studentInk, teacherInk, count })));
+    }
+    await teacher.mouse.move(240, 95); await teacher.mouse.down({ button: 'right' });
+    await teacher.mouse.move(355, 107, { steps: 5 }); await teacher.mouse.up({ button: 'right' });
+    await teacher.keyboard.press('Shift+Enter');
+    await teacher.locator('[data-share-drawing-note-input]:focus').fill('老师标注保留');
+    await drawStudent(first, 115);
+    await drawStudent(second, 125, false);
+    await waitStrokeCounts(2);
+    const oldStart = ink.find(m => m.data.phase === 'start');
+    assert.ok(oldStart);
+    await teacher.bringToFront(); await toggle.click();
+    await waitStrokeCounts(0);
+    assert.equal(await toggle.getAttribute('aria-pressed'), 'false');
+    await Promise.all([first, second].map(page => page.getByText('老师已关闭学员画笔').waitFor({ state: 'attached' })));
+    await queue;
+    const closedCount = ink.length;
+    await studentPointer(second, 'pointermove', 440, 165); await studentPointer(second, 'pointerup', 440, 165);
+    await drawStudent(first, 150);
+    await queue; assert.equal(ink.length, closedCount);
+    const delayed = { ...oldStart, senderUid: 11, viewerPenVersion: 0, data: { ...oldStart.data, strokeId: 'delayed-old-ink' } };
+    await Promise.all(pages.map(page => deliver(page, delayed)));
+    await waitStrokeCounts(0);
+    const previousStage = await second.locator('.teacher-broadcast-stage[data-ready=true]').elementHandle();
+    await deliver(second, { type: 'broadcast:paused', ...room });
+    await announce(second, 2);
+    await second.waitForFunction(oldStage => !oldStage.isConnected && !!document.querySelector('.teacher-broadcast-stage[data-ready=true]'), previousStage);
+    await previousStage.dispose();
+    await second.getByText('老师已关闭学员画笔').waitFor({ state: 'attached' });
+    await drawStudent(second, 145); await queue; assert.equal(ink.length, closedCount);
+    await teacher.bringToFront(); await toggle.click();
+    await Promise.all([first, second].map(page => page.getByText('按住鼠标左键拖动，圈出你的问题').waitFor({ state: 'attached' })));
+    assert.equal(await toggle.getAttribute('aria-pressed'), 'true');
+    await Promise.all(pages.map(page => deliver(page, delayed)));
+    await waitStrokeCounts(0);
+    await drawStudent(second, 160);
+    await waitStrokeCounts(1);
+    assert.equal(ink.at(-1).viewerPenVersion, 2);
+    for (const page of pages) assert.equal(await page.locator('[data-share-drawing-note-input]').first().inputValue(), '老师标注保留');
 });

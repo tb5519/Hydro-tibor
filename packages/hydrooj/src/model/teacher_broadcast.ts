@@ -36,13 +36,26 @@ export async function notify(room: BroadcastRoom, emit: Emit, now = Date.now()) 
         expiresAt: { $gt: new Date(now) } }).project({ uid: 1, tabId: 1 }).toArray();
     const desktop = room.mode === 'desktop';
     const info = { sessionId: room._id, ...share.connectionInfo(room), teacherUid: room.teacherUid, teacherName: room.teacherName,
-        ...(desktop && { mode: 'desktop' }), ...(room.requestId && { requestId: room.requestId }),
+        ...(desktop ? { mode: 'desktop' } : { viewerPenVersion: room.viewerPenVersion || 0 }), ...(room.requestId && { requestId: room.requestId }),
         pageId: room.pageId, studentUids: room.studentUids, viewers: room.viewers.map((v) => ({
             uid: v.uid, name: v.name, online: online.some((p) => p.uid === v.uid && p.tabId === v.tabId),
         })) };
     emit({ uid: room.teacherUid, tabId: room.teacherTabId, message: { type: desktop ? 'broadcast:desktop-started' : 'broadcast:started', ...info } });
     for (const viewer of room.viewers) emit({ uid: viewer.uid, tabId: viewer.tabId, message: { type: desktop ? 'broadcast:desktop-view' : 'broadcast:view', ...info } });
     if (!desktop) emit({ uid: room.teacherUid, tabId: room.teacherTabId, message: { type: 'broadcast:resync', sessionId: room._id, pageId: room.pageId } });
+}
+/** Toggle only the version the teacher actually saw. Duplicate clicks and retries are idempotent. */
+export async function toggleViewerPen(room: BroadcastRoom, version: number, emit: Emit) {
+    const filter = { _id: room._id, active: true, mode: { $ne: 'desktop' as const }, teacherTabId: room.teacherTabId };
+    const updated = await rooms.findOneAndUpdate({ ...filter,
+        $or: [{ viewerPenVersion: version }, ...(version === 0 ? [{ viewerPenVersion: { $exists: false } }] : [])],
+    }, { $inc: { viewerPenVersion: 1 } }, { returnDocument: 'after' });
+    const current = updated || await rooms.findOne(filter);
+    if (!current) return;
+    const recipients = [{ uid: current.teacherUid, tabId: current.teacherTabId },
+        ...current.viewers.map(({ uid, tabId }) => ({ uid, tabId }))];
+    emit({ uid: 0, tabId: '', recipients, message: { type: 'broadcast:viewer-pen', sessionId: current._id,
+        viewerPenVersion: current.viewerPenVersion || 0 } });
 }
 export async function end(room: BroadcastRoom, reason: string, emit: Emit) {
     if (!await share.closeConnection(room, room.viewers, emit)) return;

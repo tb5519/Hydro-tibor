@@ -128,6 +128,10 @@ export function createTeacherScreen(doc: Document, changed: () => void, returnTo
       if (epoch === request) { selecting = false; paint(); changed(); }
     }
   }
+  function guardPrivateTab(event: Event) {
+    if (selecting || (stream && stream.getVideoTracks().some(track => track.readyState !== 'ended'))) event.preventDefault();
+  }
+  doc.addEventListener('onebyone:before-private-teacher-tab', guardPrivateTab);
   button.addEventListener('click', toggleCapture);
   paint();
   return {
@@ -144,6 +148,9 @@ export function createTeacherScreen(doc: Document, changed: () => void, returnTo
     available(value: boolean) { available = value; updatePlayer(); },
     blocked(value: boolean) { playbackBlocked = value; updatePlayer(); },
     reset() { allowed = false; receiving = false; available = false; playbackBlocked = false; error = ''; clearWait(); originalSize(false); panel.classList.remove('is-compact'); size.textContent = '收起'; size.setAttribute('aria-expanded', 'true'); stop(); },
-    dispose() { receiving = false; clearWait(); players.disconnect(); stop(); panel.remove(); },
+    dispose() {
+      doc.removeEventListener('onebyone:before-private-teacher-tab', guardPrivateTab);
+      receiving = false; clearWait(); players.disconnect(); stop(); panel.remove();
+    },
   };
 }

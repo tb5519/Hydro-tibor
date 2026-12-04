@@ -41,6 +41,7 @@ function fixture(t, options = {}) {
     vm.runInNewContext(code, {
         module, exports: module.exports,
         require(name) {
+            if (name === './broadcast_desktop') return { createAssistantDesktop() { throw new Error('Unexpected desktop share'); } };
             if (name === './annotation_cache') return { clearSessionAnnotations: (id) => cleared.push(id) };
             if (name === './broadcast_presence') return { createBroadcastPresence: () => ({
                 active: () => false, start() {}, pause() {}, end() {}, dispose() {},

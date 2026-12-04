@@ -8,6 +8,7 @@ const { test } = require('node:test');
 const { build, buildSync, transformSync } = require('esbuild');
 const { WebSocketServer } = require('ws');
 const stylus = require('stylus');
+const { privatePage, verifyPrivatePage } = require('./helpers/live_share_private_teacher');
 const nunjucks = require('nunjucks');
 
 const root = path.resolve(__dirname, '..');
@@ -37,6 +38,8 @@ test('one connection switches both directions, isolates learner screens, and res
                     : 'export const load = async () => ({monaco:window.monaco});' }));
         } }],
     })).outputFiles[0].text;
+    const lessonJs = buildSync({ absWorkingDir: root, entryPoints: ['packages/ui-default/components/lesson/controller.ts'],
+        bundle: true, write: false, format: 'iife', globalName: 'LessonUI' }).outputFiles[0].text;
     const assistantJs = transformSync(fs.readFileSync(path.join(root, 'packages/ui-default/components/teacher_assistant.ts'), 'utf8'),
         { loader: 'ts', format: 'iife', globalName: 'TeacherAssistant' }).code;
     const css = ['teacher_assistant', 'live_share'].map((name) => stylus.render(fs.readFileSync(
@@ -81,6 +84,8 @@ test('one connection switches both directions, isolates learner screens, and res
     };
     const server = http.createServer((request, response) => {
         const url = new URL(request.url, origin || 'http://localhost');
+        if (privatePage(request, response, url.pathname)) return;
+        if (url.pathname === '/lesson-controller.js') { response.setHeader('Content-Type', 'application/javascript'); response.end(lessonJs); return; }
         if (url.pathname === '/share.js') { response.setHeader('Content-Type', 'application/javascript'); response.end(`${controller}\n${assistantJs}`); return; }
         if (url.pathname.startsWith('/vs/')) {
             const file = path.resolve(monacoFolder, url.pathname.slice(4));
@@ -192,8 +197,18 @@ test('one connection switches both directions, isolates learner screens, and res
         await teacher.locator(`[data-teacher-share-controls][data-mode="${next}"]`).waitFor({ state: 'visible' });
         await teacher.waitForFunction(() => !document.querySelector('[data-teacher-share-controls]').classList.contains('is-busy'));
     }
+    async function checkPrivate(mode, label) {
+        const original = room;
+        const start = events.length;
+        assert.equal(original.mode, mode);
+        await verifyPrivatePage({ teacher, student: first, mode, name: label, socketCount: () => sockets.get(2),
+            isOriginalRoom: () => room === original && room.mode === mode });
+        assert(!events.slice(start).some(event => JSON.stringify(event).includes('教师专属报告')),
+            'the private report title never appears in a classroom packet');
+    }
     const cache = () => teacher.evaluate(() => Object.keys(localStorage).filter(k => k.startsWith('hydro:lesson-annotations:')));
     try {
+        assert.equal((await first.request.get(origin + '/manage/private-report')).status(), 403);
         for (const page of pages) { await page.goto(`${origin}/lesson`); await page.waitForFunction(() => ready); }
         await teacher.locator('[data-assistant-toggle]').click(); await teacher.locator('[data-teacher-broadcast-open]').click();
         for (const uid of [5, 6]) await teacher.getByRole('checkbox', { name: `分享给学员${uid}`, exact: true }).check();
@@ -202,6 +217,7 @@ test('one connection switches both directions, isolates learner screens, and res
         const logical = connectionId; const originalBroadcast = { ...room }; const originalVersion = version;
         const controls = await teacher.locator('[data-teacher-share-controls]').boundingBox();
         assert(controls.x > 900, 'shared controls stay compact at the right edge');
+        await checkPrivate('broadcast', 'ordinary share');
         await selectProse(false); await teacher.locator(noteInput).last().fill('老师的讲解');
         await waitNote(first, '老师的讲解'); await waitNote(second, '老师的讲解');
         await codeNote(false, '老师的代码批注'); await waitNote(first, '老师的代码批注');
@@ -214,6 +230,7 @@ test('one connection switches both directions, isolates learner screens, and res
         await waitNote(first, '老师的讲解');
         await mode('assist', 5);
         await teacher.waitForFunction(() => sharedEditor()?.getValue() === 'alpha = 1\nprint(alpha)');
+        await checkPrivate('assist', 'ordinary assist');
         await second.locator('.teacher-broadcast-overlay').waitFor({state:'detached'});
         assert.equal(await second.evaluate(() => editor.getValue()), 'alpha = 1\nprint(alpha)');
         assert(!(await readNotes(teacher)).some(text => text.includes('老师的讲解')), 'same URL in the learner page cannot inherit the teacher annotation');
@@ -259,6 +276,15 @@ test('one connection switches both directions, isolates learner screens, and res
         await teacher.getByRole('button', {name:'断开共享',exact:true}).click();
         await teacher.locator('.live-share-overlay').waitFor({state:'detached'});
         await teacher.waitForFunction(id => !Object.keys(localStorage).some(key => key.startsWith(`hydro:lesson-annotations:v1:${id}:`)), logical);
+        // Enter the same share flow as the lesson controller after an active lesson has joined.
+        const classroomMode = mode => teacher.evaluate(mode => window.dispatchEvent(new CustomEvent('onebyone:lesson-share-start', {
+            detail: { lessonId: 'classroom-private-tab', studentUid: 5, mode },
+        })), mode);
+        for (const direction of ['assist', 'broadcast']) {
+            await classroomMode(direction);
+            await teacher.locator('[data-teacher-share-controls][data-mode=' + direction + ']').waitFor();
+            await checkPrivate(direction, 'in lesson ' + direction);
+        }
         assert.deepEqual(errors, []);
     } catch (error) {
         for (const page of pages) await page.screenshot({path:`/tmp/live-share-switch-failure-${page.uid}.png`});

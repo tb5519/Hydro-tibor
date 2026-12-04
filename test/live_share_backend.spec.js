@@ -264,6 +264,36 @@ describe('teacher broadcast protocol and multi-learner isolation', () => {
         assert.ok(started, JSON.stringify(teacher.sent));
         return { teacher, first, second, outsider, started };
     }
+    it('clears student pens for every participant and fences delayed strokes after reopening', async () => {
+        const { teacher, first, second, outsider, started } = await lesson();
+        const { sessionId, pageId } = started;
+        const toggle = (viewerPenVersion) => ({ type: 'broadcast:viewer-pen', sessionId, viewerPenVersion });
+        const countInk = (peer) => peer.sent.filter((m) => m.type === 'broadcast:relay' && m.kind === 'drawing').length;
+        const ink = draw(sessionId, pageId);
+        assert.equal(started.viewerPenVersion, 0);
+        await first.instance.message(ink); await settle();
+        assert.equal(countInk(teacher), 1); assert.equal(countInk(second), 1);
+        await first.instance.message(toggle(0));
+        assert.ok(first.sent.some((m) => m.code === 'FORBIDDEN'));
+        await teacher.instance.message(toggle(0)); await settle();
+        for (const peer of [teacher, first, second]) {
+            assert.equal(peer.sent.filter((m) => m.type === 'broadcast:viewer-pen').at(-1).viewerPenVersion, 1);
+        }
+        assert.equal(outsider.sent.some((m) => m.type === 'broadcast:viewer-pen'), false);
+        await teacher.instance.message(toggle(0)); await settle();
+        assert.equal((await broadcasts.rooms.findOne({ _id: sessionId })).viewerPenVersion, 1);
+        await second.instance.message({ ...ink, viewerPenVersion: 1 });
+        await first.instance.message(ink); await settle();
+        assert.equal(countInk(teacher), 1); assert.equal(countInk(second), 1);
+        await teacher.instance.message(ink); await settle();
+        assert.equal(countInk(second), 2);
+        await teacher.instance.message(toggle(1)); await settle();
+        await second.instance.message(ink); await settle();
+        assert.equal(countInk(teacher), 1);
+        await second.instance.message({ ...ink, viewerPenVersion: 2 }); await settle();
+        assert.equal(countInk(teacher), 2);
+        assert.equal(teacher.sent.filter((m) => m.kind === 'drawing').at(-1).viewerPenVersion, 2);
+    });
     it('preserves same-read bursts of 24 and 40 small frames while authorization is waiting', async () => {
         const { teacher, first, second, started } = await lesson();
         const processMessage = teacher.instance.processMessage.bind(teacher.instance);
@@ -1894,6 +1924,28 @@ describe('live share websocket integration', () => {
         assert.ok(teacher.closed.some((entry) => entry.code === 4003));
         assert.equal(student.sent.at(-1).type, 'ended');
     });
+});
+
+it('asks the teacher for a passive presence update before a background timer could lose its lease', async () => {
+    const teacher = connection(2); const student = connection(10);
+    await hello(teacher, 2); await hello(student, 10);
+    await teacher.instance.message({ type: 'broadcast:start', studentUids: [10] }); await settle();
+    assert.ok(teacher.instance.currentBroadcast);
+    const owner = teacher.instance.peer;
+    const previousFocus = owner.lastActivatedAt;
+    const nearExpiry = new Date(Date.now() + 9000);
+    owner.expiresAt = nearExpiry;
+    const presence = database.collection('live.share.presence');
+    await presence.updateOne({ _id: owner._id }, { $set: { expiresAt: nearExpiry } });
+
+    await teacher.instance.checkSession(); await teacher.instance.checkSession();
+    assert.equal(teacher.sent.filter((message) => message.type === 'presence-check').length, 1);
+    assert.equal(+(await presence.findOne({ _id: owner._id })).expiresAt, +nearExpiry);
+
+    await teacher.instance.message({ type: 'pulse', visible: true, activate: false }); await settle();
+    const renewed = await presence.findOne({ _id: owner._id });
+    assert.ok(+renewed.expiresAt > +nearExpiry);
+    assert.deepEqual(renewed.lastActivatedAt, previousFocus);
 });
 
 if (process.env.LIVE_BROADCAST_WEBKIT === '1') {

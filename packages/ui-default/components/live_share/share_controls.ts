@@ -1,3 +1,5 @@
+import { openPrivateTeacherTab } from '../private_teacher_tab';
+
 export interface TeacherShareStudent { uid: number; name: string; online?: boolean }
 export interface TeacherShareControlState {
   mode: 'assist' | 'broadcast' | 'desktop';
@@ -7,6 +9,8 @@ export interface TeacherShareControlState {
   busy?: boolean;
   switchDisabled?: boolean;
   canChooseStudent?: boolean;
+  viewerDrawingAllowed?: boolean;
+  viewerDrawingBusy?: boolean;
   students?: TeacherShareStudent[];
 }
 
@@ -17,6 +21,7 @@ export function createTeacherShareControls(actions: {
   onSwitch(studentUid?: number): void;
   onEnd(): void;
   onChooseStudent?(): void;
+  onToggleViewerDrawing?(): void;
 }, doc: Document = document) {
   const win = doc.defaultView!;
   const make = (tag: string, className: string, text = '') => {
@@ -34,17 +39,18 @@ export function createTeacherShareControls(actions: {
   const heading = make('div', 'teacher-share-controls__heading');
   heading.dataset.shareDragHandle = ''; heading.tabIndex = 0;
   heading.setAttribute('aria-label', '拖动共享控制，或使用方向键移动');
+  const grip = make('span', 'teacher-share-controls__grip');
+  grip.setAttribute('aria-hidden', 'true');
   const title = make('div', 'teacher-share-controls__title');
   const mode = make('span', 'teacher-share-controls__mode');
   const name = make('strong', 'teacher-share-controls__name live-share-controls__name');
   const choose = make('button', 'teacher-share-controls__choose') as HTMLButtonElement;
   choose.type = 'button'; choose.title = '切换学员'; choose.setAttribute('aria-label', '切换学员');
-  choose.append(icon('M7 10a3 3 0 1 0 0-6 3 3 0 0 0 0 6M2 17v-1a5 5 0 0 1 10 0v1M14 4a3 3 0 0 1 0 6m1 3a4 4 0 0 1 3 4'));
+  choose.append(icon('M7 10a3 3 0 1 0 0-6 3 3 0 0 0 0 6M2 17v-1a5 5 0 0 1 10 0v1M14 4a3 3 0 0 1 0 6m1 3a4 4 0 0 1 3 4'), '切换学员');
   const collapse = make('button', 'teacher-share-controls__collapse') as HTMLButtonElement;
   collapse.type = 'button'; collapse.dataset.shareCollapse = '';
   collapse.append(icon('m6 12 4-4 4 4'));
-  const headingActions = make('div', 'teacher-share-controls__heading-actions');
-  title.append(mode, name); headingActions.append(choose, collapse); heading.append(title, headingActions);
+  title.append(mode, name); heading.append(grip, title, collapse);
   const status = make('span', 'teacher-share-controls__status'); status.dataset.shareStatus = '';
   status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
   const switchButton = make('button', 'teacher-share-controls__switch') as HTMLButtonElement;
@@ -56,13 +62,52 @@ export function createTeacherShareControls(actions: {
   const endText = make('span', '', '结束');
   end.append(icon('M10 2v7M5 4.5a7 7 0 1 0 10 0'), endText);
   const actionRow = make('div', 'teacher-share-controls__actions'); actionRow.append(switchButton, end);
+  const privateTab = make('button', 'teacher-share-controls__private') as HTMLButtonElement;
+  privateTab.type = 'button'; privateTab.dataset.sharePrivateTab = '';
+  privateTab.title = '用老师账号打开独立的 OneByOne 页面';
+  privateTab.append(icon('M11 3h6v6m0-6-8 8M8 4H4a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1v-4'), '无痕打开新网页');
+  const drawing = make('button', 'teacher-share-controls__drawing') as HTMLButtonElement;
+  drawing.type = 'button'; drawing.dataset.shareViewerDrawing = '';
+  drawing.setAttribute('aria-label', '允许学员批注');
+  const drawingState = make('span', 'teacher-share-controls__toggle');
+  drawingState.setAttribute('aria-hidden', 'true');
+  drawing.append('学员批注', drawingState);
+  const shortcuts = make('div', 'teacher-share-controls__shortcuts'); shortcuts.append(privateTab, choose, drawing);
+  const feedback = make('div', 'teacher-share-controls__feedback');
+  feedback.setAttribute('role', 'status'); feedback.hidden = true;
   const picker = make('div', 'teacher-share-controls__picker'); picker.hidden = true;
   picker.setAttribute('role', 'group'); picker.setAttribute('aria-label', '选择要查看的学员');
   const pickerHeading = make('div', 'teacher-share-controls__picker-heading', '查看谁的画面');
   const list = make('div', 'teacher-share-controls__students'); picker.append(pickerHeading, list);
-  root.append(heading, status, actionRow, picker); doc.body.append(root);
+  root.append(heading, status, actionRow, shortcuts, feedback, picker); doc.body.append(root);
   let state: TeacherShareControlState | null = null;
   let disposed = false;
+  let feedbackTimer = 0;
+  function clearFeedback() {
+    win.clearTimeout(feedbackTimer);
+    feedback.hidden = true; feedback.textContent = '';
+  }
+  function showFeedback(message: string) {
+    clearFeedback();
+    feedback.hidden = false; feedback.textContent = message;
+    place(); feedbackTimer = win.setTimeout(() => { clearFeedback(); place(); }, 6500);
+  }
+  privateTab.addEventListener('click', () => {
+    if (!state || !actions.userId || state.busy) return;
+    closePicker();
+    // Both the classroom and assistant desktop capture use this guard, even if
+    // the capture controls have been moved into a picture-in-picture window.
+    if (state.mode === 'desktop' || !doc.dispatchEvent(new Event('onebyone:before-private-teacher-tab', { cancelable: true }))) {
+      showFeedback('正在分享整块屏幕。请先停止整屏分享，再打开新网页。');
+    } else if (!openPrivateTeacherTab(actions.userId, win)) {
+      showFeedback('新网页未能打开，请允许本站打开新标签页后重试。');
+    } else {
+      clearFeedback(); place();
+    }
+  });
+  drawing.addEventListener('click', () => {
+    if (state?.mode === 'broadcast' && !state.busy) actions.onToggleViewerDrawing?.();
+  });
   const storageKey = Number.isSafeInteger(actions.userId) && actions.userId! > 0
     ? `onebyone.teacher-share-controls.v1:${actions.userId}` : null;
   let position = { x: 1, y: 0.5 }; let collapsed = false;
@@ -109,14 +154,14 @@ export function createTeacherShareControls(actions: {
     collapse.setAttribute('aria-expanded', String(!collapsed));
     collapse.setAttribute('aria-label', collapsed ? '展开共享控制' : '收起共享控制');
     collapse.title = collapsed ? '展开共享控制' : '收起共享控制';
-    const label = state?.mode === 'assist' ? '协助' : '分享';
+    const label = state?.mode === 'assist' ? '共享' : '分享';
     mode.textContent = collapsed ? label : `正在${label}`;
     root.title = collapsed ? `正在${label} · ${name.textContent}${status.textContent ? ` · ${status.textContent}` : ''}` : '';
     place();
   }
   collapse.addEventListener('click', () => {
     if (!state || disposed) return;
-    collapsed = !collapsed; closePicker(); renderCollapse(); persist();
+    collapsed = !collapsed; closePicker(); clearFeedback(); renderCollapse(); persist();
   });
   const dragStart = (event: PointerEvent) => {
     if (!state || disposed || event.button !== 0 || (event.target as Element).closest('button')) return;
@@ -209,6 +254,7 @@ export function createTeacherShareControls(actions: {
       const changedMode = state?.mode !== next?.mode;
       state = next ? { ...next, students: next.students?.map((student) => ({ ...student })) } : null;
       root.hidden = !state;
+      if (changedMode) clearFeedback();
       if (!state) { dragEnd(); closePicker(); return; }
       root.dataset.mode = state.mode; root.classList.toggle('is-busy', !!state.busy);
       root.setAttribute('aria-busy', String(!!state.busy));
@@ -232,6 +278,11 @@ export function createTeacherShareControls(actions: {
       end.disabled = !!state.busy;
       if (state.mode === 'broadcast') end.dataset.broadcastStop = '';
       else delete end.dataset.broadcastStop;
+      privateTab.hidden = !actions.userId; privateTab.disabled = !!state.busy;
+      drawing.hidden = state.mode !== 'broadcast' || !actions.onToggleViewerDrawing;
+      drawing.disabled = !!(state.busy || state.viewerDrawingBusy);
+      drawing.setAttribute('aria-pressed', String(state.viewerDrawingAllowed !== false));
+      drawing.title = state.viewerDrawingAllowed === false ? '允许学员在分享画面上批注' : '关闭并清除学员批注';
       choose.hidden = !state.canChooseStudent || !actions.onChooseStudent; choose.disabled = !!state.busy;
       renderCollapse();
       if (changedMode || state.busy || switchButton.disabled || students.length <= 1) closePicker();
@@ -239,7 +290,7 @@ export function createTeacherShareControls(actions: {
     },
     dispose() {
       if (disposed) return;
-      dragEnd(); disposed = true; state = null; root.remove();
+      clearFeedback(); dragEnd(); disposed = true; state = null; root.remove();
       doc.removeEventListener('pointerdown', outside, true); doc.removeEventListener('keydown', escape, true);
       win.removeEventListener('onebyone:platform-gesture', pageGesture);
       root.removeEventListener('pointerdown', resetClick, true); root.removeEventListener('click', guardClick, true);

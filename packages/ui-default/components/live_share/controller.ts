@@ -1,3 +1,4 @@
+import { isPrivateTeacherTab } from '../private_teacher_tab';
 import { isCodeFontWheel } from '../ide/fontSize';
 import { installBroadcastController } from './broadcast_controller';
 import { clearSessionAnnotations } from './annotation_cache';
@@ -27,7 +28,7 @@ export function installLiveShare(config: LiveShareConfig, options: {
   loadBroadcastAdapters?: () => Promise<typeof import('./broadcast_adapters')>;
   getDesktopSdk?: () => Promise<any>;
 } = {}) {
-  if (installed || !config?.enabled || !config.uid || window.top !== window) return installed;
+  if (installed || !config?.enabled || !config.uid || window.top !== window || isPrivateTeacherTab()) return installed;
   // The first eligible page can start this service after the host booted. Never
   // clear/replace the child UiContext's grant while preparing our private state.
   config = { ...config };
@@ -103,6 +104,7 @@ export function installLiveShare(config: LiveShareConfig, options: {
   let pendingStart = 0;
   let deferredStart: { studentUid: number; tabId?: string } | null = null;
   let lastPong = Date.now();
+  let privateSource: { connectionId: string; pageId: string } | null = null;
   let adaptersPromise: Promise<Adapters> | undefined;
   let source: Session | null = null;
   let viewing: Session | null = null;
@@ -350,6 +352,7 @@ export function installLiveShare(config: LiveShareConfig, options: {
   const controls = config.canTeach ? createTeacherShareControls({
     userId: uid,
     onSwitch: switchMode,
+    onToggleViewerDrawing: () => broadcast?.toggleViewerDrawing(),
     onEnd: () => { if (viewing) endSharing(); else broadcast?.stopSharing(); },
     onChooseStudent: openRoster,
   }) : null;
@@ -363,7 +366,8 @@ export function installLiveShare(config: LiveShareConfig, options: {
       canChooseStudent: !viewing.connectionId || viewing.connectionId === viewing.sessionId });
     else if (room?.mode === 'desktop') controls.update({ mode: 'desktop', studentName: room.viewers?.[0]?.name || '整个屏幕',
       status: broadcast?.teacherStatus });
-    else if (room) controls.update({ mode: 'broadcast', students: room.viewers, busy,
+    else if (room) controls.update({ mode: 'broadcast', students: room.viewers, busy, viewerDrawingAllowed: broadcast?.viewerDrawingAllowed,
+      viewerDrawingBusy: broadcast?.viewerDrawingBusy,
       status: switching ? '正在切换画面…' : broadcast?.teacherStatus,
       switchDisabled: !ready });
     else if (!switching) controls.update(null);
@@ -708,6 +712,10 @@ export function installLiveShare(config: LiveShareConfig, options: {
     }
   }
   function onMessage(message: any) {
+    if (message?.type === 'presence-check') {
+      if (ready) send({ type: 'pulse', visible: presenceVisible(), activate: false });
+      return;
+    }
     if (!message || typeof message !== 'object') return;
     // Reconnecting older tabs can still announce a retired read-only session.
     if ((message.type === 'started' || message.type === 'share-start') && message.mode !== undefined && message.mode !== 'assist') return;
@@ -877,12 +885,12 @@ export function installLiveShare(config: LiveShareConfig, options: {
       announcedPageId = pageId;
       helloPageUpdate = pendingPageUpdate;
       send({ type: 'hello', tabId, pageId, pageGrant: config.pageGrant, deviceId, desktop: true,
-        url: contentReady ? currentPageUrl : '', title: currentPageTitle, visible: !document.hidden, activate: windowHasFocus() });
+        url: contentReady ? currentPageUrl : '', title: currentPageTitle, visible: presenceVisible(), activate: windowHasFocus() });
       activationPending = false;
       clearInterval(pulseTimer);
       pulseTimer = window.setInterval(() => {
         if (Date.now() - lastPong > 65000) { ws.close(); return; }
-        if (ws.readyState === WebSocket.OPEN) { ws.send('ping'); send({ type: 'pulse', visible: !document.hidden, activate: false }); }
+        if (ws.readyState === WebSocket.OPEN) { ws.send('ping'); send({ type: 'pulse', visible: presenceVisible(), activate: false }); }
       }, 20000);
     });
     ws.addEventListener('message', (event) => {
@@ -1066,10 +1074,26 @@ export function installLiveShare(config: LiveShareConfig, options: {
   }
   on(window, 'offline', () => { ready = false; connected(false); socket?.close(); });
   on(window, 'online', resumeSocket);
+  function privateSourceActive() {
+    const room = broadcast?.teacherRoom || viewing;
+    return !!privateSource && !!room && contentReady && !suspended
+      && privateSource.connectionId === (room.connectionId || room.sessionId) && privateSource.pageId === pageId;
+  }
+  function presenceVisible() {
+    // An explicitly shared, granted document remains the teaching surface while the
+    // teacher consults a private tab. Activation still always requires real focus.
+    return !document.hidden || privateSourceActive();
+  }
+  on(window, 'onebyone:private-teacher-tab-opened', () => {
+    const room = broadcast?.teacherRoom || viewing;
+    if (!room || !config.canTeach || !contentReady) return;
+    privateSource = { connectionId: room.connectionId || room.sessionId, pageId };
+    publishWindowState();
+  });
   function windowHasFocus() { return !document.hidden && document.hasFocus(); }
   function publishWindowState() {
     const activate = windowHasFocus();
-    if (ready) send({ type: 'pulse', visible: !document.hidden, activate });
+    if (ready) send({ type: 'pulse', visible: presenceVisible(), activate });
     activationPending = !ready && activate;
   }
   on(window, 'focus', publishWindowState);
@@ -1094,7 +1118,7 @@ export function installLiveShare(config: LiveShareConfig, options: {
     clearTimeout(pageRetryTimer); pageRetryAttempt = 0;
     pendingPageUpdate = { type: 'page', requestId: randomId(), pageId, domainId: config.domainId,
       ...(contentReady && config.pageGrant ? { pageGrant: config.pageGrant, url: currentPageUrl } : { url: '' }),
-      title: contentReady ? currentPageTitle : '', visible: !document.hidden };
+      title: contentReady ? currentPageTitle : '', visible: presenceVisible() };
     if (!ready) { connect(); return; }
     transmitCurrentPage();
   }

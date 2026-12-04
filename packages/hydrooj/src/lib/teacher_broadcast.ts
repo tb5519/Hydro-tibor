@@ -12,8 +12,9 @@ export function validateBroadcastMessage(value: any) {
         'broadcast:start': ['type', 'studentUids', 'mode', 'requestId'],
         'broadcast:desktop-ticket': ['type', 'sessionId'],
         'broadcast:stop': ['type', 'sessionId'],
+        'broadcast:viewer-pen': ['type', 'sessionId', 'viewerPenVersion'],
         'broadcast:sync': ['type', 'sessionId', 'pageId'],
-        'broadcast:relay': ['type', 'sessionId', 'pageId', 'kind', 'data'],
+        'broadcast:relay': ['type', 'sessionId', 'pageId', 'kind', 'data', 'viewerPenVersion'],
     };
     if (!Object.hasOwn(fields, value.type) || Object.keys(value).some((key) => !fields[value.type].includes(key))) fail();
     if (value.type === 'broadcast:start') {
@@ -23,6 +24,10 @@ export function validateBroadcastMessage(value: any) {
             || !value.studentUids.every((uid) => Number.isSafeInteger(uid) && uid > 1)
             || new Set(value.studentUids).size !== value.studentUids.length) fail();
     } else if (!shareId(value.sessionId)) fail();
+    if (value.type === 'broadcast:viewer-pen' || value.viewerPenVersion !== undefined) {
+        if (!Number.isSafeInteger(value.viewerPenVersion) || value.viewerPenVersion < 0
+            || (value.type === 'broadcast:relay' && value.kind !== 'drawing')) fail();
+    }
     if (['broadcast:sync', 'broadcast:relay'].includes(value.type) && !shareId(value.pageId)) fail();
     if (value.type === 'broadcast:relay' && (!['mirror', 'editor', 'drawing', 'annotation'].includes(value.kind)
         || !value.data || typeof value.data !== 'object' || Array.isArray(value.data))) fail();

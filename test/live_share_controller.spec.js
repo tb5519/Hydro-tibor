@@ -489,6 +489,26 @@ it('keeps teacher broadcast identity and socket while loading source adapters fr
     assert.deepEqual(errors, []);
 });
 
+it('retains only the current teacher broadcast page while consulting a private tab', async (t) => {
+    const { page, errors, announce, navigate } = await persistentFixture(t, true);
+    await announce('broadcast:started');
+    await page.waitForFunction(() => created.some(item => item.kind === 'broadcast'));
+    const pulses = await page.evaluate(() => {
+        Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+        document.dispatchEvent(new Event('visibilitychange'));
+        const lastPulse = () => sockets[0].sent.filter(item => item.type === 'pulse').at(-1);
+        const ordinary = lastPulse();
+        window.dispatchEvent(new CustomEvent('onebyone:private-teacher-tab-opened'));
+        const pinned = lastPulse();
+        sockets[0].deliver({ type: 'presence-check' });
+        return [ordinary, pinned, lastPulse()];
+    });
+    assert.deepEqual(pulses.map(item => [item.visible, item.activate]), [[false, false], [true, false], [true, false]]);
+    await navigate('/content-two');
+    assert.equal(await page.evaluate(() => sockets[0].sent.filter(item => item.type === 'page').at(-1).visible), false);
+    assert.deepEqual(errors, []);
+});
+
 it('retries only the latest page after temporary rate limits or lost acknowledgments without reconnecting', async (t) => {
     const { page, errors, announce, navigate } = await persistentFixture(t, true, true);
     await announce('broadcast:started');

@@ -92,7 +92,7 @@ export async function switchDirection(teacher: share.SharePresence, request: Swi
         const common = { _id: share.opaqueShareId(), connectionId, connectionVersion: (old.connectionVersion || 0) + 1,
             teacherUid: teacher.uid, teacherTabId: teacher.tabId, teacherDeviceId: teacher.deviceId,
             teacherName: teacherScope.name, workspaceId: old.workspaceId, active: true,
-            createdAt: old.createdAt, expiresAt: new Date(now + LIVE_SHARE_RECONNECT_MS) };
+            viewerPenVersion: old.viewerPenVersion || 0, createdAt: old.createdAt, expiresAt: new Date(now + LIVE_SHARE_RECONNECT_MS) };
         if (request.mode === 'assist') {
             const uid = request.studentUid ?? (audience.length === 1 ? audience[0].uid : undefined);
             const member = audience.find((viewer) => viewer.uid === uid);

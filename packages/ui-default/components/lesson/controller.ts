@@ -1,3 +1,4 @@
+import { isPrivateTeacherTab } from '../private_teacher_tab';
 import { mountLessonMedia, type LessonDesktopReservation } from './media';
 
 export interface Lesson {
@@ -51,7 +52,7 @@ const historyTimeText = (value: string) => new Intl.DateTimeFormat('zh-CN', {
 
 /** The persistent communication document owns the call; content pages only hold schedule cards. */
 export function installLesson(config: LessonConfig, options: LessonOptions = {}) {
-  if (installed || !config?.enabled || !config.uid || window.top !== window) return installed;
+  if (installed || !config?.enabled || !config.uid || window.top !== window || isPrivateTeacherTab()) return installed;
   config = { ...config };
   let pageConfig = { ...config };
   const now = options.now || Date.now;

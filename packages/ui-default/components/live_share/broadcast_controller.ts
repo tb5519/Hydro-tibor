@@ -5,9 +5,9 @@ import { createAssistantDesktop } from './broadcast_desktop';
 import type { TrtcTicket } from '../lesson/trtc';
 
 interface Student { uid: number; name: string; online: boolean; desktop?: boolean; tabs?: { title: string; visible: boolean }[] }
-interface Room { mode?: 'desktop'; sessionId: string; connectionId?: string; pageId: string; teacherName: string; teacherUid: number; studentUids?: number[]; viewers?: Student[] }
+interface Room { viewerPenVersion?: number; mode?: 'desktop'; sessionId: string; connectionId?: string; pageId: string; teacherName: string; teacherUid: number; studentUids?: number[]; viewers?: Student[] }
 type Adapters = typeof import('./broadcast_adapters');
-type Adapter = { receive(kind: string, data: any, role?: 'teacher' | 'student'): void; snapshot?(): void; setConnected(value: boolean): void; dispose(): void };
+type Adapter = { receive(kind: string, data: any, role?: 'teacher' | 'student'): void; snapshot?(): void; setStudentPenEnabled?(value: boolean): void; setConnected(value: boolean): void; dispose(): void };
 export interface BroadcastBridge {
   send(message: any): boolean;
   connect(): void;
@@ -176,6 +176,40 @@ export function installBroadcastController(config: LiveShareConfig, bridge: Broa
     flash = el('div', 'teacher-broadcast-flash', text); flash.dataset.liveSharePrivate = ''; flash.setAttribute('role', 'status');
     document.body.append(flash); flashTimer = window.setTimeout(() => { flash?.remove(); flash = null; }, 4500);
   }
+  let pendingPenVersion: number | null = null;
+  let penTimeout = 0;
+  const penVersion = () => room?.viewerPenVersion || 0;
+  const penEnabled = () => penVersion() % 2 === 0 && pendingPenVersion !== penVersion() + 1;
+  function resetPenRequest() {
+    clearTimeout(penTimeout); pendingPenVersion = null;
+  }
+  function applyPen(enabled: boolean) {
+    adapter?.setStudentPenEnabled?.(enabled);
+    retainedView?.adapter.setStudentPenEnabled?.(enabled);
+    if (!enabled) drawing = false;
+  }
+  function acceptPenVersion(version: number) {
+    if (!room || !Number.isSafeInteger(version) || version < penVersion()) return;
+    if (version !== penVersion()) {
+      // Also clear stale ink if a reconnect skipped the disabled state before re-enabling.
+      applyPen(false);
+      room.viewerPenVersion = version;
+    }
+    if (pendingPenVersion !== null && version >= pendingPenVersion) resetPenRequest();
+    applyPen(penEnabled()); updateState();
+  }
+  function toggleViewerDrawing() {
+    if (!source || !room || room.mode === 'desktop' || !connected || pendingPenVersion !== null) return;
+    const version = penVersion();
+    if (!bridge.send({ type: 'broadcast:viewer-pen', sessionId: room.sessionId, viewerPenVersion: version })) {
+      showMessage('画笔设置未发送，请在连接恢复后重试。'); return;
+    }
+    pendingPenVersion = version + 1;
+    // Erase locally on click. Only the server acknowledgement can re-enable drawing.
+    if (version % 2 === 0) applyPen(false);
+    updateState();
+    penTimeout = window.setTimeout(() => { resetPenRequest(); bridge.reconnect(); }, 6000);
+  }
   function updateState(text?: string) {
     if (status) status.textContent = text || (connected
       ? (frameReady ? `正在观看${room?.teacherName || '老师'}的分享` : '正在同步老师画面…') : '连接中断，正在重新连接…');
@@ -187,6 +221,8 @@ export function installBroadcastController(config: LiveShareConfig, bridge: Broa
       teacherStatus = text || (connected ? `正在分享 · ${online}/${total} 位学员在线` : '正在重新连接…');
       bridge.onActiveChange();
     }
+    const hint = overlay?.querySelector('.teacher-broadcast-hint__pen');
+    if (hint) hint.textContent = penEnabled() ? '按住鼠标左键拖动，圈出你的问题' : '老师已关闭学员画笔';
     overlay?.classList.toggle('is-disconnected', !connected);
   }
   function wholeWindowScale() {
@@ -295,7 +331,7 @@ export function installBroadcastController(config: LiveShareConfig, bridge: Broa
     fit();
   }
   function clearRoom(restoreFocus = true) {
-    desktop?.dispose(); desktop = null;
+    resetPenRequest(); desktop?.dispose(); desktop = null;
     presence?.pause(); generation++; adapter?.dispose(); adapter = null; room = null;
     retainedView?.adapter.dispose(); retainedView = null; adapterLoading = false; frameReady = false;
     clearTimeout(frameTimer); frameTimer = 0; frameRetries = 0;
@@ -393,13 +429,18 @@ export function installBroadcastController(config: LiveShareConfig, bridge: Broa
     pending = false; clearTimeout(pendingTimer);
     if (room?.sessionId === next.sessionId && room.pageId === next.pageId && source === teacher && (adapter || adapterLoading) && (connected || teacher)) {
       const restoring = !connected;
-      Object.assign(room, next);
+      acceptPenVersion(next.viewerPenVersion || 0);
+      Object.assign(room, { ...next, viewerPenVersion: penVersion() });
       if (restoring) { setConnected(true); if (!teacher) queueSnapshot(); }
       updateState();
       return;
     }
     const keepView = !teacher && !source && room?.sessionId === next.sessionId && !!overlay;
-    if (keepView) { generation++; retireAdapter(); }
+    if (keepView) {
+      acceptPenVersion(next.viewerPenVersion || 0);
+      next.viewerPenVersion = penVersion();
+      generation++; retireAdapter();
+    }
     else clearRoom();
     source = teacher; room = next; setConnected(true); frameRetries = 0; frameProgress = frameStarted = Date.now(); bridge.onActiveChange();
     if (teacher) { presence?.start(next.sessionId); saveResume(true); closePicker(); document.querySelector<HTMLButtonElement>('[data-assistant-close]')?.click(); }
@@ -413,7 +454,9 @@ export function installBroadcastController(config: LiveShareConfig, bridge: Broa
     const onStatus = (text: string) => { if (generation === version && room === next) adapterStatus(text); };
     const send = (kind: string, data: any) => {
       if (disposed || generation !== version || !connected || room !== next) return false;
-      return bridge.send({ type: 'broadcast:relay', sessionId: next.sessionId, pageId: next.pageId, kind, data });
+      if (!teacher && !penEnabled()) return false;
+      return bridge.send({ type: 'broadcast:relay', sessionId: next.sessionId, pageId: next.pageId, kind, data,
+        ...(!teacher && penVersion() > 0 && { viewerPenVersion: penVersion() }) });
     };
     try {
       const adapters = await (teacher && options.loadSourceAdapters ? options.loadSourceAdapters() : loadAdapters());
@@ -445,7 +488,7 @@ export function installBroadcastController(config: LiveShareConfig, bridge: Broa
       loadFailures = 0;
       // IDE transport starts disconnected even though the mirror/editor adapters
       // start live. Activate the bundle once; repeated room announcements skip it.
-      adapter.setConnected(connected);
+      adapter.setConnected(connected); applyPen(penEnabled());
       const waiting = buffered.splice(0); bufferedBytes = 0; waiting.forEach(receiveRelay);
       if (!teacher || wantsSnapshot) queueSnapshot();
       waitForFrame();
@@ -461,6 +504,8 @@ export function installBroadcastController(config: LiveShareConfig, bridge: Broa
   }
   function receiveRelay(message: any) {
     if (!room || room.mode === 'desktop' || room.sessionId !== message.sessionId || room.pageId !== message.pageId) return;
+    if (message.kind === 'drawing' && message.senderUid !== room.teacherUid
+      && (!penEnabled() || (message.viewerPenVersion || 0) !== penVersion())) return;
     if (message.senderUid === room.teacherUid && message.kind === 'mirror' && /^rrweb(?:-chunk|-batch)?$/.test(message.data?.type)) frameProgress = Date.now();
     if (!adapter) {
       const bytes = JSON.stringify(message).length;
@@ -689,6 +734,7 @@ export function installBroadcastController(config: LiveShareConfig, bridge: Broa
       void begin(message, true);
     }
     if (message.type === 'broadcast:view') void begin(message, false);
+    if (message.type === 'broadcast:viewer-pen' && room?.sessionId === message.sessionId) acceptPenVersion(message.viewerPenVersion);
     if (message.type === 'broadcast:relay') receiveRelay(message);
     if (message.type === 'broadcast:resync' && source && room?.sessionId === message.sessionId && room.pageId === message.pageId) {
       queueSnapshot();
@@ -729,6 +775,9 @@ export function installBroadcastController(config: LiveShareConfig, bridge: Broa
   window.addEventListener('onebyone:lesson-share-start', lessonStart);
   window.addEventListener('onebyone:lesson-share-stop', lessonStop);
   return {
+    toggleViewerDrawing,
+    get viewerDrawingAllowed() { return penEnabled(); },
+    get viewerDrawingBusy() { return !connected || pendingPenVersion !== null; },
     receive, setConnected, wantsConnection, open, showMessage, authenticationLost, stopSharing, pageHide,
     rejectLessonStart(sessionId: string) {
       // Retire an acknowledgement without invoking begin(), even after a

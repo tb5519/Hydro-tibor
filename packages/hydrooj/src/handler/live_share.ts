@@ -58,6 +58,7 @@ export class LiveShareConnectionHandler extends ConnectionHandler {
     private desktopTicketExpiry = 0;
     private lastAuthorization = 0;
     private lastPeerCheck = 0;
+    private lastPresenceCheck = 0;
     private lastLoginCheck = 0;
     private activePageGrant: string;
     private lastGrantRenewal = 0;
@@ -338,6 +339,11 @@ export class LiveShareConnectionHandler extends ConnectionHandler {
         if (payload.type === 'broadcast:relay' && share.transportRetired(payload.sessionId)) return;
         const room = await this.authorizeBroadcast(payload.sessionId);
         if (room.mode === 'desktop') throw new LiveShareError('INVALID_BROADCAST', '这次分享仅传输老师的桌面。');
+        if (payload.type === 'broadcast:viewer-pen') {
+            if (!this.canTeach || broadcast.role(room, this.peer) !== 'teacher') throw new LiveShareError('FORBIDDEN', '只有分享的老师可以设置学员画笔。');
+            await broadcast.toggleViewerPen(room, payload.viewerPenVersion, emitLiveShare);
+            return;
+        }
         if (payload.pageId !== room.pageId) throw new LiveShareError('STALE_PAGE', '老师已切换页面，正在重新同步。');
         if (payload.type === 'broadcast:sync') {
             await broadcast.requestSnapshot(room, emitLiveShare);
@@ -348,8 +354,16 @@ export class LiveShareConnectionHandler extends ConnectionHandler {
             throw new LiveShareError('STALE_PAGE', '请在当前分享的教学页面继续操作。');
         }
         validateBroadcastRelay(isTeacher, payload.kind, payload.data, room.pageId);
+        if (!isTeacher) {
+            // A learner may be connected to a different worker. Never authorize ink from the room cache.
+            const permission = await broadcast.rooms.findOne({ _id: room._id, active: true, pageId: room.pageId },
+                { projection: { viewerPenVersion: 1 } });
+            const version = permission?.viewerPenVersion || 0;
+            if (!permission || version % 2 || version !== (payload.viewerPenVersion ?? 0)) return;
+        }
         const message = { type: 'broadcast:relay', sessionId: room._id, pageId: room.pageId, kind: payload.kind,
             data: payload.kind === 'drawing' ? broadcastDrawing(this.peer.uid, payload.data) : payload.data,
+            ...(!isTeacher && { viewerPenVersion: payload.viewerPenVersion || 0 }),
             senderUid: this.peer.uid, senderName: isTeacher ? room.teacherName : room.viewers.find((v) => v.uid === this.peer.uid)?.name };
         // A full DOM snapshot can span many chunks. Fan out after IPC delivery,
         // not before: sending each chunk 30 times exhausts the shared IPC budget
@@ -391,6 +405,9 @@ export class LiveShareConnectionHandler extends ConnectionHandler {
             }
             if (announce || this.broadcastPaused || (refreshed.mode === 'desktop' && !this.desktopTicketExpiry) || stored.pageId !== refreshed.pageId
                 || stored.viewers.length !== refreshed.viewers.length) await broadcast.notify(refreshed, emitLiveShare);
+            if (previous && refreshed.mode !== 'desktop' && previous.viewerPenVersion !== refreshed.viewerPenVersion) {
+                this.send({ type: 'broadcast:viewer-pen', sessionId: refreshed._id, viewerPenVersion: refreshed.viewerPenVersion || 0 });
+            }
             this.currentBroadcast = refreshed; this.broadcastPaused = false;
         } catch (error) { this.report(error, true); }
         finally { this.checkingBroadcast = false; }
@@ -411,6 +428,14 @@ export class LiveShareConnectionHandler extends ConnectionHandler {
 
     private async refreshConnection(announce: boolean) {
         await this.checkLogin();
+        // Hidden browser tabs can throttle their 20s timer beyond the presence lease.
+        // Ask the still-connected teaching tab for a pulse; only its reply renews it.
+        const now = Date.now();
+        if (this.canTeach && (this.currentBroadcast || this.currentSession)
+            && +this.peer.expiresAt - now < 15_000 && now - this.lastPresenceCheck > 10_000) {
+            this.lastPresenceCheck = now;
+            this.send({ type: 'presence-check' });
+        }
         await this.checkBroadcast(announce);
         if (!this.currentSession && !announce && Date.now() - this.lastDiscovery < 30000) return;
         this.lastDiscovery = Date.now();
@@ -499,9 +524,14 @@ export class LiveShareConnectionHandler extends ConnectionHandler {
                 if (!room || !broadcast.role(room, this.peer)) return;
                 this.broadcastPaused = true; this.lastBroadcastAuthorization = 0;
             } else {
-                if (['broadcast:started', 'broadcast:view', 'broadcast:resync'].includes(message.type)) this.lastBroadcastAuthorization = 0;
+                if (['broadcast:started', 'broadcast:view', 'broadcast:resync', 'broadcast:viewer-pen'].includes(message.type)) this.lastBroadcastAuthorization = 0;
                 const room = await this.authorizeBroadcast(message.sessionId);
                 if (message.pageId && room.pageId !== message.pageId) return;
+                if (['broadcast:started', 'broadcast:view', 'broadcast:viewer-pen'].includes(message.type)) {
+                    this.send({ ...message, viewerPenVersion: room.viewerPenVersion || 0 }); return;
+                }
+                if (message.type === 'broadcast:relay' && message.kind === 'drawing' && message.senderUid !== room.teacherUid
+                    && ((room.viewerPenVersion || 0) % 2 || (message.viewerPenVersion || 0) !== (room.viewerPenVersion || 0))) return;
             }
             this.send(message); return;
         }

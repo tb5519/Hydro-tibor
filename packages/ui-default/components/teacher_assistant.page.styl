@@ -308,3 +308,14 @@ html[data-mantine-color-scheme="dark"] .teacher-assistant
 @media print
   .teacher-assistant
     display: none !important
+
+// Keep management links available while classroom media stays in its original tab.
+html[data-private-teacher-tab]
+  [data-lesson-open],
+  [data-lesson-join],
+  [data-lesson-cancel],
+  [data-voice-call-open],
+  [data-live-share-open],
+  [data-teacher-broadcast-open],
+  [data-teacher-desktop-open]
+    display: none !important

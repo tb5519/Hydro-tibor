@@ -36,6 +36,7 @@ export function attachBroadcastSource(options: CommonOptions & {
       if (!disposed && kind === 'drawing') drawing.receive(data, 'student');
     },
     snapshot() { if (!disposed) { mirror.snapshot(); editors.snapshot?.(); frames.snapshot(); ide.snapshot(); drawing.snapshot(); } },
+    setStudentPenEnabled: drawing.setStudentPenEnabled,
     setConnected(value: boolean) {
       if (disposed) return;
       mirror.setConnected(value); editors.setConnected(value); frames.setConnected(value); drawing.setConnected(value); ide.setConnected(value);
@@ -119,6 +120,7 @@ export function attachBroadcastViewer(options: CommonOptions & {
         else mirror.receive(data);
       }
     },
+    setStudentPenEnabled: drawing.setStudentPenEnabled,
     setConnected(value: boolean) {
       if (disposed) return;
       const restoring = !connected && value;

@@ -412,7 +412,7 @@ export class ShareRateLimit {
         this.bytes = Math.min(2 * 1024 * 1024, this.bytes + elapsed * 1024 * 1024);
         this.controls = Math.min(12, this.controls + elapsed * 2);
         const bytes = Buffer.byteLength(JSON.stringify(payload), 'utf8');
-        const control = ['list', 'start', 'stop', 'switch', 'hello', 'page', 'broadcast:start', 'broadcast:stop', 'broadcast:sync', 'broadcast:desktop-ticket'].includes(payload.type);
+        const control = ['list', 'start', 'stop', 'switch', 'hello', 'page', 'broadcast:start', 'broadcast:stop', 'broadcast:sync', 'broadcast:viewer-pen', 'broadcast:desktop-ticket'].includes(payload.type);
         if (this.events < 1 || this.bytes < bytes || (control && this.controls < 1)) {
             throw new LiveShareError('RATE_LIMIT', '共享操作过于频繁，请稍候。');
         }
@@ -425,6 +425,8 @@ export class ShareRateLimit {
 
 export interface ShareParticipant { uid: number; tabId: string; deviceId: string; domainId: string; name: string }
 export interface ShareConnection {
+    /** Even grants the viewer pen. Advancing the version invalidates all prior student strokes. */
+    viewerPenVersion?: number;
     _id: string; teacherUid: number; teacherTabId: string;
     connectionId?: string; connectionVersion?: number;
 }

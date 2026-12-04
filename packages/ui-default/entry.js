@@ -6,6 +6,7 @@ import { startBackgroundVideoWarmup } from './utils/background-video-warmup';
 import { installAchievementWallReadiness } from './components/achievement_wall';
 import { startAchievementAssetWarmup } from './components/achievement_assets';
 import { startDailyQuizGate } from './components/daily_quiz_gate';
+import { isPrivateTeacherTab } from './components/private_teacher_tab';
 import { attachPlatformPage, installPlatformShell, notifyPlatformPageReady } from './utils/persistent-navigation';
 import { registerPlatformServiceWorker } from './utils/service-worker-registration';
 
@@ -83,6 +84,7 @@ if (process.env.NODE_ENV === 'production' && UiContext.sentry_dsn) {
 document.addEventListener('DOMContentLoaded', async () => {
   Object.assign(window.UiContext, JSON.parse(window.UiContextNew));
   Object.assign(window.UserContext, JSON.parse(window.UserContextNew));
+  if (isPrivateTeacherTab()) document.documentElement.setAttribute('data-private-teacher-tab', '');
   if (communicationHost && installPlatformShell(window)) {
     // No page-specific handlers run in the connection host. Each content document
     // retains its own editor, event handlers and normal browser cleanup lifecycle.

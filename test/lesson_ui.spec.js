@@ -130,14 +130,18 @@ async function fixture(t, options = {}) {
         sessionStorage: window.sessionStorage, AbortController: window.AbortController,
         CustomEvent: window.CustomEvent, Date, Intl,
         setTimeout: window.setTimeout, clearTimeout: window.clearTimeout, setInterval: window.setInterval, clearInterval: window.clearInterval,
-        require(name) { if (name === './media') return { mountLessonMedia() { throw Error('A media factory is required in this test'); } }; throw Error(`Unexpected import ${name}`); },
+        require(name) {
+            if (name === '../private_teacher_tab') return { isPrivateTeacherTab: () => !!options.privateTeacherTab };
+            if (name === './media') return { mountLessonMedia() { throw Error('A media factory is required in this test'); } };
+            throw Error(`Unexpected import ${name}`);
+        },
     });
     const pageDomain = options.pageDomain || 'C0001';
     const config = { enabled: true, uid, canTeach: !options.student, apiUrl: `/d/${pageDomain}/lesson`, socketUrl: `/d/${pageDomain}/lesson/conn`,
         ...(options.notifications ? { inboxUrl: `/d/${pageDomain}/lesson/inbox`, notificationsUrl: `/d/${pageDomain}/lesson/notifications` } : {}) };
     const cleanup = module.exports.installLesson(config, { now: () => clockNow, fetch: fakeFetch,
         pollIntervalMs: 1000000, socketFactory, mediaFactory: (_config, callbacks) => { mediaCallbacks = callbacks; return media; } });
-    t.after(() => { cleanup(); for (const frame of frames) frame.window.close(); window.close(); });
+    t.after(() => { cleanup?.(); for (const frame of frames) frame.window.close(); window.close(); });
     await settle();
     async function advance(milliseconds = 0) {
         clockNow += milliseconds;
@@ -165,6 +169,17 @@ async function fixture(t, options = {}) {
         holdNextInbox: () => { delayInbox = true; }, releaseInbox: () => heldInbox?.(),
         get mediaStarts() { return mediaStarts; }, get mediaStops() { return mediaStops; }, get mediaDisposes() { return mediaDisposes; } };
 }
+
+it('a teacher-only browsing tab never reclaims the original lesson, devices or invitation feed', async t => {
+    const lesson = makeLesson({ status: 'active' });
+    const page = await fixture(t, { privateTeacherTab: true, notifications: true, lessons: [lesson],
+        resumeLessonId: lesson._id, savedHint: { lessonId: lesson._id, mode: 'assist' } });
+    assert.equal(page.cleanup, undefined);
+    assert.equal(page.requests.length, 0);
+    assert.equal(page.sockets.length + page.notificationSockets.length, 0);
+    assert.equal(page.mediaStarts, 0);
+    assert.equal(page.hint.lessonId, lesson._id);
+});
 
 it('an offline learner can be booked in Beijing wall-clock time with no device or socket activity', async t => {
     const f = await fixture(t);

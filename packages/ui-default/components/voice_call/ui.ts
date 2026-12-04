@@ -1,3 +1,4 @@
+import { isPrivateTeacherTab } from '../private_teacher_tab';
 import { VoiceTransport } from './transport';
 import { mountVoiceCallWindow } from './window';
 import { mountVoicePermissionPreview } from './permission_guide';
@@ -24,7 +25,7 @@ export function installVoiceCall(config: VoiceConfig, options: {
   transportFactory?: (config: VoiceConfig, handlers: any) => Transport;
   controllerFactory?: typeof mountVoiceCallWindow;
 } = {}) {
-  if (installed || !config?.enabled || !config.uid || window.top !== window) return installed;
+  if (installed || !config?.enabled || !config.uid || window.top !== window || isPrivateTeacherTab()) return installed;
   let disposed = false;
   let connected = false;
   let replaced = false;
