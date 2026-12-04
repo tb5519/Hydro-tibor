@@ -151,10 +151,12 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     input.value = String(DEFAULT_TEACHER_BEAUTY[key]); input.dataset.lessonBeauty = key;
     input.setAttribute('aria-label', `摄像头${label}`);
     const output = el('output', '', input.value); field.append(input, output); beautyControls.append(field);
-    return { input, output };
+    return { key, input, output };
   };
-  const whitening = beautySlider('美白', 'whitening'); const smoothing = beautySlider('磨皮', 'smoothing');
-  const eyeBrightening = beautySlider('亮眼', 'eyeBrightening');
+  const beautySliders = [
+    beautySlider('美白', 'whitening'), beautySlider('磨皮', 'smoothing'), beautySlider('亮眼', 'eyeBrightening'),
+    beautySlider('红唇', 'lipTint'), beautySlider('红润', 'blush'),
+  ];
   const status = el('p', 'lesson-media__status'); status.dataset.lessonMediaStatus = ''; status.setAttribute('role', 'status');
   const controls = el('div', 'lesson-media__controls');
   const control = (label: string, attribute: string) => {
@@ -785,15 +787,17 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     try {
       beautySettings = normalizeBeautySettings(JSON.parse(win.localStorage.getItem(`onebyone.lesson.beauty.v1:${config.uid}`) || 'null'));
     } catch { beautySettings = { ...DEFAULT_TEACHER_BEAUTY }; }
-    whitening.input.value = String(beautySettings.whitening); whitening.output.textContent = whitening.input.value;
-    smoothing.input.value = String(beautySettings.smoothing); smoothing.output.textContent = smoothing.input.value;
-    eyeBrightening.input.value = String(beautySettings.eyeBrightening); eyeBrightening.output.textContent = eyeBrightening.input.value;
+    for (const { key, input, output } of beautySliders) {
+      input.value = String(beautySettings[key]);
+      output.textContent = input.value;
+    }
   }
+  const hasBeauty = () => beautySliders.some(({ key }) => beautySettings[key] > 0);
   function stopBeauty() {
     beautyProcessor?.dispose(); beautyProcessor = null; beautyPreview = false; beautyFailure = ''; localPreview.hidden = true;
   }
   function localCameraFrame(targetWidth: number): HTMLVideoElement | HTMLCanvasElement {
-    if (!current || config.uid !== current.teacherUid || (!beautySettings.whitening && !beautySettings.smoothing && !beautySettings.eyeBrightening)) {
+    if (!current || config.uid !== current.teacherUid || !hasBeauty()) {
       if (beautyPreview) { beautyPreview = false; render(); }
       return localVideo;
     }
@@ -815,17 +819,16 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     if (filtered !== beautyPreview) { beautyPreview = filtered; render(); }
     return source;
   }
-  const updateBeauty = () => {
-    if (!current || config.uid !== current.teacherUid) return;
-    beautySettings = normalizeBeautySettings({ whitening: Number(whitening.input.value), smoothing: Number(smoothing.input.value), eyeBrightening: Number(eyeBrightening.input.value) });
-    whitening.output.textContent = String(beautySettings.whitening); smoothing.output.textContent = String(beautySettings.smoothing);
-    eyeBrightening.output.textContent = String(beautySettings.eyeBrightening);
-    try { win.localStorage.setItem(`onebyone.lesson.beauty.v1:${config.uid}`, JSON.stringify(beautySettings)); } catch { /* Optional settings. */ }
-    if (!beautySettings.whitening && !beautySettings.smoothing && !beautySettings.eyeBrightening) stopBeauty();
-    render();
-  };
-  whitening.input.addEventListener('input', updateBeauty); smoothing.input.addEventListener('input', updateBeauty);
-  eyeBrightening.input.addEventListener('input', updateBeauty);
+  for (const { key, input, output } of beautySliders) {
+    input.addEventListener('input', () => {
+      if (!current || config.uid !== current.teacherUid) return;
+      beautySettings[key] = input.valueAsNumber;
+      output.textContent = input.value;
+      try { win.localStorage.setItem(`onebyone.lesson.beauty.v1:${config.uid}`, JSON.stringify(beautySettings)); } catch { /* Optional settings. */ }
+      if (!hasBeauty()) stopBeauty();
+      render();
+    });
+  }
 
   function render() {
     if (disposed) return;
@@ -1243,7 +1246,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     const previous = { window: pip, width: pip.outerWidth, height: pip.outerHeight };
     try {
       // Called only from the local icon's user gesture; browsers may deny resizing.
-      pip.resizeBy(0, 120); beautyDesktopSize = previous;
+      pip.resizeBy(0, beautyControls.offsetHeight + 1); beautyDesktopSize = previous;
     } catch { /* The independent panel remains reachable in the scroll area. */ }
   }
   beautyToggle.addEventListener('click', () => {

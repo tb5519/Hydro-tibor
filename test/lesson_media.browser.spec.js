@@ -485,7 +485,7 @@ it('the desktop camera window opens beauty between both pictures and confirms en
     });
     assert.equal(cancelled.collapsed, true); assert.equal(cancelled.expanded, true); assert.equal(cancelled.betweenCameras, true);
     assert.equal(cancelled.footerVisible, true);
-    assert.deepEqual(cancelled.sliders, ['whitening', 'smoothing', 'eyeBrightening']);
+    assert.deepEqual(cancelled.sliders, ['whitening', 'smoothing', 'eyeBrightening', 'lipTint', 'blush']);
     assert.equal(cancelled.dialog, true); assert.equal(cancelled.cancelled, true);
     assert.equal(cancelled.state, 'live'); assert.equal(cancelled.sameWindow, true); assert.equal(cancelled.left, 0);
     await page.evaluate(() => {
@@ -1402,5 +1402,99 @@ for (const { pair, late } of [...screenPairs.map(pair => ({ pair, late: false })
         await actualFrame(student, true);
         await Promise.all(sessions.map(({ page }) => page.evaluate(() => { media.stop(); pc.close(); })));
         assert.deepEqual(sessions.flatMap(s => s.errors), []);
+    });
+}
+
+for (const teacherEngine of process.env.LESSON_MAC_BROWSERS === '1' ? ['chromium', 'webkit'] : ['chromium']) {
+    it(`${teacherEngine}: independent lip tint and blush reach the learner's decoded camera video`, async t => {
+        const engine = teacherEngine === 'webkit' ? await webkit.launch() : browser;
+        if (engine !== browser) t.after(() => engine.close());
+        const teacher = (await fixture(t, { noDocumentPip: true, browser: engine })).page;
+        const student = (await fixture(t, { noDocumentPip: true, uid: 5 })).page;
+        for (const [page, uid, other] of [[teacher, 2, student], [student, 5, teacher]]) {
+            await page.exposeFunction('signalPeer', message => other.evaluate(m => media.receive(m), message));
+            await page.evaluate(uid => {
+                media.dispose();
+                const off = { whitening: 0, smoothing: 0, eyeBrightening: 0, lipTint: 0, blush: 0 };
+                localStorage.setItem('onebyone.lesson.beauty.v1:' + uid, JSON.stringify(off));
+                navigator.mediaDevices.getUserMedia = async constraints => {
+                    if (uid !== 2 || !constraints.video) throw new DOMException('No device', 'NotFoundError');
+                    const canvas = document.createElement('canvas'); canvas.width = 640; canvas.height = 360;
+                    const ctx = canvas.getContext('2d'); ctx.scale(4, 4);
+                    ctx.fillStyle = '#82aad2'; ctx.fillRect(0, 0, 160, 90);
+                    const oval = (x, y, rx, ry, color) => {
+                        ctx.fillStyle = color; ctx.beginPath(); ctx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2); ctx.fill();
+                    };
+                    oval(80, 47, 33, 39, '#c08e73');
+                    for (const x of [66, 94]) {
+                        oval(x, 35, 5.5, 2.5, '#d2d7d7'); oval(x, 35, 1.5, 2.5, '#1c1e20');
+                    }
+                    oval(80, 66, 11, 3.5, '#b46068');
+                    // Identical hues off the face must not receive either effect.
+                    ctx.fillStyle = '#b46068'; ctx.fillRect(10, 48, 9, 9);
+                    ctx.fillStyle = '#c08e73'; ctx.fillRect(10, 60, 9, 9);
+                    const stream = canvas.captureStream(20);
+                    window.cameraTimer = setInterval(() => {
+                        ctx.fillStyle = performance.now() % 200 < 100 ? '#444' : '#555'; ctx.fillRect(0, 0, 2, 2);
+                    }, 50);
+                    return stream;
+                };
+                window.media = LessonMedia.mountLessonMedia({ uid }, { negotiateTransport: true, onLeave() {},
+                    send(message) {
+                        if (message.type === 'av-signal') void signalPeer({ ...message, uid, streamId: 'test-' + uid });
+                        return true;
+                    } });
+                document.querySelector('#join').onclick = () => {
+                    window.joined = media.start(room).then(() => {
+                        media.configureTransport('trtc', { userId: String(uid) }, { avTransport: 'direct', ownStreamId: 'test-' + uid, iceServers: [] });
+                        media.setConnected(true);
+                    });
+                };
+            }, uid);
+            await page.locator('#join').click(); await page.evaluate(() => joined);
+        }
+        await student.evaluate(() => media.receive({ type: 'peer', online: true, streamId: 'test-2' }));
+        await teacher.evaluate(() => media.receive({ type: 'peer', online: true, streamId: 'test-5' }));
+        await student.evaluate(() => {
+            const canvas = document.createElement('canvas'); canvas.width = 160; canvas.height = 90;
+            const ctx = canvas.getContext('2d', { willReadFrequently: true });
+            window.cameraSample = () => {
+                const video = document.querySelector('[data-lesson-direct-camera]');
+                if (video.readyState < 2 || !video.videoWidth) return null;
+                ctx.drawImage(video, 0, 0, 160, 90);
+                const redness = (x, y) => {
+                    const data = ctx.getImageData(x - 1, y - 1, 3, 3).data;
+                    let sum = 0; for (let i = 0; i < data.length; i += 4) sum += data[i] - data[i + 1];
+                    return sum / 9;
+                };
+                return [redness(80, 66), redness(63, 52), redness(97, 52), redness(80, 23), redness(14, 52), redness(14, 64)];
+            };
+        });
+        await student.waitForFunction(() => {
+            const values = cameraSample();
+            return values && Math.abs(values[0] - values[4]) < 4 && Math.abs(values[1] - values[5]) < 4 && values[0] > 65;
+        }, null, { timeout: 15000 });
+        await teacher.locator('[data-lesson-beauty-toggle]').click();
+        for (const [lip, blush] of [[100, 0], [0, 100], [100, 100], [0, 0]]) {
+            await teacher.evaluate(([lipTint, blush]) => {
+                for (const [key, value] of Object.entries({ lipTint, blush })) {
+                    const slider = document.querySelector(`[data-lesson-beauty="${key}"]`);
+                    slider.value = String(value); slider.dispatchEvent(new Event('input', { bubbles: true }));
+                }
+            }, [lip, blush]);
+            await student.waitForFunction(({ lip, blush }) => {
+                const values = cameraSample(); if (!values) return false;
+                const [mouth, left, right, forehead, lipSwatch, skinSwatch] = values;
+                // Compare equal source colors in the same decoded frame. RTC compression and
+                // RGB/YUV conversion can shift the whole palette when a camera track is replaced.
+                const matches = (difference, enabled) => enabled ? difference > 8 : Math.abs(difference) < 5;
+                return matches(mouth - lipSwatch, lip) && matches(left - skinSwatch, blush) && matches(right - skinSwatch, blush)
+                    && Math.abs(forehead - skinSwatch) < 5 && Math.abs(lipSwatch - 84) < 12 && Math.abs(skinSwatch - 50) < 10;
+            }, { lip, blush }, { timeout: 6500 }).catch(async () => {
+                assert.fail(`lip=${lip}, blush=${blush}, received=${await student.evaluate(() => cameraSample())}`);
+            });
+        }
+        await teacher.evaluate(() => { media.stop(); clearInterval(cameraTimer); });
+        await student.evaluate(() => media.stop());
     });
 }

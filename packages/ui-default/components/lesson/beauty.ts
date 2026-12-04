@@ -1,22 +1,26 @@
-export interface CameraBeautySettings { whitening: number; smoothing: number; eyeBrightening: number }
+export interface CameraBeautySettings { whitening: number; smoothing: number; eyeBrightening: number; lipTint: number; blush: number }
 export interface CameraEyeRegion { x: number; y: number; radiusX: number; radiusY: number }
 
-export const DEFAULT_TEACHER_BEAUTY: CameraBeautySettings = { whitening: 20, smoothing: 25, eyeBrightening: 20 };
+export const DEFAULT_TEACHER_BEAUTY: CameraBeautySettings = { whitening: 20, smoothing: 25, eyeBrightening: 20, lipTint: 0, blush: 0 };
 
 export function normalizeBeautySettings(value: unknown): CameraBeautySettings {
   const input = value && typeof value === 'object' ? value as Record<string, unknown> : {};
   const amount = (key: string, fallback: number) => typeof input[key] === 'number' && Number.isFinite(input[key])
     ? Math.max(0, Math.min(100, Math.round(input[key] as number))) : fallback;
-  return { whitening: amount('whitening', 20), smoothing: amount('smoothing', 25), eyeBrightening: amount('eyeBrightening', 20) };
+  return { whitening: amount('whitening', 20), smoothing: amount('smoothing', 25), eyeBrightening: amount('eyeBrightening', 20),
+    lipTint: amount('lipTint', 0), blush: amount('blush', 0) };
 }
 
 
-/** Conservative image-based eye detection, in unmirrored source coordinates.
- * A skin component only proposes a face. Both eyes must independently contain
- * dark detail with achromatic sclera on BOTH sides before any region is used. */
-export function detectCameraEyes(pixels: ArrayLike<number>, width: number, height: number): CameraEyeRegion[] {
+interface FaceBounds { left: number; right: number; top: number; bottom: number; count: number; brightness: number }
+interface CameraFeatures { eyes: CameraEyeRegion[]; lips?: CameraEyeRegion; cheeks: CameraEyeRegion[]; lipThreshold: number }
+const NO_FEATURES: CameraFeatures = { eyes: [], cheeks: [], lipThreshold: 1 };
+
+/** Analyze a small, unmirrored camera frame once for all enabled effects. */
+export function detectCameraFeatures(pixels: ArrayLike<number>, width: number, height: number,
+  findEyes = true, findColor = true): CameraFeatures {
   if (!Number.isInteger(width) || !Number.isInteger(height) || width < 32 || height < 24
-    || width > 192 || height > 144 || pixels.length < width * height * 4) return [];
+    || width > 192 || height > 144 || pixels.length < width * height * 4) return NO_FEATURES;
   const size = width * height;
   const skin = new Uint8Array(size);
   const luminance = new Float32Array(size);
@@ -31,7 +35,7 @@ export function detectCameraEyes(pixels: ArrayLike<number>, width: number, heigh
     white[index] = Number(y > .43 && Math.max(r, g, b) - Math.min(r, g, b) < .14 && !skin[index]);
   }
   const queue = new Int32Array(size);
-  const faces: Array<{ left: number; top: number; right: number; bottom: number; count: number; brightness: number }> = [];
+  const faces: FaceBounds[] = [];
   for (let start = 0; start < size; start++) {
     if (skin[start] !== 1) continue;
     let head = 0; let tail = 1; queue[0] = start; skin[start] = 2;
@@ -50,9 +54,21 @@ export function detectCameraEyes(pixels: ArrayLike<number>, width: number, heigh
       faces.push({ left, top, right, bottom, count: tail, brightness: brightness / tail });
     }
   }
-  faces.sort((a, b) => b.count - a.count);
-  if (faces.length !== 1) return [];
-  const face = faces[0]; const fw = face.right - face.left + 1; const fh = face.bottom - face.top + 1;
+  if (faces.length !== 1) return NO_FEATURES;
+  const face = faces[0];
+  const eyes = findEyes ? locateEyes(width, height, face, skin, luminance, white, queue) : [];
+  if (!findColor) return { ...NO_FEATURES, eyes };
+  return locateFaceColor(pixels, width, height, face, skin, queue, eyes);
+}
+
+/** Require independent dark detail with visible sclera on both sides of both eyes. */
+export function detectCameraEyes(pixels: ArrayLike<number>, width: number, height: number): CameraEyeRegion[] {
+  return detectCameraFeatures(pixels, width, height, true, false).eyes;
+}
+function locateEyes(width: number, height: number, face: FaceBounds, skin: Uint8Array, luminance: Float32Array,
+  white: Uint8Array, queue: Int32Array): CameraEyeRegion[] {
+  const size = width * height;
+  const fw = face.right - face.left + 1; const fh = face.bottom - face.top + 1;
   const top = Math.ceil(face.top + fh * .12); const bottom = Math.floor(face.top + fh * .61);
   const left = Math.ceil(face.left + fw * .10); const right = Math.floor(face.right - fw * .10);
   const dark = new Uint8Array(size);
@@ -120,6 +136,95 @@ export function detectCameraEyes(pixels: ArrayLike<number>, width: number, heigh
   return pairs[0].eyes.map(({ x, y, radiusX, radiusY }) => ({ x, y, radiusX, radiusY }));
 }
 
+/** Lips are pinker than the surrounding skin in camera RGB. Measure that difference
+ * on this face so exposure and skin tone do not imply a fixed lipstick color. */
+function locateFaceColor(pixels: ArrayLike<number>, width: number, height: number, face: FaceBounds,
+  skin: Uint8Array, queue: Int32Array, eyes: CameraEyeRegion[]): CameraFeatures {
+  const fw = face.right - face.left + 1; const fh = face.bottom - face.top + 1;
+  const left = Math.ceil(face.left + .10 * fw); const right = Math.floor(face.right - .10 * fw);
+  const pink = (index: number) => {
+    const p = index * 4;
+    return (pixels[p] + pixels[p + 2] - 2 * pixels[p + 1]) / Math.max(32, pixels[p]);
+  };
+  const bins = new Uint16Array(81);
+  let samples = 0;
+  for (let y = face.top + Math.ceil(.14 * fh); y <= face.bottom - .13 * fh; y += 2) {
+    for (let x = left; x <= right; x += 2) {
+      const index = y * width + x;
+      if (!skin[index]) continue;
+      bins[Math.max(0, Math.min(80, Math.round(pink(index) * 100)))]++;
+      samples++;
+    }
+  }
+  let median = 0; let sum = 0;
+  while (median < 80 && sum + bins[median] < samples / 2) sum += bins[median++];
+  const lipThreshold = median / 100 + .055;
+  const candidates = new Uint8Array(width * height);
+  const top = Math.max(face.top + Math.floor(.44 * fh), eyes.length ? Math.ceil(Math.max(...eyes.map(eye => eye.y)) * height + .12 * fh) : 0);
+  const bottom = Math.floor(face.bottom - .08 * fh);
+  for (let y = top; y <= bottom; y++) for (let x = left; x <= right; x++) {
+    const index = y * width + x; const p = index * 4;
+    if (pink(index) > lipThreshold && pixels[p] > 35 && pixels[p] - pixels[p + 1] > 12 && pixels[p] > pixels[p + 2]) candidates[index] = 1;
+  }
+  let lips: CameraEyeRegion | undefined;
+  let best = 0;
+  for (let y = top; y <= bottom; y++) for (let x = left; x <= right; x++) {
+    const start = y * width + x;
+    if (!candidates[start]) continue;
+    let head = 0; let tail = 1; queue[0] = start; candidates[start] = 0;
+    let x1 = x; let x2 = x; let y1 = y; let y2 = y; let strength = 0;
+    while (head < tail) {
+      const index = queue[head++]; const px = index % width; const py = Math.floor(index / width);
+      x1 = Math.min(x1, px); x2 = Math.max(x2, px); y1 = Math.min(y1, py); y2 = Math.max(y2, py);
+      strength += Math.min(.5, pink(index) - lipThreshold);
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const nx = px + dx; const ny = py + dy; const next = ny * width + nx;
+        if (nx >= left && nx <= right && ny >= top && ny <= bottom && candidates[next]) {
+          candidates[next] = 0; queue[tail++] = next;
+        }
+      }
+    }
+    const w = x2 - x1 + 1; const h = y2 - y1 + 1;
+    if (w < Math.max(4, fw * .12) || w > fw * .60 || h > fh * .25 || w < 1.18 * h
+      || tail < w * h * .30 || strength < tail * .035) continue;
+    const cx = (x1 + x2 + 1) / 2; const cy = (y1 + y2 + 1) / 2;
+    // Confirm the feature is inside facial skin, not a sign, clothing or a background object.
+    const step = Math.max(2, Math.round(h * .55));
+    const sides = [y1 - step, y2 + step].every(py => py >= 0 && py < height
+      && [cx - w / 4, cx, cx + w / 4].filter(px => skin[py * width + Math.floor(px)]).length >= 2);
+    if (sides && strength > best) {
+      best = strength;
+      lips = { x: cx / width, y: cy / height, radiusX: (w * .63 + .5) / width, radiusY: Math.max(h * .75 + .5, w * .19) / height };
+    }
+  }
+  // A mouth is sufficient even with closed eyes. Use a measured eye pair when
+  // glasses, neutral lip color or temporary occlusion make the mouth unreliable.
+  const cheeks: CameraEyeRegion[] = [];
+  if (lips || eyes.length === 2) {
+    const cx = lips ? lips.x * width : (eyes[0].x + eyes[1].x) * width / 2;
+    const cy = lips ? lips.y * height - .22 * fh : (eyes[0].y + eyes[1].y) * height / 2 + .19 * fh;
+    const row = Math.max(0, Math.min(height - 1, Math.round(cy))) * width;
+    // Measure the face at cheek height; hair, a neck or a jacket can enlarge its full bounds.
+    const edge = (direction: number) => {
+      let last = Math.round(cx);
+      for (let px = last; px >= face.left && px <= face.right; px += direction) {
+        if (skin[row + px]) last = px;
+        else if (Math.abs(px - last) > Math.max(2, .035 * fw)) break;
+      }
+      return last;
+    };
+    const cheekLeft = edge(-1); const cheekRight = edge(1); const span = cheekRight - cheekLeft;
+    if (span >= Math.max(11, .3 * fw)) {
+      for (const side of [cheekLeft, cheekRight]) {
+        const px = cx + (side - cx) * .56;
+        if (skin[row + Math.round(px)]) cheeks.push({ x: px / width, y: cy / height, radiusX: Math.max(2, Math.abs(side - cx) * .49) / width,
+          radiusY: Math.max(2, span * .18) / height });
+      }
+    }
+  }
+  return { eyes, cheeks, lips, lipThreshold };
+}
+
 const VERTEX_SHADER = `
 attribute vec2 a_position;
 varying vec2 v_uv;
@@ -143,6 +248,12 @@ uniform float u_smoothing_range;
 uniform float u_eye_brightening;
 uniform vec4 u_eye_left;
 uniform vec4 u_eye_right;
+uniform float u_lip_tint;
+uniform float u_blush;
+uniform float u_lip_threshold;
+uniform vec4 u_lips;
+uniform vec4 u_cheek_left;
+uniform vec4 u_cheek_right;
 varying vec2 v_uv;
 
 float skinMask(vec3 color) {
@@ -170,6 +281,11 @@ void addSample(vec2 offset, float radius, float spatialWeight, vec3 center, inou
 float eyeMask(vec4 eye) {
   vec2 offset = (v_uv - eye.xy) / max(eye.zw, vec2(0.0001));
   return 1.0 - smoothstep(0.50, 1.0, dot(offset, offset));
+}
+
+float cheekMask(vec4 cheek) {
+  vec2 offset = (v_uv - cheek.xy) / max(cheek.zw, vec2(0.0001));
+  return 1.0 - smoothstep(0.0, 1.0, dot(offset, offset));
 }
 
 void main() {
@@ -205,11 +321,24 @@ void main() {
     float eyes = max(eyeMask(u_eye_left), eyeMask(u_eye_right));
     color += (vec3(1.0) - color) * (0.40 * u_eye_brightening * sclera * eyes);
   }
+  if (u_lip_tint > 0.0) {
+    float pink = (center.r + center.b - 2.0 * center.g) / max(0.125, center.r);
+    float pigment = smoothstep(u_lip_threshold - 0.02, u_lip_threshold + 0.075, pink)
+      * smoothstep(0.035, 0.10, center.r - center.g) * smoothstep(0.085, 0.20, center.r);
+    color += u_lip_tint * eyeMask(u_lips) * pigment
+      * vec3(0.24 * (1.0 - color.r), -0.25 * color.g, -0.16 * color.b);
+  }
+  if (u_blush > 0.0) {
+    float cheeks = max(cheekMask(u_cheek_left), cheekMask(u_cheek_right));
+    color += u_blush * cheeks * mask
+      * vec3(0.30 * (1.0 - color.r), -0.12 * color.g, -0.055 * color.b);
+  }
   gl_FragColor = vec4(clamp(color, 0.0, 1.0), 1.0);
 }`;
 
 const RAW_STATUS = '摄像头美颜暂不可用，当前使用原画。';
 const EYE_STATUS = '正在寻找双眼，识别后自动启用亮眼。';
+const FACE_STATUS = '正在定位面部，识别后自动调节气色。';
 interface BeautyOptions { now?: () => number; createAnalysisCanvas?: () => HTMLCanvasElement }
 
 /** The caller displays and encodes this same GPU canvas; no CPU pixel pass is needed. */
@@ -222,7 +351,9 @@ export function createTeacherCameraBeauty(canvas: HTMLCanvasElement, onStatus?: 
   let uniforms: { image: WebGLUniformLocation; texel: WebGLUniformLocation;
     whitening: WebGLUniformLocation; smoothing: WebGLUniformLocation;
     smoothingRadius: WebGLUniformLocation; smoothingRange: WebGLUniformLocation;
-    eyeBrightening: WebGLUniformLocation; eyeLeft: WebGLUniformLocation; eyeRight: WebGLUniformLocation } | null = null;
+    eyeBrightening: WebGLUniformLocation; eyeLeft: WebGLUniformLocation; eyeRight: WebGLUniformLocation;
+    lipTint: WebGLUniformLocation; blush: WebGLUniformLocation; lipThreshold: WebGLUniformLocation;
+    lips: WebGLUniformLocation; cheekLeft: WebGLUniformLocation; cheekRight: WebGLUniformLocation } | null = null;
   let disposed = false;
   let failed = false;
   let lost = false;
@@ -230,47 +361,50 @@ export function createTeacherCameraBeauty(canvas: HTMLCanvasElement, onStatus?: 
   let analysisCanvas: HTMLCanvasElement | null = null;
   let analysisContext: CanvasRenderingContext2D | null = null;
   let lastDetectionAt = -Infinity;
-  let trackedEyes: CameraEyeRegion[] = [];
+  let features: CameraFeatures = NO_FEATURES;
+  let trackingColor = false; let trackingEyes = false;
   let trackedSource: HTMLVideoElement | null = null;
   let trackedWidth = 0; let trackedHeight = 0;
   let trackedStream: HTMLVideoElement['srcObject'] | undefined;
   let trackedTime = -1;
   const clock = options.now || (() => typeof performance !== 'undefined' ? performance.now() : Date.now());
-  const clearEyes = () => { trackedEyes = []; lastDetectionAt = -Infinity; };
-  function currentEyes(source: HTMLVideoElement, enabled: boolean) {
-    if (!enabled) { clearEyes(); return []; }
+  const clearFeatures = () => { features = NO_FEATURES; lastDetectionAt = -Infinity; };
+  function currentFeatures(source: HTMLVideoElement, findEyes: boolean, findColor: boolean) {
+    if (!findEyes && !findColor) { clearFeatures(); return NO_FEATURES; }
     if (source !== trackedSource || source.videoWidth !== trackedWidth || source.videoHeight !== trackedHeight
-      || source.srcObject !== trackedStream || (Number.isFinite(source.currentTime) && source.currentTime < trackedTime)) {
-      clearEyes(); trackedSource = source; trackedWidth = source.videoWidth; trackedHeight = source.videoHeight; trackedStream = source.srcObject;
+      || source.srcObject !== trackedStream || (Number.isFinite(source.currentTime) && source.currentTime < trackedTime)
+      || trackingColor !== findColor || trackingEyes !== findEyes) {
+      clearFeatures(); trackedSource = source; trackedWidth = source.videoWidth; trackedHeight = source.videoHeight;
+      trackedStream = source.srcObject; trackingColor = findColor; trackingEyes = findEyes;
     }
     if (Number.isFinite(source.currentTime)) trackedTime = source.currentTime;
     const at = clock();
-    if (!Number.isFinite(at)) { clearEyes(); return []; }
-    if (at - lastDetectionAt < 0) clearEyes();
-    if (at - lastDetectionAt < 250) return at - lastDetectionAt <= 350 ? trackedEyes : [];
+    if (!Number.isFinite(at)) { clearFeatures(); return NO_FEATURES; }
+    if (at < lastDetectionAt) clearFeatures();
+    if (at - lastDetectionAt < (findColor ? 150 : 250)) return features;
     lastDetectionAt = at;
+    features = NO_FEATURES;
     try {
       if (!analysisCanvas) {
         analysisCanvas = options.createAnalysisCanvas?.() || canvas.ownerDocument?.createElement('canvas') || null;
-        if (!analysisCanvas) return [];
+        if (!analysisCanvas) return features;
         analysisContext = analysisCanvas.getContext('2d', { willReadFrequently: true });
       }
-      if (!analysisContext) { trackedEyes = []; return []; }
+      if (!analysisContext) return features;
       const scale = Math.min(160 / source.videoWidth, 120 / source.videoHeight);
       const width = Math.round(source.videoWidth * scale);
       const height = Math.round(source.videoHeight * scale);
-      if (width < 32 || height < 24) { trackedEyes = []; return []; }
+      if (width < 32 || height < 24) return features;
       if (analysisCanvas.width !== width) analysisCanvas.width = width;
       if (analysisCanvas.height !== height) analysisCanvas.height = height;
       analysisContext.drawImage(source, 0, 0, width, height);
-      trackedEyes = detectCameraEyes(analysisContext.getImageData(0, 0, width, height).data, width, height);
-      return trackedEyes;
-    } catch { trackedEyes = []; return []; }
+      features = detectCameraFeatures(analysisContext.getImageData(0, 0, width, height).data, width, height, findEyes, findColor);
+    } catch { /* Leave the camera untouched when local detection is unavailable. */ }
+    return features;
   }
-  function setEyeUniform(location: WebGLUniformLocation, eye?: CameraEyeRegion) {
-    gl!.uniform4f(location, eye?.x || 0, eye ? 1 - eye.y : 0, eye?.radiusX || .0001, eye?.radiusY || .0001);
+  function setRegionUniform(location: WebGLUniformLocation, region?: CameraEyeRegion) {
+    gl!.uniform4f(location, region?.x || 0, region ? 1 - region.y : 0, region?.radiusX || .0001, region?.radiusY || .0001);
   }
-
 
   function status(message: string) {
     if (message === lastStatus || disposed) return;
@@ -331,18 +465,20 @@ export function createTeacherCameraBeauty(canvas: HTMLCanvasElement, onStatus?: 
       uniforms = { image: uniform('u_image'), texel: uniform('u_texel'),
         whitening: uniform('u_whitening'), smoothing: uniform('u_smoothing'),
         smoothingRadius: uniform('u_smoothing_radius'), smoothingRange: uniform('u_smoothing_range'),
-        eyeBrightening: uniform('u_eye_brightening'), eyeLeft: uniform('u_eye_left'), eyeRight: uniform('u_eye_right') };
+        eyeBrightening: uniform('u_eye_brightening'), eyeLeft: uniform('u_eye_left'), eyeRight: uniform('u_eye_right'),
+        lipTint: uniform('u_lip_tint'), blush: uniform('u_blush'), lipThreshold: uniform('u_lip_threshold'),
+        lips: uniform('u_lips'), cheekLeft: uniform('u_cheek_left'), cheekRight: uniform('u_cheek_right') };
       gl.uniform1i(uniforms.image, 0); status('');
       return true;
     } catch { fail(); return false; }
   }
   const contextLost = (event: Event) => {
     if (disposed) return;
-    event.preventDefault(); lost = true; clearEyes(); releaseResources(); status(RAW_STATUS);
+    event.preventDefault(); lost = true; clearFeatures(); releaseResources(); status(RAW_STATUS);
   };
   const contextRestored = () => {
     if (disposed) return;
-    releaseResources(); gl = null; clearEyes(); lost = false; failed = false;
+    releaseResources(); gl = null; clearFeatures(); lost = false; failed = false;
   };
   canvas.addEventListener('webglcontextlost', contextLost);
   canvas.addEventListener('webglcontextrestored', contextRestored);
@@ -351,16 +487,21 @@ export function createTeacherCameraBeauty(canvas: HTMLCanvasElement, onStatus?: 
     process(source: HTMLVideoElement, settings: CameraBeautySettings, targetWidth = 960): HTMLVideoElement | HTMLCanvasElement {
       const value = normalizeBeautySettings(settings);
       if (disposed) return source;
-      if (!value.whitening && !value.smoothing && !value.eyeBrightening) { clearEyes(); status(''); return source; }
+      if (!value.whitening && !value.smoothing && !value.eyeBrightening && !value.lipTint && !value.blush) { clearFeatures(); status(''); return source; }
       if (!Number.isFinite(source.videoWidth) || !Number.isFinite(source.videoHeight)
-        || source.videoWidth <= 0 || source.videoHeight <= 0) { clearEyes(); return source; }
+        || source.videoWidth <= 0 || source.videoHeight <= 0) { clearFeatures(); return source; }
       if (failed || lost || (gl && gl.isContextLost())) {
         if (!failed && !lost) lost = true;
         status(RAW_STATUS);
         return source;
       }
-      const eyes = currentEyes(source, value.eyeBrightening > 0);
-      if (!value.whitening && !value.smoothing && eyes.length !== 2) { status(EYE_STATUS); return source; }
+      const findColor = value.lipTint > 0 || value.blush > 0;
+      const observed = currentFeatures(source, value.eyeBrightening > 0 || value.blush > 0, findColor);
+      const eyeAmount = observed.eyes.length === 2 ? value.eyeBrightening : 0;
+      const lipAmount = observed.lips ? value.lipTint : 0;
+      const blushAmount = observed.cheeks.length ? value.blush : 0;
+      const message = findColor && !blushAmount && !lipAmount ? FACE_STATUS : value.eyeBrightening && !eyeAmount ? EYE_STATUS : '';
+      if (!value.whitening && !value.smoothing && !eyeAmount && !lipAmount && !blushAmount) { status(message); return source; }
       const scale = Math.min(1, targetWidth / source.videoWidth, targetWidth * 9 / 16 / source.videoHeight);
       const width = Math.max(1, Math.floor(source.videoWidth * scale));
       const height = Math.max(1, Math.floor(source.videoHeight * scale));
@@ -380,13 +521,16 @@ export function createTeacherCameraBeauty(canvas: HTMLCanvasElement, onStatus?: 
         gl.uniform1f(uniforms.smoothing, .96 * smoothingResponse);
         gl.uniform2f(uniforms.smoothingRadius, 1.3 + 1.7 * smoothingResponse, 3 + 6 * smoothingResponse);
         gl.uniform1f(uniforms.smoothingRange, 70 - 52 * smoothingResponse);
-        gl.uniform1f(uniforms.eyeBrightening, eyes.length === 2 ? value.eyeBrightening / 100 : 0);
-        setEyeUniform(uniforms.eyeLeft, eyes[0]); setEyeUniform(uniforms.eyeRight, eyes[1]);
+        gl.uniform1f(uniforms.eyeBrightening, eyeAmount / 100);
+        setRegionUniform(uniforms.eyeLeft, observed.eyes[0]); setRegionUniform(uniforms.eyeRight, observed.eyes[1]);
+        gl.uniform1f(uniforms.lipTint, lipAmount / 100); gl.uniform1f(uniforms.blush, blushAmount / 100);
+        gl.uniform1f(uniforms.lipThreshold, observed.lipThreshold); setRegionUniform(uniforms.lips, observed.lips);
+        setRegionUniform(uniforms.cheekLeft, observed.cheeks[0]); setRegionUniform(uniforms.cheekRight, observed.cheeks[1]);
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
         // WebGL reports upload/draw faults through its error queue as well as
         // exceptions. A failed GPU frame must never replace the raw camera.
         if (gl.getError() !== gl.NO_ERROR) { fail(); return source; }
-        status(value.eyeBrightening && eyes.length !== 2 ? EYE_STATUS : '');
+        status(message);
         return canvas;
       } catch { fail(); return source; }
     },
@@ -395,7 +539,7 @@ export function createTeacherCameraBeauty(canvas: HTMLCanvasElement, onStatus?: 
       disposed = true;
       canvas.removeEventListener('webglcontextlost', contextLost);
       canvas.removeEventListener('webglcontextrestored', contextRestored);
-      releaseResources(); gl = null; clearEyes(); trackedSource = null;
+      releaseResources(); gl = null; clearFeatures(); trackedSource = null;
       if (analysisCanvas) { analysisCanvas.width = 0; analysisCanvas.height = 0; }
       analysisContext = null; analysisCanvas = null;
       canvas.width = 0; canvas.height = 0;

@@ -10,7 +10,7 @@ const moduleValue = { exports: {} };
 vm.runInNewContext(transformSync(fs.readFileSync(file, 'utf8'), { loader: 'ts', format: 'cjs' }).code, {
     module: moduleValue, exports: moduleValue.exports, Float32Array,
 });
-const { createTeacherCameraBeauty, normalizeBeautySettings, DEFAULT_TEACHER_BEAUTY, detectCameraEyes } = moduleValue.exports;
+const { createTeacherCameraBeauty, normalizeBeautySettings, DEFAULT_TEACHER_BEAUTY, detectCameraEyes, detectCameraFeatures } = moduleValue.exports;
 const frame = (width = 1280, height = 720) => ({ videoWidth: width, videoHeight: height });
 const plain = value => JSON.parse(JSON.stringify(value));
 
@@ -71,13 +71,17 @@ it('uses the selected camera width for a compact preview and retains full detail
 });
 
 it('normalizes persisted slider values without trusting malformed or non-finite values', () => {
-    assert.deepEqual(plain(DEFAULT_TEACHER_BEAUTY), { whitening: 20, smoothing: 25, eyeBrightening: 20 });
+    const defaults = { whitening: 20, smoothing: 25, eyeBrightening: 20, lipTint: 0, blush: 0 };
+    assert.deepEqual(plain(DEFAULT_TEACHER_BEAUTY), defaults);
     for (const value of [undefined, null, false, '90', [], {}]) {
-        assert.deepEqual(plain(normalizeBeautySettings(value)), { whitening: 20, smoothing: 25, eyeBrightening: 20 });
+        assert.deepEqual(plain(normalizeBeautySettings(value)), defaults);
     }
-    assert.deepEqual(plain(normalizeBeautySettings({ whitening: -10, smoothing: 170 })), { whitening: 0, smoothing: 100, eyeBrightening: 20 });
-    assert.deepEqual(plain(normalizeBeautySettings({ whitening: 33.6, smoothing: 0 })), { whitening: 34, smoothing: 0, eyeBrightening: 20 });
-    assert.deepEqual(plain(normalizeBeautySettings({ whitening: Infinity, smoothing: '100' })), { whitening: 20, smoothing: 25, eyeBrightening: 20 });
+    const normalize = value => plain(normalizeBeautySettings(value));
+    assert.deepEqual(normalize({ whitening: -10, smoothing: 170 }), { ...defaults, whitening: 0, smoothing: 100 });
+    assert.deepEqual(normalize({ whitening: 33.6, smoothing: 0 }), { ...defaults, whitening: 34, smoothing: 0 });
+    assert.deepEqual(normalize({ whitening: Infinity, smoothing: '100', lipTint: NaN, blush: '45' }), defaults);
+    assert.deepEqual(normalize({ lipTint: 142, blush: -1 }), { ...defaults, lipTint: 100, blush: 0 });
+    assert.deepEqual(normalize({ lipTint: 29.6, blush: 64.9 }), { ...defaults, lipTint: 30, blush: 65 });
 });
 
 it('disabled effects and a camera awaiting metadata return the original frame without allocating GPU resources', () => {
@@ -220,7 +224,7 @@ it('an error in the status UI never prevents fallback camera frames', () => {
     f.processor.dispose();
 });
 
-function facePixels({ closed = false, oneEye = false, multiFace = false, lashes = false } = {}) {
+function facePixels({ closed = false, oneEye = false, multiFace = false, lashes = false, lips = false } = {}) {
     const width = 160; const height = 90;
     const data = new Uint8ClampedArray(width * height * 4);
     const paint = (x, y, r, g, b) => { const i = (y * width + x) * 4; data.set([r, g, b, 255], i); };
@@ -228,6 +232,11 @@ function facePixels({ closed = false, oneEye = false, multiFace = false, lashes 
     const face = (cx, cy, rx, ry) => {
         for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
             if (((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2 < 1) paint(x, y, 192, 142, 115);
+        }
+        if (lips) {
+            for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+                if (((x - cx) / (rx * .32)) ** 2 + ((y - cy - ry * .48) / (ry * .09)) ** 2 < 1) paint(x, y, 180, 96, 104);
+            }
         }
         for (const [eyeIndex, ex] of [cx - rx * .43, cx + rx * .43].entries()) {
             if (oneEye && eyeIndex) continue;
@@ -258,6 +267,24 @@ it('locates observed paired sclera and dark pupils rather than lighting a fixed 
     }
     assert.deepEqual(plain(detectCameraEyes(new Uint8Array(0), 160, 90)), []);
     assert.deepEqual(plain(detectCameraEyes(image.data, 1920, 1080)), []);
+});
+
+it('locates lips and both cheeks on a single face, including when the eyes close', () => {
+    const detect = options => {
+        const { data, width, height } = facePixels(options);
+        return plain(detectCameraFeatures(data, width, height));
+    };
+    for (const closed of [false, true]) {
+        const { lips, cheeks } = detect({ lips: true, closed });
+        assert.ok(lips && Math.abs(lips.x * 160 - 80) < 3 && Math.abs(lips.y * 90 - 66) < 3);
+        assert.equal(cheeks.length, 2);
+        assert(cheeks[0].x < lips.x && cheeks[1].x > lips.x);
+        assert(cheeks.every(cheek => cheek.y < lips.y && cheek.y * 90 > 35));
+    }
+    const noMouth = detect({ lips: false });
+    assert(!noMouth.lips, 'skin alone must never be tinted as lips');
+    const ambiguous = detect({ lips: true, multiFace: true });
+    assert(!ambiguous.lips); assert.deepEqual(ambiguous.cheeks, []);
 });
 
 it('only enables the eye shader with fresh paired detections and converts top-origin regions to GPU coordinates', () => {

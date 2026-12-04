@@ -782,6 +782,8 @@ it('teacher beauty uses one processed frame for preview and outgoing video and s
     assert.equal(f.root.querySelector('[data-lesson-beauty="whitening"]').value, '20');
     assert.equal(f.root.querySelector('[data-lesson-beauty="smoothing"]').value, '25');
     assert.equal(f.root.querySelector('[data-lesson-beauty="eyeBrightening"]').value, '20');
+    assert.equal(group.querySelector('[aria-label="摄像头红唇"]').value, '0');
+    assert.equal(group.querySelector('[aria-label="摄像头红润"]').value, '0');
     group.dispatchEvent(new f.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     assert.equal(group.hidden, true); assert.equal(toggle.getAttribute('aria-expanded'), 'false');
     f.advance(33);
@@ -811,11 +813,12 @@ it('beauty expansion grows the desktop window from a user click and collapsing r
     await f.media.start(lesson); f.media.setConnected(true); await tick();
     const toggle = f.root.querySelector('[data-lesson-beauty-toggle]'); const group = f.root.querySelector('[aria-label="老师摄像头美颜"]');
     assert.equal(group.hidden, true); assert.equal(resizes.length, 0);
-    toggle.click(); assert.equal(height, 540); assert.equal(group.hidden, false);
+    Object.defineProperty(group, 'offsetHeight', { get: () => group.hidden ? 0 : 161 });
+    toggle.click(); assert.equal(height, 582); assert.equal(group.hidden, false);
     f.media.setConnected(false); f.media.setConnected(true);
     assert.equal(resizes.length, 1, 'network recovery never resizes a permitted desktop window');
     toggle.click(); assert.equal(height, 420); assert.equal(group.hidden, true);
-    assert.deepEqual(resizes, [['by', 0, 120], ['to', 260, 420]]);
+    assert.deepEqual(resizes, [['by', 0, 162], ['to', 260, 420]]);
     assert.equal(f.captures.length, 1); assert.equal(f.streams[0].track.readyState, 'live');
 });
 
@@ -851,30 +854,45 @@ it('student cameras have no beauty controls or processing and cannot save teache
     assert.equal(f.window.localStorage.getItem(`onebyone.lesson.beauty.v1:${lesson.studentUid}`), null);
 });
 
-it('teacher beauty sliders persist by account and zeroing all three restores unprocessed preview and video', async (t) => {
-    const f = fixture(t, { filteredBeauty: true, manualClock: true });
+it('teacher beauty sliders restore old settings and persist independent lip and cheek strengths by account', async (t) => {
+    const key = `onebyone.lesson.beauty.v1:${lesson.teacherUid}`;
+    const oldSettings = { whitening: 60, smoothing: 45, eyeBrightening: 70 };
+    const f = fixture(t, { filteredBeauty: true, manualClock: true, storage: { [key]: JSON.stringify(oldSettings) } });
     await f.media.start(lesson); f.media.setConnected(true);
     const change = (key, value) => {
         const input = f.root.querySelector(`[data-lesson-beauty="${key}"]`);
         input.value = String(value); input.dispatchEvent(new f.window.Event('input'));
     };
-    change('whitening', 60); change('smoothing', 45); change('eyeBrightening', 70); f.advance(40);
+    assert.equal(f.root.querySelector('[data-lesson-beauty="lipTint"]').value, '0');
+    assert.equal(f.root.querySelector('[data-lesson-beauty="blush"]').value, '0');
+    change('lipTint', 42); change('blush', 38); f.advance(40);
     const processor = f.beautyInstances[0];
-    assert.deepEqual(processor.calls.at(-1).settings, { whitening: 60, smoothing: 45, eyeBrightening: 70 });
-    const key = `onebyone.lesson.beauty.v1:${lesson.teacherUid}`;
+    const expected = { ...oldSettings, lipTint: 42, blush: 38 };
+    assert.deepEqual(processor.calls.at(-1).settings, expected);
     const saved = f.window.localStorage.getItem(key);
-    assert.deepEqual(JSON.parse(saved), { whitening: 60, smoothing: 45, eyeBrightening: 70 });
+    assert.deepEqual(JSON.parse(saved), expected);
     const recovered = fixture(t, { storage: { [key]: saved } }); await recovered.media.start(lesson);
-    assert.equal(recovered.root.querySelector('[data-lesson-beauty="whitening"]').value, '60');
-    assert.equal(recovered.root.querySelector('[data-lesson-beauty="smoothing"]').value, '45');
-    assert.equal(recovered.root.querySelector('[data-lesson-beauty="eyeBrightening"]').value, '70');
+    for (const [setting, value] of Object.entries(expected)) {
+        const input = recovered.root.querySelector(`[data-lesson-beauty="${setting}"]`);
+        assert.equal(input.value, String(value));
+        assert.equal(input.parentElement.querySelector('output').textContent, String(value));
+    }
     const other = fixture(t, { uid: 3, storage: { [key]: saved } });
     await other.media.start({ ...lesson, teacherUid: 3 });
     assert.equal(other.root.querySelector('[data-lesson-beauty="whitening"]').value, '20');
+    assert.equal(other.root.querySelector('[data-lesson-beauty="lipTint"]').value, '0');
+    assert.equal(other.root.querySelector('[data-lesson-beauty="blush"]').value, '0');
+    change('lipTint', 0); change('blush', 0);
     change('whitening', 0); change('smoothing', 0); f.advance(40);
     assert.equal(processor.disposed, 0, 'eye brightening alone continues through the shared processed source');
     assert.equal(processor.calls.at(-1).settings.eyeBrightening, 70);
-    change('eyeBrightening', 0); f.advance(40);
+    change('lipTint', 80); change('eyeBrightening', 0); f.advance(40);
+    assert.equal(processor.calls.at(-1).settings.lipTint, 80);
+    assert.equal(f.draws.at(-1)[0], processor.canvas, 'lip tint alone is sent to the learner');
+    change('blush', 65); change('lipTint', 0); f.advance(40);
+    assert.equal(processor.calls.at(-1).settings.blush, 65);
+    assert.equal(f.draws.at(-1)[0], processor.canvas, 'blush alone is sent to the learner');
+    change('blush', 0); f.advance(40);
     assert.equal(processor.disposed, 1); assert.equal(f.beautyInstances.length, 1);
     assert.equal(f.root.querySelector('[data-lesson-local-preview]').hidden, true);
     assert.equal(f.root.querySelector('[data-lesson-local-video]').hidden, false);
