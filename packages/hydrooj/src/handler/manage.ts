@@ -19,7 +19,6 @@ import { beijingDay, defaultPolicy, parsePolicy } from '../lib/daily_quiz';
 import { withDomainMembershipRemoval } from '../lib/domain_membership';
 import { isScratchDomain } from '../lib/domain_type';
 import { isMediaCacheRequest, setMediaCacheHeaders } from '../lib/media_cache';
-import { trainingDomainSelection } from '../lib/training_dashboard';
 import { presentOpeningMessage, updateOpeningMessage } from '../lib/opening_message';
 import {
     bindPointLotteryBadgePrizes, buildPointLotteryConfigFromForm, ensureGlobalPointLotteryState,
@@ -34,7 +33,6 @@ import {
 import { Logger } from '../logger';
 import { BUILTIN_ROLES, PERM, PRIV, STATUS } from '../model/builtin';
 import { classFlowDeliveryFields } from '../model/classflow_delivery';
-import * as classTime from '../model/class_time';
 import * as dailyQuiz from '../model/daily_quiz';
 import * as document from '../model/document';
 import domain from '../model/domain';
@@ -177,55 +175,11 @@ class SystemTrainingDashboardHandler extends Handler {
         this.response.addHeader('Vary', 'Cookie, Authorization');
     }
 
-    async showClassIntegration(issued?: { token: string, status: Awaited<ReturnType<typeof classTime.tokenStatus>> }) {
-        const scope = await this.dashboardScope();
-        const [dashboard, status] = await Promise.all([
-            loadTrainingDashboard(this, new Date(), scope),
-            issued?.status || classTime.tokenStatus(this.user._id, scope.workspaceId),
-        ]);
-        const endpoint = this.url('training_time_classes', { domainId: this.domain._id });
-        dashboard.integration = {
-            // Koa's origin is the optional incoming Origin header, absent on normal navigation.
-            url: new URL(endpoint, `${this.context.protocol}://${this.request.host}`).toString(),
-            manageUrl: this.url('manage_training_dashboard', { query: dashboard.currentQuery }), domains: scope.domains,
-            status: { ...status, expiresLabel: status.expiresAt ? moment(status.expiresAt).tz('Asia/Shanghai').format('YYYY-MM-DD HH:mm') : '' },
-            token: issued?.token || '',
-        };
+    async get() {
+        const dashboard = await loadTrainingDashboard(this, new Date(), await this.dashboardScope());
         this.response.template = this.request.headers['x-training-dashboard'] === 'fragment'
             ? 'partials/training_dashboard_view.html' : 'manage_training_dashboard.html';
         this.response.body = { dashboard };
-    }
-
-    async get() {
-        await this.showClassIntegration();
-    }
-
-    verifyClassTokenOrigin() {
-        const source = this.request.headers.origin || this.request.headers.referer;
-        try {
-            if (typeof source !== 'string' || new URL(source).host !== this.request.host) throw new CsrfTokenError();
-        } catch { throw new CsrfTokenError(); }
-    }
-
-    async postIssueClassToken() {
-        this.verifyClassTokenOrigin();
-        await this.limitRate('class_time_token', 60, 10);
-        const scope = await this.dashboardScope();
-        const raw = this.request.body.domains;
-        if (!raw || (Array.isArray(raw) && !raw.length)) throw new ValidationError('请选择需要同步的课堂');
-        let selection: ReturnType<typeof trainingDomainSelection>;
-        try { selection = trainingDomainSelection(raw, scope.domains.map((item) => item.id)); } catch { throw new ValidationError('domains'); }
-        const configured = { ...scope, domains: scope.domains.filter((item) => selection.ids.includes(item.id)) };
-        const issued = await classTime.issueToken(configured, this.user._id);
-        await this.showClassIntegration(issued);
-    }
-
-    async postRevokeClassToken() {
-        this.verifyClassTokenOrigin();
-        await this.limitRate('class_time_token', 60, 10);
-        const scope = await this.dashboardScope();
-        await classTime.revokeToken(this.user._id, scope.workspaceId);
-        await this.showClassIntegration();
     }
 }
 

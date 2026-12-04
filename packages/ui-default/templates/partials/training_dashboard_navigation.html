@@ -4,29 +4,6 @@
   if (!root || root.dataset.initialized) return;
   root.dataset.initialized = '1';
 
-  function bindIntegration(root) {
-    if (!root) return;
-    var tokenForm = root.querySelector('[data-class-token-form]');
-    if (tokenForm) {
-      var tokenDomains = Array.prototype.slice.call(tokenForm.querySelectorAll('input[name=domains]'));
-      tokenDomains.forEach(function (item) { item.addEventListener('change', function () { if (tokenDomains[0]) tokenDomains[0].setCustomValidity(''); }); });
-      tokenForm.addEventListener('submit', function (event) {
-        if (!tokenDomains.some(function (item) { return item.checked; })) {
-          event.preventDefault();
-          if (tokenDomains[0]) { tokenDomains[0].setCustomValidity('请至少选择一个允许同步的课堂'); tokenDomains[0].reportValidity(); }
-        }
-      });
-    }
-    var copyToken = root.querySelector('[data-copy-class-token]');
-    if (copyToken) copyToken.addEventListener('click', function () {
-      var token = root.querySelector('#training-class-token');
-      var status = root.querySelector('[data-copy-class-status]');
-      token.focus(); token.select();
-      if (!navigator.clipboard || !navigator.clipboard.writeText) { status.textContent = '已选中，请复制并妥善保存'; return; }
-      navigator.clipboard.writeText(token.value).then(function () { status.textContent = '已复制'; }, function () { status.textContent = '已选中，请手动复制'; });
-    });
-  }
-
   var narrow;
   function updateRoster(width, keepOpen) {
     if (!width || (keepOpen === undefined && narrow === (width <= 690))) return;
@@ -58,7 +35,6 @@
         if (!filter.querySelector('[data-training-domain]:checked')) filter.querySelector('[data-training-domain-all]').checked = true;
       });
     }
-    bindIntegration(root.querySelector('[data-class-integration]'));
   }
   bindView(false);
   root.addEventListener('change', function (event) {
@@ -84,7 +60,6 @@
 
   if (!window.fetch || !window.AbortController) return;
   var activeRequest;
-  var pendingMutation;
   var retryNavigation;
   var initialPath = location.pathname;
   function isDashboardUrl(url) {
@@ -94,15 +69,15 @@
     root.querySelector('[data-loading-message]').textContent = message;
     root.querySelector('[data-retry-dashboard]').hidden = !canRetry;
   }
-  async function navigate(url, mode, focus, body) {
+  async function navigate(url, mode, focus) {
     if (activeRequest) activeRequest.abort();
     var controller = new AbortController();
     activeRequest = controller;
     root.setAttribute('aria-busy', 'true');
-    feedback(body ? '正在更新同步设置…' : '正在加载…', false);
+    feedback('正在加载…', false);
     try {
       var response = await fetch(url, {
-        method: body ? 'POST' : 'GET', body: body, credentials: 'same-origin', cache: 'no-store',
+        credentials: 'same-origin', cache: 'no-store',
         headers: { Accept: 'text/html', 'X-Training-Dashboard': 'fragment' }, signal: controller.signal,
       });
       if (!response.ok || response.redirected) throw new Error('Dashboard unavailable');
@@ -111,18 +86,14 @@
       if (!view) throw new Error('Dashboard unavailable');
       if (activeRequest !== controller) return;
       var lessonsOpen = !!root.querySelector('[data-training-lessons][open]');
-      var integrationOpen = !!root.querySelector('[data-class-integration][open]');
-      var helpOpen = !!root.querySelector('.tdash-api-help[open]');
       root.replaceChildren(...view.childNodes);
       root.removeAttribute('data-restoring');
       bindView(focus === 'roster' || focus === 'search');
       if (lessonsOpen && root.querySelector('[data-training-lessons]')) root.querySelector('[data-training-lessons]').open = true;
-      if (integrationOpen && root.querySelector('[data-class-integration]')) root.querySelector('[data-class-integration]').open = true;
-      if (helpOpen && root.querySelector('.tdash-api-help')) root.querySelector('.tdash-api-help').open = true;
       if (mode === 'push' && url.href !== location.href) history.pushState({ trainingDashboard: true }, '', url.href);
       var target = { student: narrow ? '[data-heading-student]' : '[data-training-student-link][aria-current]',
         period: '[data-problem-period][aria-current]', roster: '#training-roster summary', search: '.tdash-search input[name=q]',
-        filter: '[data-training-domains] summary', token: root.querySelector('#training-class-token') ? '#training-class-token' : '[data-class-integration] summary' }[focus];
+        filter: '[data-training-domains] summary' }[focus];
       var element = target && root.querySelector(target);
       if (element) {
         if (element.matches('[data-heading-student]')) element.tabIndex = -1;
@@ -131,7 +102,7 @@
     } catch (error) {
       if (activeRequest !== controller) return;
       retryNavigation = function () { return navigate(url, mode, focus); };
-      feedback(body ? '未能确认同步设置是否已更新，请重新加载查看。' : '加载失败，请检查网络后重试。', true);
+      feedback('加载失败，请检查网络后重试。', true);
     } finally {
       if (activeRequest === controller) { activeRequest = null; root.removeAttribute('aria-busy'); }
     }
@@ -144,7 +115,6 @@
     var url = new URL(link.href);
     if (!isDashboardUrl(url)) return;
     event.preventDefault();
-    if (pendingMutation) return;
     var focus = 'roster';
     if (link.hasAttribute('data-training-student-link')) focus = 'student';
     if (link.hasAttribute('data-problem-period')) focus = 'period';
@@ -154,24 +124,17 @@
     if (event.defaultPrevented) return;
     var form = event.target;
     var url = new URL(form.action || location.href);
-    if (!isDashboardUrl(url)) return;
+    if (form.method !== 'get' || !isDashboardUrl(url)) return;
     event.preventDefault();
-    if (pendingMutation) return;
-    var data = new URLSearchParams(new FormData(form));
-    if (form.method === 'post') {
-      pendingMutation = navigate(url, 'stay', 'token', data).finally(function () { pendingMutation = null; });
-    } else {
-      url.search = data.toString();
-      url.hash = '';
-      navigate(url, 'push', form.matches('.tdash-search') ? 'search' : 'filter');
-    }
+    url.search = new URLSearchParams(new FormData(form)).toString();
+    url.hash = '';
+    navigate(url, 'push', form.matches('.tdash-search') ? 'search' : 'filter');
   });
-  window.addEventListener('popstate', async function () {
+  window.addEventListener('popstate', function () {
     var url = new URL(location.href);
     if (!isDashboardUrl(url)) return;
     root.setAttribute('data-restoring', '');
-    if (pendingMutation) await pendingMutation;
-    if (location.href === url.href) navigate(url, 'stay');
+    navigate(url, 'stay');
   });
 })();
 </script>

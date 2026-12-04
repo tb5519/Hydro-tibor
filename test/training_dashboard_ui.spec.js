@@ -197,46 +197,16 @@ test('learner names, usernames, question titles and searches remain escaped', (t
     assert.ok(document.querySelector('[data-training-student-link]').textContent.includes(unsafe));
 });
 
-test('sync settings stay folded until requested and a just-issued token can be read and copied without entering any URL', async (t) => {
-    const data = fixture();
-    const normal = page(t, data);
-    assert.equal(normal.document.querySelector('[data-class-integration]').open, false);
-    assert.equal(normal.document.querySelector('#training-class-token'), null);
-    normal.document.querySelector('[data-class-integration] > summary').click();
-    assert.equal(normal.document.querySelector('[data-class-integration]').open, true);
-    data.integration.token = 'one-use-<value>';
-    const { document, navigator, FormData } = page(t, data);
-    assert.equal(document.querySelector('[data-class-integration]').open, true);
-    const token = document.querySelector('#training-class-token');
-    assert.ok(token.closest('[data-live-share-private]'));
-    assert.equal(token.readOnly, true);
-    assert.equal(token.value, data.integration.token);
-    let copied;
-    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async v => { copied = v; } } });
-    document.querySelector('[data-copy-class-token]').click();
-    await Promise.resolve();
-    assert.equal(copied, data.integration.token);
-    const issue = document.querySelector('[data-class-token-form]');
-    assert.equal(issue.method, 'post');
-    assert.equal(new FormData(issue).get('operation'), 'issueClassToken');
-    assert.deepEqual(new FormData(issue).getAll('domains'), ['python', 'cpp']);
-    const revoke = [...document.querySelectorAll('form[method=post]')].find(form => new FormData(form).get('operation') === 'revokeClassToken');
-    assert(revoke);
-    for (const form of document.querySelectorAll('form')) {
-        assert(!form.action.includes(data.integration.token));
-        assert.equal(new FormData(form).has('token'), false);
+test('full and partial dashboard renders omit legacy sync settings even with an active token', (t) => {
+    const data = fixture({ integration: {
+        status: { active: true, domainIds: ['python'] }, domains: [{ id: 'python', name: 'Python 训练' }],
+        token: 'legacy-token-should-never-render', url: '/d/python/training-time/classes', manageUrl: '/manage/training-dashboard',
+    } });
+    for (const fragment of [false, true]) {
+        const html = render(data, fragment);
+        const dom = new JSDOM(html);
+        t.after(() => dom.window.close());
+        assert.doesNotMatch(html, /legacy-token-should-never-render|上课数据同步/);
+        assert.equal(dom.window.document.querySelector('[data-study-period=week] [data-time=class]').textContent.trim(), '10 分钟');
     }
-});
-
-test('token generation requires a selected classroom and accepts a valid choice after correction', (t) => {
-    const { document, Event } = page(t);
-    const form = document.querySelector('[data-class-token-form]');
-    const domains = [...form.querySelectorAll('[name=domains]')];
-    for (const input of domains) input.checked = false;
-    assert.equal(form.dispatchEvent(new Event('submit', { cancelable: true })), false);
-    assert.match(domains[0].validationMessage, /课堂/);
-    domains[1].checked = true;
-    domains[1].dispatchEvent(new Event('change', { bubbles: true }));
-    assert.equal(form.dispatchEvent(new Event('submit', { cancelable: true })), true);
-    assert.equal(domains[0].validationMessage, '');
 });

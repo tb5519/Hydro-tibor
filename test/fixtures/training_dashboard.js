@@ -70,11 +70,6 @@ function fixture(overrides = {}) {
             id, label, active: id === period, url: `${link({ ...currentQuery, period: id })}#training-problems`,
         })),
         pagination: { page: 1, pageCount: 2, total: 28, prevUrl: '', nextUrl: link(pageQuery) },
-        integration: {
-            url: 'https://onebyone.test/d/python/training-time/classes', manageUrl: link(currentQuery),
-            status: { active: true, prefix: 'cls_demo', expiresLabel: '2027-10-27', domainIds: ['python', 'cpp'] },
-            domains, token: '',
-        },
         ...overrides, currentQuery,
     };
     return result;

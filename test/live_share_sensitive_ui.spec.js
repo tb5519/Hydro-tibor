@@ -64,11 +64,10 @@ test('the real authenticator dialog keeps its revealed secret inside a private c
     } finally { dom.window.close(); }
 });
 
-test('password, classroom invitation and generated integration tokens stay private in their real UI templates', () => {
+test('password and classroom invitation settings stay private in their real UI templates', () => {
     const cases = [
         ['home_profile.html', '[data-profile-password-form]'],
         ['domain_join_applications.html', '#domain-join-code-settings'],
-        ['partials/training_dashboard_sync.html', '.tdash-token-once'],
     ];
     for (const [file, selector] of cases) {
         const html = fs.readFileSync(path.join(root, 'packages/ui-default/templates', file), 'utf8');

@@ -43,7 +43,7 @@ async function visit(t, intercept = () => {}, { shell = false, javaScriptEnabled
         const request = route.request();
         const url = new URL(request.url());
         const fragment = request.headers()['x-training-dashboard'] === 'fragment';
-        visits.push({ url, fragment, method: request.method(), body: request.postData() });
+        visits.push({ fragment });
         if (await intercept(route, url)) return;
         const params = Object.fromEntries(url.searchParams);
         const uid = Number(params.student || (params.page === '2' ? 10 : 12));
@@ -62,13 +62,12 @@ async function visit(t, intercept = () => {}, { shell = false, javaScriptEnabled
                 }
             }
         }
-        if (request.method() === 'POST') data.integration.token = 'temporary-test-value';
         await route.fulfill({ contentType: 'text/html', body: render(data, fragment) });
     });
     await page.goto(startUrl);
     return { page, visits, student: page.locator('[data-heading-student]') };
 }
-test('student, period, history, search, classrooms, pagination and token forms keep the same document', async (t) => {
+test('student, period, history, search, classrooms and pagination keep the same document', async (t) => {
     const { page, visits, student } = await visit(t);
     await page.locator('.effort-trend__switch-month').click();
     const cumulative = page.locator('.tdash-lifetime-total .tdash-lifetime-value');
@@ -110,14 +109,19 @@ test('student, period, history, search, classrooms, pagination and token forms k
     await page.locator('[data-training-domain-all]').check();
     await page.locator('#training-dashboard-filters button').click();
     await page.waitForURL(/domains=all/);
-    await page.locator('[data-class-integration] > summary').click();
-    await page.locator('[data-class-token-form] button').click();
-    await page.waitForSelector('#training-class-token');
-    assert.equal(await page.locator('#training-class-token').inputValue(), 'temporary-test-value');
-    assert.ok(!page.url().includes('temporary-test-value'));
-    assert.equal(visits.at(-1).method, 'POST');
-    assert.equal(new URLSearchParams(visits.at(-1).body).get('operation'), 'issueClassToken');
     assert.equal(visits.filter((request) => !request.fragment).length, 1);
+});
+
+test('screen and print keep class time visible without manual sync settings', async (t) => {
+    const { page } = await visit(t);
+    for (const media of ['screen', 'print']) {
+        await page.emulateMedia({ media });
+        const classTime = page.locator('[data-study-period=week] [data-time=class]');
+        assert.equal(await classTime.innerText(), '10 分钟');
+        assert.ok(await classTime.isVisible());
+        assert.equal(await page.getByText('上课数据同步', { exact: true }).count(), 0);
+        assert.equal(await page.locator('[data-class-integration], [data-class-token-form], #training-class-token').count(), 0);
+    }
 });
 
 test('late responses cannot replace the latest learner and failed navigation can be retried in place', async (t) => {
