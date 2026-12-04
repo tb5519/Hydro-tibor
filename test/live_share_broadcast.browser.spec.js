@@ -379,7 +379,10 @@ it('the teacher pen switch clears both learners on every screen and keeps old in
     const deliver = (page, message) => page.evaluate(m => window.share.receive(m), message);
     async function relay(index, message) {
         const senderUid = 10 + index;
-        if (message.type === 'broadcast:viewer-pen') {
+        if (message.type === 'test:reconnect') {
+            await deliver(pages[index], { type: 'ready' });
+            await announce(pages[index], index);
+        } else if (message.type === 'broadcast:viewer-pen') {
             assert.equal(index, 0); assert.equal(message.viewerPenVersion, penVersion);
             penVersion++;
             await Promise.all(pages.map(page => deliver(page, { ...message, viewerPenVersion: penVersion })));
@@ -404,7 +407,8 @@ it('the teacher pen switch clears both learners on every screen and keeps old in
                 onToggleViewerDrawing() { window.share.toggleViewerDrawing(); } });
             window.share = Broadcast.installBroadcastController({ uid: 10 + index, canTeach: teacher, pageGrant: 'local-fixture' }, {
                 send(message) { window.sendPacket(message); return true; },
-                pageId: () => pageId, ready: () => true, sharing: () => false, connect() {}, reconnect() {},
+                pageId: () => pageId, ready: () => true, sharing: () => false, connect() {},
+                reconnect() { window.sendPacket({ type: 'test:reconnect' }); },
                 onActiveChange() { if (controls && window.share?.teacherRoom) controls.update({ mode: 'broadcast', viewerDrawingAllowed: window.share.viewerDrawingAllowed }); },
             }, { loadAdapters: async () => Broadcast, loadSourceAdapters: async () => Broadcast });
         }, { index, pageId: room.pageId });
