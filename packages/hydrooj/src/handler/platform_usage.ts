@@ -1,17 +1,15 @@
 import type { Context } from '../context';
 import { AccessDeniedError } from '../error';
 import { platformUsageRange } from '../lib/platform_lesson_usage';
+import { isPlatformOwnerAccount } from '../lib/platform_owner';
 import { startPlatformTrtcUsage } from '../lib/platform_trtc_usage';
-import { PERM, PRIV } from '../model/builtin';
+import { PERM } from '../model/builtin';
 import { platformLessonReport } from '../model/platform_lesson_report';
 import { Handler } from '../service/server';
 
-// The platform owner's permanent account ID is independent of display names,
-// workspace ownership, and the number of classrooms managed by each teacher.
-const PLATFORM_OWNER_UID = 2;
 export function isPlatformOwner(h: Handler) {
-    return h.user._id === PLATFORM_OWNER_UID && h.user.hasPriv(PRIV.PRIV_EDIT_SYSTEM)
-        && !!h.session?._id && h.session.uid === PLATFORM_OWNER_UID && !h.session.sudoUid
+    return isPlatformOwnerAccount(h.user)
+        && !!h.session?._id && h.session.uid === h.user._id && !h.session.sudoUid
         && h.session.scope === PERM.PERM_ALL.toString() && !h.request.headers.authorization && h.request.query.sid === undefined;
 }
 

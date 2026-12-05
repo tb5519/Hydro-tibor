@@ -3,9 +3,10 @@ import domain from '../model/domain';
 import user, { type User } from '../model/user';
 import workspace from '../model/workspace';
 import type { Handler } from '../service/server';
+import { isPlatformOwnerAccount } from './platform_owner';
 
 export async function getDefaultDomainLoginRedirect(handler: Handler, udoc: User) {
-    if (workspace.isPlatformAdmin(udoc._id)) return handler.url('platform_dashboard');
+    if (workspace.isPlatformAdmin(udoc._id) && !isPlatformOwnerAccount(udoc)) return handler.url('platform_dashboard');
     const workspaceEnabled = workspace.isEnabled();
     const [joined, assignedWorkspaceIds] = await Promise.all([
         domain.getJoinedByUser(udoc._id),

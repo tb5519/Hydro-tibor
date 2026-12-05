@@ -6,6 +6,7 @@ import type { WorkspaceDoc, WorkspaceMemberDoc, WorkspaceRole } from '../interfa
 import { createClassroomStudent } from '../lib/classroom_student';
 import { withDomainMembershipRemoval } from '../lib/domain_membership';
 import { DOMAIN_TYPES, DomainType } from '../lib/domain_type';
+import { isPlatformOwnerAccount } from '../lib/platform_owner';
 import { normalizeStudentLevel, STUDENT_LEVELS } from '../lib/student_level';
 import { PERM, PRIV } from '../model/builtin';
 import { classFlowConfig } from '../model/classflow';
@@ -683,7 +684,7 @@ export async function apply(ctx: Context) {
     ctx.injectUI(
         'Nav', 'platform_dashboard',
         { prefix: 'platform_dashboard', before: 'manage_dashboard' },
-        (handler) => workspace.isPlatformAdmin(handler.user._id),
+        (handler) => workspace.isPlatformAdmin(handler.user._id) && !isPlatformOwnerAccount(handler.user),
     );
     ctx.injectUI(
         'DomainManage', 'domain_workspace',

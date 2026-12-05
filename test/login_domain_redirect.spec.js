@@ -26,6 +26,11 @@ const loginDomainCode = transformSync(
 
 const PERM = { PERM_VIEW: 1n, PERM_ALL: 255n };
 const PRIV = { PRIV_USER_PROFILE: 1, PRIV_EDIT_SYSTEM: 2, PRIV_VIEW_ALL_DOMAIN: 4 };
+const platformOwner = { exports: {} };
+vm.runInNewContext(transformSync(
+    fs.readFileSync(path.join(__dirname, '../packages/hydrooj/src/lib/platform_owner.ts'), 'utf8'),
+    { loader: 'ts', format: 'cjs', target: 'es2022' },
+).code, { module: platformOwner, exports: platformOwner.exports, require: () => ({ PRIV }) });
 class FixtureError extends Error {}
 
 function matches(document, query) {
@@ -170,6 +175,7 @@ function fixture(options = {}) {
             if (name === '../model/user') return { __esModule: true, default: user };
             if (name === '../model/workspace') return { __esModule: true, default: workspace, ...workspace };
             if (name === '../model/builtin') return { PERM, PRIV };
+            if (name === './platform_owner') return platformOwner.exports;
             throw new Error(`Unmocked login-domain dependency: ${name}`);
         },
     }, { filename: 'login-domain-helper-fixture.js' });
@@ -273,6 +279,14 @@ it('preserves an explicitly saved domain that is still joined and accessible', a
 it('preserves the platform administrator destination', async () => {
     const f = fixture({ platformAdmin: true, defaultDomain: 'cpp' });
     assert.equal(await f.login('/d/python/'), '/platform/dashboard');
+});
+
+it('keeps the teaching homepage for the site owner with workspace administration', async () => {
+    const f = fixture({ uid: 2, platformAdmin: true, workspaceEnabled: true, defaultDomain: 'cpp' });
+    assert.equal(await f.helper(), '/platform/dashboard');
+    f.account.priv |= PRIV.PRIV_EDIT_SYSTEM;
+    assert.equal(await f.login(), '/d/cpp/');
+    assert.equal(await f.oauth(), '/d/cpp/');
 });
 
 it('preserves a teacher assigned workspace before the ordinary joined-domain fallback', async () => {

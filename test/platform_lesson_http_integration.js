@@ -39,6 +39,8 @@ async function check() {
     await system.set('workspace.platformAdminUids', [owner, admin]);
     await workspace.create('usage-school', '用量测试', teaching);
     await domains.add('usage-a', teaching, '用量测试域', '', 'usage-school');
+    await domains.setJoin('usage-a', owner, true);
+    await users.setById(owner, { defaultDomain: 'usage-a' });
     await workspace.addMember('usage-school', idle, 'teacher');
     const pupil = await users.createInDomain('usage-a', 'usage-pupil@test.invalid', 'platform_pupil', password);
     await workspace.addStudent('usage-school', pupil, teaching);
@@ -72,13 +74,14 @@ async function check() {
         assert.equal(response.status, code, response.status + ' ' + (response.headers.location || response.text.replace(/<[^>]*>/g, ' ').slice(0, 260)));
         return response;
     };
-    async function login(uname) {
+    async function login(uname, expectedLanding) {
         const agent = request.agent(httpServer);
-        status(await agent.post('/login').send({ uname, password }), 302);
+        const result = status(await agent.post('/login').send({ uname, password }), 302);
+        if (expectedLanding) assert.equal(result.headers.location, expectedLanding);
         return agent;
     }
-    const asOwner = await login('platform_owner');
-    const asAdmin = await login('platform_other_admin');
+    const asOwner = await login('platform_owner', '/d/usage-a/');
+    const asAdmin = await login('platform_other_admin', '/platform');
     const asTeacher = await login('platform_teacher');
     const asPupil = await login('platform_pupil');
     const pageDoc = r => new JSDOM(r.text).window.document;
@@ -86,12 +89,18 @@ async function check() {
     const menuIds = doc => [...doc.querySelectorAll('.section.side [id^="menu-item-"]')].map(node => node.id);
     const overview = pageDoc(status(await asOwner.get(panel), 200));
     assert.equal(menuIds(overview).at(-1), menuKey);
+    const platformNav = '.nav__list--main a[href$="/platform"]';
+    assert.equal(overview.querySelector(platformNav), null);
+    assert.ok(pageDoc(status(await asAdmin.get(panel), 200)).querySelector(platformNav));
     const ownerLink = overview.getElementById(menuKey).querySelector('a').getAttribute('href');
     assert.equal(ownerLink, target);
     const response = status(await asOwner.get(ownerLink).query(range), 200);
     assert.match(response.headers['cache-control'], /no-store/);
     const doc = pageDoc(response);
     assert.equal(menuIds(doc).at(-1), menuKey);
+    const workspaceLink = doc.querySelector('.pu-heading a');
+    assert.equal(workspaceLink.textContent.trim(), '工作区管理');
+    status(await asOwner.get(workspaceLink.getAttribute('href')), 200);
     const tableRows = [...doc.querySelectorAll('.pu-report tbody tr')];
     const rowFor = uid => tableRows.find(row => row.querySelector('.pu-id').textContent === 'UID ' + uid);
     const cells = (uid) => [...rowFor(uid).querySelectorAll('td')].map(td => td.textContent.trim().replace(/\s+/g, ''));
