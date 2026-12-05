@@ -10,8 +10,9 @@ export function bindDomainSettingsEditor(root: HTMLElement) {
   const win = root.ownerDocument.defaultView!;
   const get = <T extends HTMLElement>(selector: string) => root.querySelector<T>(selector)!;
   const form = get<HTMLFormElement>('[data-domain-form]');
-  const picker = get<HTMLSelectElement>('[data-domain-picker]');
-  const domainUrl = picker.value;
+  const links = [...root.querySelectorAll<HTMLAnchorElement>('[data-domain-link]')];
+  const selectedLink = get<HTMLAnchorElement>('[data-domain-link][aria-current=true]');
+  const search = get<HTMLInputElement>('[data-domain-search]');
   const save = get<HTMLButtonElement>('[data-settings-save]');
   const status = get('[data-settings-status]');
   const modal = get<HTMLDialogElement>('[data-unsaved-dialog]');
@@ -43,7 +44,6 @@ export function bindDomainSettingsEditor(root: HTMLElement) {
   function syncButtons() {
     const dirty = values() !== saved;
     save.disabled = busy || !dirty;
-    picker.disabled = busy;
     switchSave.disabled = busy;
     for (const control of [...files, ...clearButtons]) control.disabled = busy;
     if (dirty || busy) win.addEventListener('beforeunload', beforeUnload);
@@ -110,9 +110,9 @@ export function bindDomainSettingsEditor(root: HTMLElement) {
       await post(form.action, payload);
       saved = submitted;
       const submittedName = String(payload.get('name')).trim();
-      const option = [...picker.options].find(item => item.value === domainUrl);
-      if (option) option.textContent = submittedName;
+      selectedLink.querySelector('[data-domain-link-name]')!.textContent = submittedName;
       get('[data-dirty-domain]').textContent = submittedName;
+      get('[data-save-target-name]').textContent = submittedName;
       if (toDomain && values() === saved) { go(toDomain); return; }
       message(values() === saved ? '已保存更改' : '还有新的更改待保存', 'success');
     } catch (error) {
@@ -128,10 +128,12 @@ export function bindDomainSettingsEditor(root: HTMLElement) {
     try {
       const data = new FormData();
       if (kind === 'avatar' && file) {
+        data.set('operation', 'upload_avatar');
         data.set('file', await prepareDomainAvatar(file), 'avatar.png');
         const result = await post(root.dataset.avatarUrl!, data);
         if (!result.avatarUrl) throw new Error('未收到图片地址，请刷新后确认。');
         get<HTMLImageElement>('[data-domain-avatar]').src = result.avatarUrl;
+        selectedLink.querySelector('img')!.src = result.avatarUrl;
       } else {
         if (file && kind === 'image' && (!file.size || file.size > 8 * 1024 * 1024 || !/\.(png|jpe?g|webp)$/i.test(file.name))) {
           throw new Error('请选择不超过 8 MB 的 JPG、PNG 或 WebP 图片。');
@@ -176,17 +178,26 @@ export function bindDomainSettingsEditor(root: HTMLElement) {
     if (id) showTab(id);
   }, true);
   form.addEventListener('submit', event => { event.preventDefault(); void submit(); });
-  picker.addEventListener('change', () => {
-    nextDomain = picker.value;
-    picker.value = domainUrl;
-    if (nextDomain === domainUrl || busy) return;
-    if (saved === values()) go(nextDomain);
-    else modal.showModal();
+  for (const link of links) link.addEventListener('click', event => {
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button !== 0) return;
+    if (link === selectedLink || busy) { event.preventDefault(); return; }
+    if (saved === values()) return;
+    event.preventDefault();
+    nextDomain = link.href;
+    modal.showModal();
+  });
+  search?.addEventListener('input', () => {
+    const query = search.value.trim().toLowerCase();
+    for (const link of links) {
+      const domainName = link.querySelector('[data-domain-link-name]')!.textContent!;
+      link.hidden = !domainName.toLowerCase().includes(query) && !link.dataset.domainId!.toLowerCase().includes(query);
+    }
+    get('[data-no-domains]').hidden = links.some(link => !link.hidden);
   });
   get('[data-dismiss-switch]').addEventListener('click', () => modal.close());
   get('[data-discard-switch]').addEventListener('click', () => { modal.close(); go(nextDomain); });
   switchSave.addEventListener('click', () => { modal.close(); void submit(nextDomain); });
-  win.addEventListener('pageshow', () => { departing = false; picker.value = domainUrl; syncButtons(); });
+  win.addEventListener('pageshow', () => { departing = false; syncButtons(); });
   root.classList.add('is-ready');
   showTab('profile'); refreshPreview(); syncButtons();
 }

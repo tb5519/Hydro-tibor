@@ -22,7 +22,7 @@
       </div>
       <div class="home-domains__card-footer">
         <div class="home-domains__secondary-actions">
-          {% if canManage[ddoc._id] %}<a href="{{ url('manage_domains', domainId=ddoc._id) }}">管理域</a>{% endif %}
+          {% if canManage[ddoc._id] %}<a href="{{ url('manage_domains', query={targetDomain:ddoc._id}) }}">管理域</a>{% endif %}
           {% if ddoc._id != 'system' and ddoc.owner != handler.user._id %}
           <form class="form--inline" method="post" data-leave-domain data-domain-name="{{ ddoc.name }}">
             <input type="hidden" name="operation" value="leave"><input type="hidden" name="id" value="{{ ddoc._id }}">

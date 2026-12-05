@@ -28,7 +28,7 @@ const oldFilename = 'avatar-00000000-0000-4000-8000-000000000001.png';
 
 function handlers(options = {}) {
     const source = fs.readFileSync(path.join(project, 'packages/hydrooj/src/handler/domain.ts'), 'utf8');
-    const code = source.slice(source.indexOf('class DomainAvatarUploadHandler'), source.indexOf('class DomainDashboardHandler'));
+    const code = source.slice(source.indexOf('async function updateDomainAvatar'), source.indexOf('class DomainDashboardHandler'));
     const calls = { put: [], del: [], edit: [], get: [], permission: [], delivery: [] };
     class ManageHandler {}
     class Handler {}

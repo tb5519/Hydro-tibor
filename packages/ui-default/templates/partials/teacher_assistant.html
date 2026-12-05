@@ -118,8 +118,8 @@
         {% elif not assistantScratch and assistantUser.hasPerm(perm.PERM_VIEW_HOMEWORK) %}
           {{ assistantLink(url('homework_main'), 'book', '作业与批改', '查看任务和提交进度') }}
         {% endif %}
-        {% if assistantCanEditDomain %}
-          {{ assistantLink(url('manage_domains'), 'settings', '课堂设置', '管理当前课堂') }}
+        {% if UiContext.canManageDomains %}
+          {{ assistantLink(url('manage_domains'), 'settings', '管理域', '管理教学域的资料与设置') }}
         {% elif assistantProfile %}
           {{ assistantLink(url('home_domain'), 'grid', '我的课堂', '切换已加入的教学空间') }}
         {% endif %}

@@ -53,6 +53,7 @@ class DomainModel {
             _id: domainId,
             lower: domainId.toLowerCase(),
             owner,
+            createdBy: owner,
             name,
             bulletin,
             domainType: getDomainType({ domainType }),
@@ -147,8 +148,14 @@ class DomainModel {
     }
 
     @ArgMethod
-    static async setUserRole(domainId: string, uid: MaybeArray<number>, role: string, autojoin = false) {
-        const update = { $set: { role, ...(autojoin ? { join: true } : {}) } };
+    static async setUserRole(domainId: string, uid: MaybeArray<number>, role: string, autojoin = false, roleSource: 'domain' | 'workspace' = 'domain') {
+        const fields = { role, roleSource, ...(autojoin ? { join: true } : {}) };
+        // A workspace refresh may assign the same role as an existing explicit classroom grant.
+        const update = roleSource === 'workspace' ? [{ $set: {
+            ...fields, roleSource: { $cond: [
+                { $and: [{ $eq: ['$role', role] }, { $eq: ['$roleSource', 'domain'] }] }, 'domain', 'workspace',
+            ] },
+        } }] : { $set: fields };
         if (!(Array.isArray(uid))) {
             const res = await collUser.findOneAndUpdate(
                 { domainId, uid },
@@ -326,6 +333,8 @@ export async function apply(ctx: Context) {
             coll,
             { key: { lower: 1 }, name: 'lower', unique: true },
             { key: { host: 1 }, name: 'host', sparse: true },
+            { key: { owner: 1 }, name: 'domain_owner' },
+            { key: { createdBy: 1 }, name: 'domain_creator', sparse: true },
         ),
         db.ensureIndexes(
             collUser,

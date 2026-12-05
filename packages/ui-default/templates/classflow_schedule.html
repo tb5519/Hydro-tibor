@@ -8,7 +8,7 @@
         <div class="classflow-schedule__location">
           {% if handler.user.hasPriv(PRIV.PRIV_EDIT_SYSTEM) %}
             <a href="{{ url('manage_training_dashboard') }}">{{ _('manage_dashboard') }}</a>
-          {% elif handler.user.hasPerm(perm.PERM_EDIT_DOMAIN) %}
+          {% elif UiContext.canManageDomains %}
             <a href="{{ url('manage_domains') }}">{{ _('manage_dashboard') }}</a>
           {% else %}
             <a href="{{ url('homepage') }}">{{ _('homepage') }}</a>

@@ -4,6 +4,7 @@ import {
 } from '../error';
 import type { WorkspaceDoc, WorkspaceMemberDoc, WorkspaceRole } from '../interface';
 import { createClassroomStudent } from '../lib/classroom_student';
+import { teacherManagedDomains } from '../lib/teacher_domains';
 import { withDomainMembershipRemoval } from '../lib/domain_membership';
 import { DOMAIN_TYPES, DomainType } from '../lib/domain_type';
 import { isPlatformOwnerAccount } from '../lib/platform_owner';
@@ -27,7 +28,7 @@ function getWorkspaceDomainRole(role: WorkspaceRole) {
 async function syncWorkspaceDomainAccess(workspaceId: string, domainId: string) {
     const members = await workspace.getMembers(workspaceId);
     await Promise.all(members.map((member) => domain.setUserRole(
-        domainId, member.uid, getWorkspaceDomainRole(member.role), true,
+        domainId, member.uid, getWorkspaceDomainRole(member.role), true, 'workspace',
     )));
     const accounts = members.length
         ? await user.coll.find({ _id: { $in: members.map((item) => item.uid) } }, { projection: { _id: 1, defaultDomain: 1 } }).toArray()
@@ -339,7 +340,7 @@ class WorkspaceDashboardHandler extends WorkspaceScopedHandler {
     @param('createdDomain', Types.DomainId, true)
     async get(domainId: string, createdDomain = '') {
         const domains = await workspace.getDomains(this.workspaceDoc._id);
-        const stats = await workspace.getStats(this.workspaceDoc._id);
+        const [stats, manageable] = await Promise.all([workspace.getStats(this.workspaceDoc._id), teacherManagedDomains(this)]);
         const canCreateDomain = this.canManageStudents();
         this.response.template = 'workspace_dashboard.html';
         this.response.body = {
@@ -348,6 +349,7 @@ class WorkspaceDashboardHandler extends WorkspaceScopedHandler {
             domains,
             stats,
             canCreateDomain,
+            canManage: Object.fromEntries(manageable.map(d => [d._id, true])),
             showWorkspaceTools: !this.workspaceDoc.legacy,
             showClassFlow: !!classFlowConfig() && !this.session.sudoUid
                 && ['owner', 'admin', 'teacher'].includes(this.workspaceMember?.role),
@@ -366,7 +368,7 @@ class WorkspaceDashboardHandler extends WorkspaceScopedHandler {
         const normalizedName = name.trim();
         if (!normalizedName || normalizedName.length > 64) throw new ValidationError('name');
         if (await domain.get(domainCode)) throw new DomainAlreadyExistsError(domainCode);
-        await domain.add(domainCode, this.workspaceDoc.ownerUid, normalizedName, '', this.workspaceDoc._id, domainType);
+        await domain.add(domainCode, this.user._id, normalizedName, '', this.workspaceDoc._id, domainType);
         await syncWorkspaceDomainAccess(this.workspaceDoc._id, domainCode);
         await oplog.log(this, 'workspace.createDomain', {
             workspaceId: this.workspaceDoc._id,
@@ -422,7 +424,7 @@ class WorkspaceMembersHandler extends WorkspaceScopedHandler {
         await workspace.disableStudent(this.workspaceDoc._id, target._id);
         const domains = await workspace.getDomains(this.workspaceDoc._id);
         await Promise.all(domains.map((item) => domain.setUserRole(
-            item._id, target._id, getWorkspaceDomainRole(role), true,
+            item._id, target._id, getWorkspaceDomainRole(role), true, 'workspace',
         )));
         if (domains.length) await user.setById(target._id, { defaultDomain: domains[0]._id });
         await oplog.log(this, 'workspace.addMember', {
@@ -444,7 +446,7 @@ class WorkspaceMembersHandler extends WorkspaceScopedHandler {
         await workspace.addMember(this.workspaceDoc._id, uid, role);
         const domains = await workspace.getDomains(this.workspaceDoc._id);
         await Promise.all(domains.map((item) => domain.setUserRole(
-            item._id, uid, getWorkspaceDomainRole(role), true,
+            item._id, uid, getWorkspaceDomainRole(role), true, 'workspace',
         )));
         await oplog.log(this, 'workspace.updateMember', {
             workspaceId: this.workspaceDoc._id,

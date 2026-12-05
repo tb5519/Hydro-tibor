@@ -6,6 +6,7 @@ import yaml from 'js-yaml';
 import { ObjectId } from 'mongodb';
 import { randomstring, sleep } from '@hydrooj/utils';
 import { buildContent } from './lib/content';
+import { restoreDomainCreationHistory } from './lib/domain_creator_history';
 import { Logger } from './logger';
 import { PERM, PRIV, STATUS } from './model/builtin';
 import * as contest from './model/contest';
@@ -638,6 +639,10 @@ export const coreScripts: MigrationScript[] = [
                 await rename(file.path, `contest/${domainId}/${tid}/public/${name || type}`);
             }
         }
+        return true;
+    },
+    async function _97_98() {
+        await restoreDomainCreationHistory(db);
         return true;
     },
 ];

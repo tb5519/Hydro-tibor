@@ -30,6 +30,7 @@ import { normalizeStudentLevel, STUDENT_LEVELS } from '../lib/student_level';
 import {
     defaultStudentSubmissionLanguagePolicy, listSubmissionLanguageOptions, parseStudentSubmissionLanguagePolicy,
 } from '../lib/student_submission_language';
+import { canManageAnyDomain } from '../lib/teacher_domains';
 import { Logger } from '../logger';
 import { BUILTIN_ROLES, PERM, PRIV, STATUS } from '../model/builtin';
 import { classFlowDeliveryFields } from '../model/classflow_delivery';
@@ -124,8 +125,15 @@ class SystemHandler extends Handler {
 }
 
 class SystemMainHandler extends SystemHandler {
+    noCheckPermView = true;
+
+    async prepare() {
+        if (this.request.method.toLowerCase() === 'get' && await canManageAnyDomain(this)) return;
+        await super.prepare();
+    }
+
     async get() {
-        this.response.redirect = this.url('manage_training_dashboard');
+        this.response.redirect = this.url(this.user.hasPriv(PRIV.PRIV_EDIT_SYSTEM) ? 'manage_training_dashboard' : 'manage_domains');
     }
 }
 
@@ -149,11 +157,7 @@ class SystemCheckConnHandler extends ConnectionHandler {
     }
 }
 
-class SystemDashboardHandler extends SystemHandler {
-    async get() {
-        this.response.redirect = this.url('manage_training_dashboard');
-    }
-
+class SystemDashboardHandler extends SystemMainHandler {
     async postRestart() {
         if (!process.env.pm_cwd) throw new NotLaunchedByPM2Error();
         exec(`pm2 reload "${process.env.name}"`);

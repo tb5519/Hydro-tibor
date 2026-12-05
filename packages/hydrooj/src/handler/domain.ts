@@ -25,6 +25,7 @@ import { withDomainMembershipRemoval } from '../lib/domain_membership';
 import { getDomainRankingMode } from '../lib/domain_ranking';
 import { isScratchDomain } from '../lib/domain_type';
 import { isPublicHomePosterPath } from '../lib/decorative_image_access';
+import { canManageAnyDomain, canOpenNativeDomainTools, teacherManagedDomains } from '../lib/teacher_domains';
 import { getHomePosterConfig } from '../lib/home_poster';
 import { getSharedRankingSnapshot, SharedRankingRow } from '../lib/shared_ranking';
 import { DOMAIN_PERMISSION_PLACEHOLDER_INDEX, PERM, PERMS_BY_FAMILY, PRIV } from '../model/builtin';
@@ -192,6 +193,7 @@ class DomainRankHandler extends Handler {
 
 class ManageHandler extends Handler {
     async prepare({ domainId }) {
+        if (domainId !== this.domain._id) throw new ValidationError('domainId');
         this.checkPerm(PERM.PERM_EDIT_DOMAIN);
         this.domain = await domain.get(domainId);
     }
@@ -223,7 +225,7 @@ class DomainRankingSettingHandler extends ManageHandler {
 
 class DomainHomePosterHandler extends ManageHandler {
     protected async savePosterFields(fields: Record<string, string>, settings: Partial<DomainDoc> = {}) {
-        const domainId = this.domain._id;
+        const domainId = this.posterDomain._id;
         const legacy = getHomePosterConfig({ _id: domainId });
         // Migrate only legacy representations. Another request may already have
         // saved an image or video while this upload was reaching object storage.
@@ -238,6 +240,10 @@ class DomainHomePosterHandler extends ManageHandler {
         return domain.edit(domainId, { ...settings, ...Object.fromEntries(Object.entries(fields).map(([key, value]) => [`homePoster.${key}`, value])) });
     }
 
+    protected selectedDomain?: DomainDoc;
+
+    protected get posterDomain() { return this.selectedDomain || this.domain; }
+
     protected async posterSaved(cleared = false) {
         const url = this.url('domain_home_poster', { query: cleared ? { cleared: 1 } : { saved: 1 } });
         if (this.request.json || `${this.request.headers?.accept || ''}`.includes('application/json')) {
@@ -250,21 +256,21 @@ class DomainHomePosterHandler extends ManageHandler {
         const config = getHomePosterConfig(ddoc);
         if (config.storagePath) {
             config.image = this.url('home_poster_image', {
-                query: { v: config.updatedAt || '' },
+                domainId: ddoc._id, query: { v: config.updatedAt || '' },
             });
         }
-        if (config.videoPath) config.video = this.url('home_background_video', { query: { v: config.videoUpdatedAt || '' } });
-        if (config.videoPosterPath) config.videoPoster = this.url('home_background_video_poster', { query: { v: config.videoUpdatedAt || '' } });
+        if (config.videoPath) config.video = this.url('home_background_video', { domainId: ddoc._id, query: { v: config.videoUpdatedAt || '' } });
+        if (config.videoPosterPath) config.videoPoster = this.url('home_background_video_poster', { domainId: ddoc._id, query: { v: config.videoUpdatedAt || '' } });
         return config;
     }
 
     @param('saved', Types.Int, true)
     @param('cleared', Types.Int, true)
     async get(domainId: string, saved = 0, cleared = 0) {
-        const config = this.posterConfig(this.domain);
+        const config = this.posterConfig(this.posterDomain);
         this.response.template = 'domain_home_poster.html';
         this.response.body = {
-            domain: this.domain,
+            domain: this.posterDomain,
             config,
             saved,
             cleared,
@@ -284,20 +290,20 @@ class DomainHomePosterHandler extends ManageHandler {
 
     @param('operation', Types.String)
     async postUpload() {
-        const domainId = this.domain._id;
+        const domainId = this.posterDomain._id;
         const file = this.request.files?.file;
         if (!file || file.size > DOMAIN_POSTER_MAX_SIZE) throw new ValidationError('poster');
         const ext = path.extname(file.originalFilename || '').toLowerCase();
         if (!DOMAIN_POSTER_EXTS.includes(ext)) throw new ValidationError('poster');
 
-        const oldConfig = getHomePosterConfig(this.domain);
+        const oldConfig = getHomePosterConfig(this.posterDomain);
         const filename = `home-poster-${Date.now()}${ext}`;
         const storagePath = `domain/${domainId}/${filename}`;
         await storage.put(storagePath, file.filepath, this.user._id);
         const updatedAt = new Date().toISOString();
         try {
             await this.savePosterFields({
-                image: this.url('home_poster_image', { query: { v: updatedAt } }),
+                image: this.url('home_poster_image', { domainId, query: { v: updatedAt } }),
                 storagePath,
                 updatedAt,
             });
@@ -313,9 +319,9 @@ class DomainHomePosterHandler extends ManageHandler {
 
     @param('operation', Types.String)
     async postClear() {
-        const oldConfig = getHomePosterConfig(this.domain);
+        const oldConfig = getHomePosterConfig(this.posterDomain);
         await this.savePosterFields({ image: '', storagePath: '', updatedAt: '' });
-        if (isPublicHomePosterPath(this.domain._id, oldConfig.storagePath)) {
+        if (isPublicHomePosterPath(this.posterDomain._id, oldConfig.storagePath)) {
             storage.del([oldConfig.storagePath], this.user._id).catch(() => undefined);
         }
         await this.posterSaved(true);
@@ -323,15 +329,15 @@ class DomainHomePosterHandler extends ManageHandler {
 
     @param('operation', Types.String)
     async postUploadVideo() {
-        const domainId = this.domain._id;
-        const oldConfig = getHomePosterConfig(this.domain);
+        const domainId = this.posterDomain._id;
+        const oldConfig = getHomePosterConfig(this.posterDomain);
         const prefix = `domain/${domainId}/home-video`;
         const uploaded = await storeBackgroundVideo(this.request.files?.file, this.request.files?.poster, this.user._id, prefix);
         try {
             await this.savePosterFields({
                 ...uploaded,
-                video: this.url('home_background_video', { query: { v: uploaded.videoUpdatedAt } }),
-                videoPoster: this.url('home_background_video_poster', { query: { v: uploaded.videoUpdatedAt } }),
+                video: this.url('home_background_video', { domainId, query: { v: uploaded.videoUpdatedAt } }),
+                videoPoster: this.url('home_background_video_poster', { domainId, query: { v: uploaded.videoUpdatedAt } }),
             });
         } catch (error) {
             await deleteBackgroundVideo([uploaded.videoPath, uploaded.videoPosterPath], this.user._id).catch(() => undefined);
@@ -347,8 +353,8 @@ class DomainHomePosterHandler extends ManageHandler {
 
     @param('operation', Types.String)
     async postClearVideo() {
-        const domainId = this.domain._id;
-        const oldConfig = getHomePosterConfig(this.domain);
+        const domainId = this.posterDomain._id;
+        const oldConfig = getHomePosterConfig(this.posterDomain);
         await this.savePosterFields({ video: '', videoPath: '', videoPoster: '', videoPosterPath: '', videoUpdatedAt: '' });
         const prefix = `domain/${domainId}/home-video`;
         await deleteBackgroundVideo([
@@ -384,50 +390,67 @@ class DomainNavigationSettingHandler extends ManageHandler {
 }
 
 class ManageDomainsHandler extends DomainHomePosterHandler {
+    noCheckPermView = true;
+    private choices: Awaited<ReturnType<typeof teacherManagedDomains>>;
+
     async prepare(args) {
-        if (args.domainId !== this.domain._id) throw new ValidationError('domainId');
-        await super.prepare(args);
+        if (args.domainId !== this.domain._id || this.request.body?.targetDomain !== undefined) throw new ValidationError('domainId');
         this.response.addHeader('Cache-Control', 'private, no-store');
-        if (this.request.method.toLowerCase() !== 'post') return;
-        const source = this.request.headers.origin || this.request.headers.referer;
-        try {
-            if (typeof source !== 'string' || new URL(source).host !== this.request.host) throw new CsrfTokenError();
-        } catch {
-            throw new CsrfTokenError();
+        const post = this.request.method.toLowerCase() === 'post';
+        if (post) {
+            const source = this.request.headers.origin || this.request.headers.referer;
+            try {
+                if (typeof source !== 'string' || new URL(source).host !== this.request.host) throw new CsrfTokenError();
+            } catch {
+                throw new CsrfTokenError();
+            }
         }
-        if (isScratchDomain(this.domain) && args.operation !== 'save_settings') throw new NotFoundError('OJ');
+        this.choices = await teacherManagedDomains(this);
+        const id = this.request.query.targetDomain;
+        if (id !== undefined && (typeof id !== 'string' || !id)) throw new ValidationError('targetDomain');
+        const exact = this.choices.find(d => d._id === (id ?? this.domain._id));
+        const selected = exact || (!post && id === undefined
+            && (this.choices.find(d => d._id === this.user.defaultDomain) || this.choices[0]));
+        if (!selected) throw new PermissionError(PERM.PERM_EDIT_DOMAIN);
+        this.selectedDomain = await domain.get(selected._id);
+        if (!this.selectedDomain) throw new NotFoundError('Domain');
+        if (post && isScratchDomain(this.selectedDomain) && !['save_settings', 'upload_avatar'].includes(args.operation)) {
+            throw new NotFoundError('OJ');
+        }
     }
 
     async get() {
-        const candidates = await workspace.getDomains(workspace.resolveDomainWorkspaceId(this.domain));
-        const permitted = await Promise.all(candidates.map(async (ddoc) => {
-            const { perm } = await domain.getDomainUser(ddoc._id, this.user);
-            return ((perm ?? 0n) & this.user.scope & PERM.PERM_EDIT_DOMAIN) === PERM.PERM_EDIT_DOMAIN ? ddoc : null;
-        }));
-        const roles = (await domain.getRoles(this.domain)).map((role) => role._id);
+        const roles = (await domain.getRoles(this.selectedDomain)).map((role) => role._id);
         this.response.template = 'manage_domains.html';
         this.response.body = {
-            domain: this.domain, domains: permitted.filter(Boolean), isScratch: isScratchDomain(this.domain),
-            scratchCommunityEnabled: this.domain.scratchCommunityEnabled !== false,
-            config: this.posterConfig(this.domain), mode: getDomainRankingMode(this.domain),
-            items: DOMAIN_NAVIGATION_ITEMS.map((id) => ({ id, visible: this.domain.navVisibility?.[id] !== false })),
-            enabled: !!domain.getJoinSettings(this.domain, roles), invitationCode: this.domain._join?.code || '',
+            actionUrl: this.url('manage_domains', { query: { targetDomain: this.selectedDomain._id } }),
+            avatarUploadUrl: this.url('manage_domains', { query: { targetDomain: this.selectedDomain._id } }),
+            domain: this.selectedDomain, domains: this.choices, isScratch: isScratchDomain(this.selectedDomain),
+            scratchCommunityEnabled: this.selectedDomain.scratchCommunityEnabled !== false,
+            showNativeTools: await canOpenNativeDomainTools(this, this.selectedDomain),
+            config: this.posterConfig(this.selectedDomain), mode: getDomainRankingMode(this.selectedDomain),
+            items: DOMAIN_NAVIGATION_ITEMS.map((id) => ({ id, visible: this.selectedDomain.navVisibility?.[id] !== false })),
+            enabled: !!domain.getJoinSettings(this.selectedDomain, roles), invitationCode: this.selectedDomain._join?.code || '',
             saved: this.request.query.saved === '1',
         };
     }
 
     protected async posterSaved() {
-        const url = this.url('manage_domains', { query: { saved: 1 } });
+        const url = this.url('manage_domains', { query: { targetDomain: this.selectedDomain._id, saved: 1 } });
         if (this.request.json || `${this.request.headers.accept || ''}`.includes('application/json')) {
             this.response.type = 'application/json';
-            const current = await domain.coll.findOne({ _id: this.domain._id }, { projection: { homePoster: 1 } });
+            const current = await domain.coll.findOne({ _id: this.selectedDomain._id }, { projection: { homePoster: 1 } });
             this.response.body = { success: true, url, config: this.posterConfig(current) };
         } else this.response.redirect = url;
     }
 
+    async postUploadAvatar() {
+        await updateDomainAvatar(this, this.selectedDomain);
+    }
+
     async postSaveSettings() {
         const body = this.request.body;
-        const current = this.domain;
+        const current = this.selectedDomain;
         const readText = (key: string, max: number, previous = '') => {
             const value = body[key];
             if (typeof value !== 'string' || (value.length > max && value !== previous)) throw new ValidationError(key);
@@ -530,27 +553,31 @@ class DomainEditHandler extends ManageHandler {
     }
 }
 
+async function updateDomainAvatar(handler: Handler, selected: DomainDoc) {
+    const domainId = selected._id;
+    const file = handler.request.files?.file;
+    if (!file || !file.size || file.size > DOMAIN_AVATAR_MAX_SIZE) throw new ValidationError('avatar');
+    const data = normalizeDomainAvatar(await readFile(file.filepath));
+    const { storagePath, avatarUrl } = createDomainAvatarTarget(domainId);
+    await storage.put(storagePath, data, handler.user._id);
+    try {
+        await domain.edit(domainId, { avatar: `url:${avatarUrl}`, avatarStoragePath: storagePath });
+    } catch (error) {
+        await storage.del([storagePath], handler.user._id).catch(() => undefined);
+        throw error;
+    }
+    const oldPath = selected.avatarStoragePath;
+    if (isOwnedDomainAvatarPath(domainId, oldPath)) storage.del([oldPath], handler.user._id).catch(() => undefined);
+    handler.response.body = { avatar: `url:${avatarUrl}`, avatarUrl };
+}
+
 class DomainAvatarUploadHandler extends ManageHandler {
     async prepare() {
         this.checkPerm(PERM.PERM_EDIT_DOMAIN);
     }
 
     async post() {
-        const domainId = this.domain._id;
-        const file = this.request.files?.file;
-        if (!file || !file.size || file.size > DOMAIN_AVATAR_MAX_SIZE) throw new ValidationError('avatar');
-        const data = normalizeDomainAvatar(await readFile(file.filepath));
-        const { storagePath, avatarUrl } = createDomainAvatarTarget(domainId);
-        await storage.put(storagePath, data, this.user._id);
-        try {
-            await domain.edit(domainId, { avatar: `url:${avatarUrl}`, avatarStoragePath: storagePath });
-        } catch (error) {
-            await storage.del([storagePath], this.user._id).catch(() => undefined);
-            throw error;
-        }
-        const oldPath = this.domain.avatarStoragePath;
-        if (isOwnedDomainAvatarPath(domainId, oldPath)) storage.del([oldPath], this.user._id).catch(() => undefined);
-        this.response.body = { avatar: `url:${avatarUrl}`, avatarUrl };
+        await updateDomainAvatar(this, this.domain);
     }
 }
 
@@ -624,7 +651,7 @@ class DomainDashboardHandler extends ManageHandler {
                     replacementDomain._id,
                     uid,
                     role === 'assistant' || !role ? 'default' : 'root',
-                    true,
+                    true, 'workspace',
                 );
                 const account = await user.coll.findOne({ _id: uid }, { projection: { defaultDomain: 1 } });
                 if (account?.defaultDomain === domainId) {
@@ -1186,6 +1213,18 @@ declare module '@hydrooj/framework' {
 
 export async function apply(ctx: Context) {
     ctx.Route('ranking', '/ranking', DomainRankHandler, PERM.PERM_VIEW_RANKING);
+    ctx.on('handler/after', async (h: Handler) => {
+        if (h.request.method.toLowerCase() !== 'get' || !h.response.template) return;
+        h.UiContext.canManageDomains = await canManageAnyDomain(h);
+    });
+    // The original single-domain forms edit the same resources as the control panel.
+    for (const name of ['DomainRankingSetting', 'DomainHomePoster', 'DomainNavigationSetting', 'DomainScratchCommunitySetting',
+        'DomainEdit', 'DomainAvatarUpload', 'DomainJoinApplications', 'DomainDashboard', 'DomainUser', 'DomainPermission', 'DomainRole']) {
+        ctx.on(`handler/before-prepare/${name}`, async (h: Handler) => {
+            if (h.args.domainId !== h.domain._id) throw new ValidationError('domainId');
+            if (!(await teacherManagedDomains(h)).some(d => d._id === h.domain._id)) throw new PermissionError(PERM.PERM_EDIT_DOMAIN);
+        });
+    }
     ctx.Route('manage_domains', '/manage/domains', ManageDomainsHandler);
     ctx.Route('domain_dashboard', '/domain/dashboard', DomainDashboardHandler);
     ctx.Route('domain_edit', '/domain/edit', DomainEditHandler);

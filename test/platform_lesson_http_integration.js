@@ -40,6 +40,8 @@ async function check() {
     await workspace.create('usage-school', '用量测试', teaching);
     await domains.add('usage-a', teaching, '用量测试域', '', 'usage-school');
     await domains.setJoin('usage-a', owner, true);
+    // Exercise the owner-only usage link from a panel this second administrator may actually open.
+    await domains.setUserRole('usage-a', admin, 'root', true);
     await users.setById(owner, { defaultDomain: 'usage-a' });
     await workspace.addMember('usage-school', idle, 'teacher');
     const pupil = await users.createInDomain('usage-a', 'usage-pupil@test.invalid', 'platform_pupil', password);
@@ -105,7 +107,7 @@ async function check() {
     const rowFor = uid => tableRows.find(row => row.querySelector('.pu-id').textContent === 'UID ' + uid);
     const cells = (uid) => [...rowFor(uid).querySelectorAll('td')].map(td => td.textContent.trim().replace(/\s+/g, ''));
     assert.deepEqual(cells(teaching), ['1', '60', '40', '15', '5', '190部分可估', '待核对']);
-    assert.deepEqual(cells(former), ['1', '10', '0', '0', '10', '未记录', '待核对']);
+    assert.deepEqual(cells(former), ['1', '10', '未记录', '未记录', '10', '未记录', '待核对']);
     assert.deepEqual(cells(idle), ['0', '0', '0', '0', '0', '0', '0']);
     assert.equal(rowFor(pupil), undefined);
 

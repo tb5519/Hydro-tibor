@@ -1,3 +1,4 @@
+{% set selectedRoute = "manage_domains" %}
 {% extends "manage_base.html" %}
 {% block manage_content %}
 {% include "partials/classflow_onboarding.html" %}
@@ -7,14 +8,27 @@
 {% macro tab(id, label) %}
 <button type="button" id="domain-tab-{{ id }}" data-domain-tab="{{ id }}" aria-controls="domain-panel-{{ id }}">{{ label }}</button>
 {% endmacro %}
-<div class="domain-workbench" data-domain-settings-editor data-avatar-url="{{ url('domain_avatar_upload', domainId=domain._id) }}">
+<div class="domain-workbench" data-domain-settings-editor data-avatar-url="{{ avatarUploadUrl }}">
   <header class="dw-heading">
     <h1>管理域</h1>
-    <label class="dw-domain-picker"><span>当前域</span><select aria-label="切换管理域" data-domain-picker>
-      {% for item in domains %}<option value="{{ url('manage_domains', domainId=item._id) }}"{% if item._id == domain._id %} selected{% endif %}>{{ item.name }}</option>{% endfor %}
-    </select></label>
+    <span class="dw-teaching-domain">所在教学域 <strong>{{ UiContext.domain.name or UiContext.domain._id }}</strong></span>
   </header>
-  <form class="dw-card" method="post" action="{{ url('manage_domains', domainId=domain._id) }}" data-domain-form>
+  <nav class="dw-roster" aria-label="可管理的域">
+    <div class="dw-roster__header"><h2>可管理的域 <span>{{ domains|length }}</span></h2>
+      {% if domains|length > 8 %}<input class="dw-domain-search" type="search" placeholder="搜索域名称或编号" aria-label="搜索可管理的域" data-domain-search>{% endif %}
+    </div>
+    <div class="dw-domain-grid">
+      {% for item in domains %}
+        <a class="dw-domain-link" href="{{ url('manage_domains', query={targetDomain:item._id}) }}" data-domain-link data-domain-id="{{ item._id }}"{% if item._id == domain._id %} aria-current="true"{% endif %}>
+          <img loading="lazy" src="{{ avatarUrl(item.avatar) if item.avatar else assetUrl('/img/team_avatar.png') }}" alt="" width="34" height="34">
+          <span class="dw-domain-label"><strong data-domain-link-name>{{ item.name }}</strong><small>{{ item._id }}</small></span>
+          {% if item._id == domain._id %}<span class="dw-selected">正在编辑</span>{% endif %}
+        </a>
+      {% endfor %}
+    </div>
+    {% if domains|length > 8 %}<p data-no-domains hidden>没有找到匹配的域。</p>{% endif %}
+  </nav>
+  <form class="dw-card" method="post" action="{{ actionUrl }}" data-domain-form>
     <input type="hidden" name="operation" value="save_settings">
     <div class="dw-tabs" aria-label="域设置分类" data-domain-tabs>
       {{ tab('profile','域资料') }}
@@ -80,9 +94,9 @@
         <input class="dw-switch" type="checkbox" name="enabled"{% if enabled %} checked{% endif %}></label>
       <label class="dw-field dw-code" data-join-code data-live-share-private><span>加入指令 <small>选填</small></span><input type="text" name="invitationCode" maxlength="64" value="{{ invitationCode }}" autocomplete="off" placeholder="留空即可直接加入"></label>
     </section>
-    <footer class="dw-footer"><span data-settings-status role="status" aria-live="polite">{% if saved %}已保存更改{% endif %}</span><button class="dw-save" type="submit" data-settings-save>保存更改</button></footer>
+    <footer class="dw-footer"><div><small class="dw-save-target">保存至「<span data-save-target-name>{{ domain.name }}</span>」</small><span data-settings-status role="status" aria-live="polite">{% if saved %}已保存更改{% endif %}</span></div><button class="dw-save" type="submit" data-settings-save>保存更改</button></footer>
   </form>
-  <a class="dw-more" href="{{ url('domain_dashboard', domainId=domain._id) }}"><span class="icon icon-settings" aria-hidden="true"></span>更多域管理工具<span aria-hidden="true">›</span></a>
+  {% if showNativeTools %}<a class="dw-more" href="{{ url('domain_dashboard', domainId=domain._id) }}"><span class="icon icon-settings" aria-hidden="true"></span>更多域管理工具<span aria-hidden="true">›</span></a>{% endif %}
   <dialog class="dw-dialog" data-unsaved-dialog aria-labelledby="dw-unsaved-title">
     <h2 id="dw-unsaved-title">保存后再切换域？</h2>
     <p>「<span data-dirty-domain>{{ domain.name }}</span>」还有未保存的更改。</p>

@@ -75,9 +75,10 @@
     {% if rows|length %}
       <table><thead><tr><th scope="col">老师</th><th scope="col">课次</th><th scope="col">课堂累计</th><th scope="col">直连<br>主通道</th><th scope="col">腾讯<br>主通道</th><th scope="col">待识别</th><th scope="col">腾讯额度<br>估算</th><th scope="col">腾讯云<br>核实用量</th></tr></thead>
       <tbody>{% for teacher in rows %}<tr>
+        {% set missingRoute = teacher.unknownMinutes > 0 and not teacher.directMinutes and not teacher.tencentMinutes %}
         <th scope="row">{{ teacher.name }}<small class="pu-id">UID {{ teacher.uid }}</small></th>
         <td data-label="课次">{{ teacher.classCount }}</td><td data-label="课堂累计">{{ amount(teacher.classMinutes) }}</td>
-        <td data-label="直连主通道">{{ amount(teacher.directMinutes) }}</td><td data-label="腾讯主通道">{{ amount(teacher.tencentMinutes) }}</td>
+        <td data-label="直连主通道">{{ amount(null if missingRoute else teacher.directMinutes,'','未记录') }}</td><td data-label="腾讯主通道">{{ amount(null if missingRoute else teacher.tencentMinutes,'','未记录') }}</td>
         <td data-label="待识别">{{ amount(teacher.unknownMinutes) }}</td><td data-label="腾讯额度估算">{{ amount(teacher.tencentResourceMinutes,'','未记录',teacher.localEstimatePartial) }}</td><td data-label="腾讯云核实用量">{{ amount(teacher.cloudVerifiedMinutes,'','待核对') }}</td>
       </tr>{% endfor %}</tbody></table>
     {% else %}<p class="pu-empty">这段时间没有课堂用量记录。</p>{% endif %}

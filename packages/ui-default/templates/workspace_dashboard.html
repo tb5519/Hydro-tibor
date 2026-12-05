@@ -170,9 +170,9 @@
         {% if domains.length %}
           <div class="teacher-workspace__domains">
             {% for item in domains %}
-              <a class="teacher-workspace__domain" href="{% if item.domainType == 'scratch' %}{{ url('scratch_main', { domainId: item._id }) }}{% elif canCreateDomain %}{{ url('manage_domains', { domainId: item._id }) }}{% else %}{{ url('homepage', { domainId: item._id }) }}{% endif %}">
+              <a class="teacher-workspace__domain" href="{% if canManage[item._id] %}{{ url('manage_domains', query={targetDomain:item._id}) }}{% else %}{{ url('scratch_main' if item.domainType == 'scratch' else 'homepage', { domainId: item._id }) }}{% endif %}">
                 <div><h3>{{ item.name|default(item._id) }}</h3><p>{{ item._id }} · {% if item.domainType == 'scratch' %}Scratch 创作域{% else %}OJ 编程域{% endif %}</p></div>
-                <span class="teacher-workspace__enter">{% if canCreateDomain and item.domainType != 'scratch' %}{{ _('Manage domain') }}{% else %}{{ _('Enter domain') }}{% endif %} →</span>
+                <span class="teacher-workspace__enter">{% if canManage[item._id] %}{{ _('Manage domain') }}{% else %}{{ _('Enter domain') }}{% endif %} →</span>
               </a>
             {% endfor %}
           </div>
@@ -203,7 +203,7 @@
             </label>
             <button class="rounded primary button" type="submit"><span class="icon icon-add"></span>{{ _('Create Domain') }}</button>
           </form>
-          <p class="teacher-workspace__tip">{{ _('Domain IDs are globally unique. After creation, the workspace owner becomes the domain owner automatically.') }}</p>
+          <p class="teacher-workspace__tip">域 ID 全站唯一。创建后，你可以在控制面板的「管理域」里设置这个课堂。</p>
           <p class="teacher-workspace__tip">Scratch 域提供作品、作业和素材，不参与全域排行榜。创建后域类型固定。</p>
         {% else %}
           <div class="teacher-workspace__locked">{{ _('Only workspace owners, administrators, and teachers can create domains.') }}</div>

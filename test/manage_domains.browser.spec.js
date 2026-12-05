@@ -40,7 +40,7 @@ before(async () => {
 });
 after(async () => browser?.close());
 
-async function fixture(t, width = 1400) {
+async function fixture(t, width = 1400, extraDomains = 0) {
     const page = await browser.newPage({ viewport: { width, height: 900 } });
     page.setDefaultTimeout(5000);
     t.after(() => page.close());
@@ -51,6 +51,7 @@ async function fixture(t, width = 1400) {
         { _id: 'cpp', name: 'C++ 训练', domainType: 'oj', bulletin: 'C++ 域简介', avatar: '' },
         { _id: 'scratch', name: 'Scratch 创作', domainType: 'scratch', bulletin: '创作课', avatar: '' },
     ];
+    for (let i = 0; i < extraDomains; i++) domains.push({ _id: 'room-' + i, name: '专题课堂 ' + i, domainType: 'oj', avatar: '' });
     const data = {};
     for (const domain of domains) data[domain._id] = { domain, domains, isScratch: domain.domainType === 'scratch',
         mode: 'single', enabled: false, invitationCode: '', scratchCommunityEnabled: true, items: navItems.map(id => ({ id, visible: true })),
@@ -62,7 +63,8 @@ async function fixture(t, width = 1400) {
     });
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     const origin = 'http://127.0.0.1:' + server.address().port;
-    const address = id => origin + '/d/' + id + '/manage/domains';
+    const base = '/d/teaching-only/manage/domains';
+    const address = id => origin + base + '?targetDomain=' + encodeURIComponent(id);
     t.after(() => { server.closeAllConnections(); server.close(); });
     async function render(req, res) {
         const url = new URL(req.url, origin);
@@ -72,8 +74,9 @@ async function fixture(t, width = 1400) {
         };
         if (url.pathname === '/theme.css') return reply({ contentType: 'text/css', body: css });
         if (url.pathname === '/editor.js') return reply({ contentType: 'text/javascript', body: javascript });
-        const id = url.pathname.match(/^\/d\/([^/]+)\/(?:manage\/domains|domain\/avatar)$/)?.[1];
-        if (!data[id]) return reply({ contentType: 'image/svg+xml', body: image });
+        if (url.pathname !== base) return reply({ contentType: 'image/svg+xml', body: image });
+        const id = url.searchParams.get('targetDomain');
+        if (!data[id]) return reply({ status: 404, contentType: 'text/plain', body: 'Invalid domain' });
         const state = data[id];
         if (req.method === 'POST') {
             const chunks = [];
@@ -82,7 +85,7 @@ async function fixture(t, width = 1400) {
             const values = Object.fromEntries(body);
             posts.push({ id, values });
             if (fail) { fail = false; return reply({ status: 503, json: { error: { message: '保存失败，请重试' } } }); }
-            if (url.pathname.endsWith('/domain/avatar')) {
+            if (values.operation === 'upload_avatar') {
                 state.domain.avatar = 'new-avatar';
                 return reply({ json: { avatar: state.domain.avatar, avatarUrl: '/new-avatar.svg' } });
             }
@@ -97,11 +100,12 @@ async function fixture(t, width = 1400) {
             }
             if (state.isScratch) state.scratchCommunityEnabled = Boolean(values.scratchCommunityEnabled);
             state.enabled = Boolean(values.enabled); state.invitationCode = values.invitationCode;
-            return reply({ json: { success: true, config: state.config, url: address(id) + '?saved=1' } });
+            return reply({ json: { success: true, config: state.config, url: address(id) + '&saved=1' } });
         }
-        const urlFor = (name, args = {}) => name === 'manage_domains' ? address(args.domainId || id)
-            : '/d/' + (args.domainId || id) + '/' + (name === 'domain_avatar_upload' ? 'domain/avatar' : name);
+        const urlFor = (name, args = {}) => name === 'manage_domains' ? address(args.query.targetDomain)
+            : '/d/' + (args.domainId || 'teaching-only') + '/' + name;
         const markup = env.render('manage_domains.html', { ...state, saved: !!url.searchParams.get('saved'), selectedRoute: 'manage_domains',
+            actionUrl: address(id), avatarUploadUrl: address(id), UiContext: { domain: { _id: 'teaching-only', name: '所在教学班' } },
             _: value => value, url: urlFor, avatarUrl: () => '/new-avatar.svg', assetUrl: asset => asset,
             sidemenu: { render_item: () => '' }, ui: { getNodes: () => [] }, handler: { user: { hasPerm: () => true, hasPriv: () => true } } });
         return reply({ contentType: 'text/html; charset=utf-8', body: markup });
@@ -118,11 +122,15 @@ test('edits and saves each domain independently and retains inputs after a faile
     const { page, posts, errors, address, failNextSave } = await fixture(t);
     const tab = name => page.getByRole('tab', { name });
     const save = page.getByRole('button', { name: '保存更改', exact: true });
-    const picker = page.getByRole('combobox', { name: '切换管理域' });
+    const list = page.getByRole('navigation', { name: '可管理的域' });
+    const pick = id => list.locator('[data-domain-id="' + id + '"]').click();
     const name = page.getByLabel('域名称', { exact: true });
     assert.equal(await name.inputValue(), 'Python 基础');
+    assert.equal(await list.getByRole('link').count(), 3);
+    for (const link of await list.getByRole('link').all()) assert.ok(await link.isVisible());
+    assert.equal(await page.locator('.dw-teaching-domain strong').innerText(), '所在教学班');
     assert.ok(await save.isDisabled());
-    await picker.selectOption({ label: 'C++ 训练' });
+    await pick('cpp');
     await page.waitForURL(address('cpp'));
     await name.fill('算法工作坊');
     await page.getByLabel('域简介').fill('练习、复盘和比赛。');
@@ -146,6 +154,8 @@ test('edits and saves each domain independently and retains inputs after a faile
     assert.ok(await save.isDisabled());
     const result = posts.at(-1);
     assert.equal(result.id, 'cpp');
+    assert.equal(new URL(page.url()).pathname, '/d/teaching-only/manage/domains');
+    assert.equal(await page.locator('[data-save-target-name]').innerText(), '算法工作坊');
     assert.equal(result.values.mode, 'all');
     assert.equal(result.values.invitationCode, 'MYROOM');
     assert.equal(result.values.show_record_main, undefined);
@@ -155,7 +165,7 @@ test('edits and saves each domain independently and retains inputs after a faile
     await tab('导航与排名').click();
     assert.ok(await page.getByLabel('全域排行').isChecked());
     assert.ok(!(await page.locator('[name=show_record_main]').isChecked()));
-    await picker.selectOption({ label: 'Python 基础' });
+    await pick('python');
     await page.waitForURL(address('python'));
     assert.equal(await name.inputValue(), 'Python 基础');
     await tab('导航与排名').click();
@@ -167,7 +177,8 @@ test('edits and saves each domain independently and retains inputs after a faile
 test('handles unsaved domain changes, media operations and narrow-screen tabs', async t => {
     const { page, posts, errors, address } = await fixture(t, 375);
     const tab = name => page.getByRole('tab', { name });
-    const picker = page.getByRole('combobox', { name: '切换管理域' });
+    const list = page.getByRole('navigation', { name: '可管理的域' });
+    const pick = id => list.locator('[data-domain-id="' + id + '"]').click();
     const name = page.getByLabel('域名称', { exact: true });
     const checkWidth = async () => {
         const overflow = await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth
@@ -178,10 +189,11 @@ test('handles unsaved domain changes, media operations and narrow-screen tabs', 
     };
     await checkWidth();
     await name.fill('Python 工作坊');
-    await picker.selectOption({ label: 'Scratch 创作' });
+    await pick('scratch');
     await page.getByRole('button', { name: '继续编辑' }).click();
     assert.equal(await name.inputValue(), 'Python 工作坊');
-    assert.equal(await picker.inputValue(), address('python'));
+    assert.equal(await list.locator('[aria-current=true]').getAttribute('data-domain-id'), 'python');
+    assert.equal(page.url(), address('python'));
     const png = await page.evaluate(() => {
         const canvas = document.createElement('canvas');
         canvas.width = 64; canvas.height = 64;
@@ -193,6 +205,8 @@ test('handles unsaved domain changes, media operations and narrow-screen tabs', 
     await page.getByLabel('更换域图片').setInputFiles(file);
     await page.locator('[data-domain-avatar][src="/new-avatar.svg"]').waitFor();
     assert.ok(posts.at(-1).values.file.size > 0);
+    assert.equal(posts.at(-1).id, 'python');
+    assert.equal(posts.at(-1).values.operation, 'upload_avatar');
     await tab('首页海报').click();
     await page.getByLabel('上传海报图片').setInputFiles(file);
     await page.locator('[data-poster-image][src="/new-poster.svg"]').waitFor();
@@ -204,7 +218,7 @@ test('handles unsaved domain changes, media operations and narrow-screen tabs', 
     await checkWidth();
     await tab('加入方式').click();
     await checkWidth();
-    await picker.selectOption({ label: 'Scratch 创作' });
+    await pick('scratch');
     await page.getByRole('button', { name: '保存并切换' }).click();
     await page.waitForURL(address('scratch'));
     assert.equal(await name.inputValue(), 'Scratch 创作');
@@ -218,12 +232,28 @@ test('handles unsaved domain changes, media operations and narrow-screen tabs', 
     assert.equal(posts.at(-1).values.mode, undefined);
     await tab('域资料').click();
     await name.fill('放弃的修改');
-    await picker.selectOption({ label: 'Python 工作坊' });
+    await pick('python');
     await page.getByRole('button', { name: '放弃更改' }).click();
     await page.waitForURL(address('python'));
     assert.equal(await name.inputValue(), 'Python 工作坊');
-    await picker.selectOption({ label: 'Scratch 创作' });
+    await pick('scratch');
     await page.waitForURL(address('scratch'));
     assert.equal(await name.inputValue(), 'Scratch 创作');
     assert.deepEqual(errors, []);
+});
+
+test('searches a large domain list by name or id without changing the settings target', async t => {
+    const { page, address } = await fixture(t, 375, 9);
+    const list = page.getByRole('navigation', { name: '可管理的域' });
+    const search = list.getByRole('searchbox');
+    await search.fill('room-8');
+    assert.equal(await list.getByRole('link').count(), 1);
+    assert.match(await list.getByRole('link').innerText(), /专题课堂 8/);
+    await search.fill('does-not-exist');
+    assert.ok(await list.getByText('没有找到匹配的域。').isVisible());
+    assert.equal(await page.locator('[data-save-target-name]').innerText(), 'Python 基础');
+    await search.fill('专题课堂 7');
+    await list.getByRole('link').click();
+    await page.waitForURL(address('room-7'));
+    assert.equal(await page.locator('[data-save-target-name]').innerText(), '专题课堂 7');
 });

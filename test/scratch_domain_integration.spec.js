@@ -464,10 +464,11 @@ function templateHarness(domainTypeValue, teacher = false, profile = true) {
     const env = new nunjucks.Environment(new nunjucks.FileSystemLoader(path.resolve(root, '../../ui-default/templates')), { autoescape: true });
     env.addGlobal('typeof', (value) => typeof value);
     env.addFilter('assign', (value, args) => Object.assign(value, args));
+    const UiContext = { domain, canManageDomains: teacher };
     const state = {
         _: (value) => value, perm: PERM, PRIV,
         page_name: domainTypeValue === 'scratch' ? 'scratch_main' : 'homepage',
-        handler: { user: member, domain, request: { query: {} } }, UiContext: { domain },
+        handler: { user: member, domain, UiContext, request: { query: {} } }, UiContext,
         avatarUrl: () => '/avatar.png',
         url: (name) => { urls.push(name); return `/${name}`; },
         model: {
@@ -540,6 +541,19 @@ describe('Scratch domain navigation, footer and creation templates', () => {
                 assert.equal(dom.window.document.querySelector('a[href="/domain_edit"]'), null);
                 dom.window.close();
             }
+        }
+    });
+
+    it('links teachers to all their settings from a classroom where they cannot edit', () => {
+        const ui = load('lib/ui.ts', { '../model/builtin': permission, './record_list_scope': { canManageRecordList: () => false } }, { global: { Hydro: { ui: {} } } });
+        for (const type of ['oj', 'scratch']) {
+            const { render, state } = templateHarness(type);
+            state.ui = ui;
+            state.UiContext.canManageDomains = true;
+            const dom = render('partials/nav.html');
+            assert.ok(dom.window.document.querySelector('.nav__list--main a[href="/manage_domains"]'), type);
+            assert.equal(dom.window.document.querySelector('a[href="/scratch_assignment_create"]'), null);
+            dom.window.close();
         }
     });
 

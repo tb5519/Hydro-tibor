@@ -25,6 +25,7 @@ const unavailable = (reason: string): PlatformTrtcUsage => ({ status: 'unavailab
 const waiting = '已排队查询腾讯用量，请稍后刷新。';
 const missing = '未配置腾讯云用量查询凭证。';
 const expired = '该日期超出腾讯近三个月的房间用量查询范围。';
+const throttled = '腾讯云正在限频，请稍后刷新。';
 const localStamp = (ms: number) => new Date(ms + 8 * 3600000).toISOString().slice(0, 16).replace('T', ' ');
 
 export function trtcUsageSettings(env = process.env, file = join(homedir(), '.hydro', 'trtc.json')): Settings {
@@ -106,9 +107,21 @@ function signedHeaders(credentials: Credentials, body: string, now: number) {
 
 function failureMessage(code: string) {
     if (/AuthFailure|UnauthorizedOperation|NoPermission/.test(code)) return '腾讯云查询凭证无效或缺少房间用量查询权限。';
-    if (/LimitExceeded|FreqOverLimit|Throttl/.test(code)) return '腾讯云正在限频，请稍后刷新。';
+    if (/LimitExceeded|FreqOverLimit|Throttl/.test(code)) return throttled;
     if (/Unsupported|SdkAppIdNotExist|ResourceNotFound/.test(code)) return '腾讯云未提供该应用的房间用量。';
     return '腾讯云房间用量暂不可用，请稍后刷新。';
+}
+
+function roomsById(entries: [string, RoomUsageSeconds][]): Rooms {
+    const rooms: Rooms = Object.create(null);
+    for (const [rawId, seconds] of entries) {
+        // Tencent's production CSV pads string room IDs with a tab. Normalize
+        // on read so existing daily reports and new responses match identically.
+        const id = rawId.replace(/\t+$/, '');
+        if (!rooms[id]) rooms[id] = { ...seconds };
+        else for (const field of Object.values(keys)) rooms[id][field] += seconds[field];
+    }
+    return rooms;
 }
 
 export class TrtcUsageQueue {
@@ -123,7 +136,7 @@ export class TrtcUsageQueue {
         if (!Number.isSafeInteger(sdkAppId) || sdkAppId <= 0 || sdkAppId > 0xFFFFFFFF) return unavailable('没有有效的腾讯云应用编号。');
         const _id = `${sdkAppId}:${day}`;
         const row = await this.coll.findOne({ _id });
-        const cached: PlatformTrtcUsage = row?.rooms ? { status: 'ok', sdkAppId, rooms: Object.fromEntries(row.rooms), asOf: row.asOf } : undefined;
+        const cached: PlatformTrtcUsage = row?.rooms ? { status: 'ok', sdkAppId, rooms: roomsById(row.rooms), asOf: row.asOf } : undefined;
         if (bounds.reason) return cached || unavailable(bounds.reason);
         if (row?.refreshAfter > new Date(now) && (cached || row.reason)) return cached || unavailable(row.reason);
         if (!config.credentials) return cached || unavailable(missing);
@@ -174,8 +187,9 @@ export class TrtcUsageQueue {
                 }
             } catch { reason = '腾讯云房间用量暂不可用，请稍后刷新。'; }
         }
-        await this.coll.updateOne(owned, { $set: { reason: reason || '查询日期无效。', refreshAfter: new Date(now + 60000) },
-            $unset: { dueAt: '' } });
+        const retryAt = new Date(now + 60000);
+        await this.coll.updateOne(owned, { $set: { reason: reason || '查询日期无效。', refreshAfter: retryAt,
+            ...(reason === throttled && { dueAt: retryAt }) }, ...(reason !== throttled && { $unset: { dueAt: '' } }) });
     }
 }
 

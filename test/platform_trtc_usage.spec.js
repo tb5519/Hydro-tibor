@@ -38,6 +38,26 @@ test('keeps application signing keys distinct from cloud query credentials', t =
     assert.equal(trtcUsageSettings({ TENCENTCLOUD_SECRET_ID: 'only-id' }, file).credentials, undefined);
 });
 
+test('matches padded production room IDs in stored daily reports and new CSV responses', async () => {
+    const coll = mongo.db().collection('padded-rooms');
+    const id = 'obo_' + '4'.repeat(32);
+    const csv = header + '\n' + id + '\t,60,2,0,0,0,0\n' + id + ',5,0,0,0,0,0\n';
+    const now = Date.parse('2026-12-05T03:00Z');
+    const worker = new TrtcUsageQueue(coll, () => ({ sdkAppId: 134, credentials: { secretId: 'id', secretKey: 'test' } }),
+        async () => Response.json({ Response: { Data: csv } }), () => now);
+    await coll.insertOne({ _id: '134:2026-12-01', rooms: Object.entries(parseTrtcRoomUsage(csv)), asOf: new Date(now),
+        refreshAfter: new Date(now + 60000) });
+    await worker.get('2026-12-02');
+    await worker.processNext();
+    for (const date of ['2026-12-01', '2026-12-02']) {
+        const result = await worker.get(date);
+        assert.equal(result.status, 'ok');
+        assert.deepEqual(Object.keys(result.rooms), [id]);
+        assert.equal(result.rooms[id].audio, 65);
+        assert.equal(result.rooms[id].sd, 2);
+    }
+});
+
 test('queues Beijing dates, shares the 15-second limit across workers/apps and retains results across restarts', async () => {
     const coll = mongo.db().collection('concurrency');
     const send = []; const credentials = { secretId: 'test-id', secretKey: 'query-secret', token: 'temporary-token' };
@@ -110,6 +130,9 @@ test('missing credentials, denial, throttling, and invalid data surface as unava
         await worker.processNext();
         const result = await worker.get('2026-12-02');
         assert.equal(result.status, 'unavailable'); assert.match(result.reason, reason);
+        if (value.Error?.Code === 'OperationDenied.FreqOverLimit') {
+            assert.equal(+(await coll.findOne({ _id: '134:2026-12-02' })).dueAt, now + 60000);
+        }
         assert.equal(result.rooms, undefined);
         now += 60000;
     }

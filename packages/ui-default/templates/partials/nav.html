@@ -136,7 +136,9 @@
         {% if handler.user.hasPerm(perm.PERM_EDIT_DOMAIN) %}
           <li class="nav__list-item"><a href="{{ url('scratch_assignment_create') }}" class="nav__item{% if page_name == 'scratch_assignment_create' %} nav--active{% endif %}">发布作业</a></li>
           <li class="nav__list-item"><a href="{{ url('domain_user') }}" class="nav__item{% if page_name == 'domain_user' %} nav--active{% endif %}">学员管理</a></li>
-          {% if not handler.session.sudoUid %}<li class="nav__list-item"><a href="{{ url('manage_domains') }}" class="nav__item{% if page_name.startsWith('manage_') %} nav--active{% endif %}">{{ _('manage_dashboard') }}</a></li>{% endif %}
+        {% endif %}
+        {% if UiContext.canManageDomains %}
+          <li class="nav__list-item"><a href="{{ url('manage_domains') }}" class="nav__item{% if page_name.startsWith('manage_') %} nav--active{% endif %}">{{ _('manage_dashboard') }}</a></li>
         {% endif %}
       {% else %}
       {% set domainNavVisibility = UiContext.domain.navVisibility or {} %}

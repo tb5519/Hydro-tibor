@@ -386,6 +386,8 @@ export interface DomainDoc extends Record<string, any> {
     /** Missing preserves the existing Scratch community. Closing it retains all publications and interactions. */
     scratchCommunityEnabled?: boolean;
     owner: number;
+    /** Account that created the domain. Older workspace domains can have a separate owner. */
+    createdBy?: number;
     roles: Dictionary<string>;
     avatar: string;
     bulletin: string;

@@ -469,14 +469,14 @@ describe('joined-domain menu templates', () => {
             handler: { user: { _id: 20, pinnedDomains: domains.map((item) => item._id), hasPriv: () => true } },
             model: { builtin: { PRIV: { PRIV_CREATE_DOMAIN: 1, PRIV_USER_PROFILE: 2 } } },
             avatarUrl: () => '/avatar.png', _: (value) => value,
-            url: (name, args = {}) => `/${name}/${args.domainId || ''}`,
+            url: (name, args = {}) => `/${name}/${args.domainId || ''}${args.query ? '?' + new URLSearchParams(args.query) : ''}`,
         })).window.document;
         assert.equal(document.querySelectorAll('.home-domains__card').length, 2);
         assert.equal(document.querySelectorAll('.domain-auto-star').length, 0);
         assert.equal(document.querySelectorAll('.home-domains__enter').length, 2);
         assert.equal(document.querySelectorAll('[data-star-action], [data-star], input[value="star"]').length, 0);
         assert.equal(document.querySelectorAll('input[name="operation"][value="leave"]').length, 2);
-        assert.ok(document.querySelector('a[href="/manage_domains/class-0"]'));
+        assert.ok(document.querySelector('a[href="/manage_domains/?targetDomain=class-0"]'));
         assert.ok(document.getElementById('join-domain-button'));
     });
 });

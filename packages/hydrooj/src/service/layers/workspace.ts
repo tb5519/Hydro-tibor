@@ -24,6 +24,10 @@ function isWorkspaceNeutralPath(path: string, method: string) {
         || WORKSPACE_NEUTRAL_PATHS.some((pattern) => pattern.test(path));
 }
 
+export function inAssignedTeachingWorkspace(assigned: string[], workspaceId: string) {
+    return assigned.length ? assigned.includes(workspaceId) : workspaceId === workspace.LEGACY_WORKSPACE_ID;
+}
+
 /**
  * Enforce the teacher-workspace boundary for every domain request. Membership
  * in system is retained for Hydro compatibility, but it no longer grants a
@@ -49,9 +53,7 @@ export async function resolveWorkspaceAccess(ctx: KoaContext) {
     if (!workspace.isEnabled()) return { allowed: true, redirect: '' };
     const assignedWorkspaceIds = await workspace.getAssignedWorkspaceIds(currentUser._id);
     const currentWorkspaceId = workspace.resolveDomainWorkspaceId(ctx.domainInfo);
-    const allowed = assignedWorkspaceIds.length
-        ? assignedWorkspaceIds.includes(currentWorkspaceId)
-        : currentWorkspaceId === workspace.LEGACY_WORKSPACE_ID;
+    const allowed = inAssignedTeachingWorkspace(assignedWorkspaceIds, currentWorkspaceId);
     if (!allowed && assignedWorkspaceIds.length && ['GET', 'HEAD'].includes(ctx.request.method)) {
         const domains = await workspace.getDomains(assignedWorkspaceIds[0]);
         const preferredDomain = domains.find((item) => item._id === (currentUser as any).defaultDomain) || domains[0];

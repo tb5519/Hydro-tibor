@@ -58,7 +58,7 @@ inject('Nav', 'record_main', {
 }, (handler) => (handler.user.hasPriv(PRIV.PRIV_USER_PROFILE)
     ? true : handler.user.hasPerm(PERM.PERM_VIEW_RECORD)));
 inject('Nav', 'ranking', { prefix: 'ranking' }, PERM.PERM_VIEW_RANKING);
-const canManageDomain = (handler) => !handler.session?.sudoUid && handler.user.hasPerm(PERM.PERM_EDIT_DOMAIN);
+const canManageDomain = (handler) => !handler.session?.sudoUid && handler.UiContext?.canManageDomains === true;
 inject('Nav', 'manage_dashboard', { prefix: 'manage' },
     (handler) => handler.user.hasPriv(PRIV.PRIV_EDIT_SYSTEM) || canManageDomain(handler));
 inject('ControlPanel', 'manage_domains', {}, canManageDomain);

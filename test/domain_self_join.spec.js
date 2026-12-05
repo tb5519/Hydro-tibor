@@ -28,9 +28,12 @@ const handlerSource = `
         ${section(modelSource, '    static getJoinSettings(', '    @ArgMethod\n    static async getPrefixSearch')}
     }
     ${section(source, 'class ManageHandler extends Handler', 'class DomainNavigationSettingHandler')}
+    ${section(fs.readFileSync(path.join(root, 'packages/hydrooj/src/service/layers/workspace.ts'), 'utf8'), 'export function inAssignedTeachingWorkspace', '/**')}
+    ${fs.readFileSync(path.join(root, 'packages/hydrooj/src/lib/teacher_domains.ts'), 'utf8').replace(/^import .*;$/gm, '')}
     ${section(source, 'class ManageDomainsHandler', 'export class DomainScratchCommunitySettingHandler')}
     ${fs.readFileSync(path.join(root, 'packages/hydrooj/src/lib/home_poster.ts'), 'utf8').replace("import system from '../model/system';", '')}
     import { getDomainRankingMode } from './packages/hydrooj/src/lib/domain_ranking';
+    ${fs.readFileSync(path.join(root, 'packages/hydrooj/src/lib/domain_creator_history.ts'), 'utf8').replace(/^import .*;$/gm, '')}
     ${section(source, 'class DomainJoinApplicationsHandler', 'class DomainAddStudentHandler')}
     ${section(source, 'class DomainJoinHandler', 'export const DomainApi')}
     export { DomainJoinApplicationsHandler, DomainJoinHandler, DomainSearchHandler, DomainModel, ManageDomainsHandler };
@@ -85,9 +88,11 @@ beforeEach(async () => {
     vm.runInNewContext(compiled, {
         module: mod, exports: mod.exports, require, Date, URL,
         Handler: class {}, domain, system: { get: () => '/system-banner.jpg' },
-        PERM: { PERM_EDIT_DOMAIN: 2n },
+        PERM: { PERM_EDIT_DOMAIN: 2n }, PRIV: { PRIV_USER_PROFILE: 1 }, BUILTIN_ROLES: { root: 2n, default: 0n },
+        isPlatformOwnerAccount: (actor) => actor._id === 2 && actor.hasPriv(4),
+        PermissionError: class PermissionError extends Error { constructor() { super('Permission denied'); } },
         workspace: {
-            LEGACY_WORKSPACE_ID: 'tang',
+            LEGACY_WORKSPACE_ID: 'tang', isEnabled: () => true, coll: db.collection('workspace'), collMember: db.collection('workspace.member'),
             getAssignedWorkspaceIds: async () => assignedWorkspaceIds,
             getDomains: (workspaceId) => db.collection('domain').find({ workspaceId }).project({ _id: 1, name: 1, avatar: 1 }).sort({ _id: 1 }).toArray(),
             isPlatformAdmin: () => platformAdmin,
@@ -99,7 +104,7 @@ beforeEach(async () => {
         avatar: (value) => `/avatar/${encodeURIComponent(value)}`,
         isScratchDomain: (ddoc) => ddoc.domainType === 'scratch',
         user: {
-            getById: async (_, uid) => ({ _id: uid, uname: '老师' }),
+            getById: async (id, uid) => ({ _id: uid, uname: '老师', hasPerm: () => id === 'ClassA', hasPriv: () => false }),
             listGroup: async () => [{ name: 'existing', uids: [7] }],
             updateGroup: async (...args) => groupUpdates.push(args),
         },
@@ -334,6 +339,10 @@ describe('one-click and code-based self joining', () => {
 });
 
 describe('teacher domain settings', () => {
+    beforeEach(async () => {
+        await db.collection('workspace').insertMany(['teacherA', 'teacherB'].map(_id => ({ _id, status: 'active' })));
+        await domain.edit('ClassA', { owner: 20 });
+    });
     const nav = ['problem_mistake', 'training_main', 'contest_main', 'homework_main', 'record_main', 'ranking'];
     const form = (changes = {}) => ({
         name: 'ClassA', bulletin: '', title: '', subtitle: '', layout: 'banner', mode: 'single',
@@ -342,7 +351,11 @@ describe('teacher domain settings', () => {
     async function panel(id, body, options = {}) {
         const h = handler('ManageDomainsHandler', { method: body ? 'POST' : 'GET', ...options });
         h.domain = { _id: id };
-        h.user.scope = 2n;
+        h.user.scope = options.scope ?? 2n;
+        h.user._id = options.uid ?? 20;
+        h.user.hasPriv = () => options.denied !== true;
+        h.session = options.session || {};
+        h.request.query = options.query || {};
         h.request.body = body || {};
         if (options.origin) h.request.headers.origin = options.origin;
         await h.prepare({ domainId: id, operation: 'save_settings', ...body });
@@ -351,14 +364,16 @@ describe('teacher domain settings', () => {
         return h;
     }
 
-    it('lists only editable domains in this workspace and saves either classroom independently', async () => {
+    it('lists editable domains across workspaces and saves either classroom independently', async () => {
         await seed('ClassB', { homePoster: '/original.jpg', _join: OPEN });
         await seed('ReadOnly');
         await seed('Elsewhere', { workspaceId: 'teacherB' });
-        for (const id of ['ClassA', 'ClassB', 'Elsewhere']) await domain.setUserInDomain(id, 20, { role: 'root' });
+        for (const id of ['ClassA', 'ClassB', 'Elsewhere']) await domain.setUserInDomain(id, 20, { role: 'root', join: true });
         const get = await panel('ClassA');
-        assert.deepEqual(ids(get.response.body.domains), ['ClassA', 'ClassB']);
+        assert.deepEqual(ids(get.response.body.domains), ['ClassA', 'ClassB', 'Elsewhere']);
         assert.equal(get.response.template, 'manage_domains.html');
+        assert.equal(get.response.body.showNativeTools, true);
+        assert.equal((await panel('Elsewhere')).response.body.showNativeTools, false);
         await panel('ClassA', form({ name: 'Python 社', bulletin: '编程练习', mode: 'all', show_ranking: undefined,
             title: '一起学 Python', subtitle: '今天来写循环', layout: 'popout', invitationCode: '班级码' }));
         const a = await domain.get('ClassA');
@@ -378,7 +393,7 @@ describe('teacher domain settings', () => {
 
     it('preserves inherited posters, original membership roles and expiry when editing other fields', async () => {
         const join = { ...CODE, role: 'members', expire: new Date('2099-01-01'), group: 'existing' };
-        await seed('system', { _join: join, roles: { members: '4' } });
+        await seed('system', { owner: 20, _join: join, roles: { members: '4' } });
         const res = await panel('system', form({ name: '主课堂', invitationCode: join.code }), { json: false });
         assert.match(res.response.redirect, /saved=1/);
         const latest = await domain.get('system');
@@ -399,7 +414,7 @@ describe('teacher domain settings', () => {
     });
 
     it('shows the Scratch community by default and only changes settings applicable to Scratch', async () => {
-        await seed('Scratch', { domainType: 'scratch', homePoster: '/saved.jpg', _join: OPEN });
+        await seed('Scratch', { owner: 20, domainType: 'scratch', homePoster: '/saved.jpg', _join: OPEN });
         assert.equal((await panel('Scratch')).response.body.scratchCommunityEnabled, true);
         await panel('Scratch', form({ name: '创作课', mode: 'all', title: 'ignored' }));
         const scratch = await domain.get('Scratch');
@@ -409,5 +424,66 @@ describe('teacher domain settings', () => {
         await panel('Scratch', form({ name: '创作课', scratchCommunityEnabled: 'on' }));
         assert.equal((await panel('Scratch')).response.body.scratchCommunityEnabled, true);
         await assert.rejects(panel('Scratch', { operation: 'clear_video' }), { name: 'NotFoundError' });
+    });
+});
+
+describe('control panel scope across classrooms', () => {
+    beforeEach(async () => {
+        await db.collection('workspace').insertMany(['teacherA', 'teacherB'].map(_id => ({ _id, status: 'active' })));
+    });
+    function actor() {
+        return { user: { _id: 20, scope: 2n, hasPriv: () => true }, session: {} };
+    }
+    it('uses durable ownership or an explicit domain grant, excludes workspace-synced roots and denies a removed teacher', async () => {
+        await seed('Personal', { owner: 20 });
+        await seed('Created', { createdBy: 20, workspaceId: 'teacherB' });
+        await seed('Authorized');
+        await seed('Automatic');
+        await seed('HistoricalAuto');
+        await seed('Removed', { createdBy: 20 });
+        await db.collection('workspace.member').insertOne({ workspaceId: 'teacherA', uid: 20, status: 'active', role: 'teacher' });
+        for (const [domainId, roleSource] of [['Authorized', 'domain'], ['Automatic', 'workspace'], ['HistoricalAuto', undefined]]) {
+            await domain.setUserInDomain(domainId, 20, { role: 'root', join: true, ...roleSource && { roleSource } });
+        }
+        await domain.setUserInDomain('Removed', 20, { blockedByStudentManagement: true, join: false });
+        assert.deepEqual(ids(await classes.teacherManagedDomains(actor())), ['Authorized', 'Created', 'Personal']);
+        await db.collection('workspace.member').updateOne({ workspaceId: 'teacherA' }, { $set: { status: 'disabled' } });
+        assert.deepEqual(ids(await classes.teacherManagedDomains(actor())), ['Created']);
+        await db.collection('workspace').updateOne({ _id: 'teacherB' }, { $set: { status: 'disabled' } });
+        assert.deepEqual(ids(await classes.teacherManagedDomains(actor())), []);
+    });
+    it('rejects impersonation and a restricted token even when the account owns the domain', async () => {
+        await domain.edit('ClassA', { owner: 20 });
+        for (const session of [{ sudoUid: 2 }, { scope: '1' }]) {
+            assert.deepEqual(ids(await classes.teacherManagedDomains({ ...actor(), session })), []);
+        }
+        const { user: account, ...rest } = actor();
+        assert.deepEqual(ids(await classes.teacherManagedDomains({ ...rest, user: { ...account, hasPriv: () => false } })), []);
+    });
+    it('restores the actual creator only from successful creation for the existing classroom incarnation', async () => {
+        const { ObjectId } = require('mongodb');
+        const events = db.collection('oplog');
+        const time = new Date();
+        const old = new Date(+time - 10_000);
+        for (const id of ['Restored', 'Reused', 'OtherSchool', 'MissingOwnerRecord', 'Newer', 'Recorded']) {
+            await seed(id, id === 'Recorded' ? { createdBy: 70 } : {});
+            if (id !== 'MissingOwnerRecord') await domain.collUser.insertOne({
+                _id: new ObjectId(ObjectId.createFromTime(Math.floor(+old / 1000) + (id === 'Newer' ? 1 : 0))
+                    .toHexString().slice(0, 8) + new ObjectId().toHexString().slice(8)),
+                domainId: id, uid: 10, join: true,
+            });
+        }
+        const creation = (id, extra = {}) => ({ type: 'workspace.createDomain', workspaceId: 'teacherA', domainId: 'ClassA',
+            operator: 20, args: { domainCode: id }, time: old, ...extra });
+        await events.insertMany([
+            creation('Restored'), creation('Reused'), { type: 'domain.delete', time, domainId: 'Reused' },
+            creation('OtherSchool', { workspaceId: 'teacherB' }), creation('MissingOwnerRecord'), creation('Newer'), creation('Recorded'),
+        ]);
+        await classes.restoreDomainCreationHistory(db);
+        await classes.restoreDomainCreationHistory(db);
+        assert.equal((await domain.get('Restored')).createdBy, 20);
+        assert.equal((await domain.get('Restored')).owner, 10);
+        assert.equal((await domain.get('Recorded')).createdBy, 70);
+        for (const id of ['Reused', 'OtherSchool', 'MissingOwnerRecord', 'Newer']) assert.equal((await domain.get(id)).createdBy, undefined);
     });
 });

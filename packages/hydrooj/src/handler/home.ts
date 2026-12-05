@@ -16,6 +16,7 @@ import {
 } from '../error';
 import { CppEditorMode, DomainDoc, Setting } from '../interface';
 import { tryRedirectAsset } from '../lib/asset_delivery';
+import { teacherManagedDomains } from '../lib/teacher_domains';
 import { setMediaCacheHeaders } from '../lib/media_cache';
 import avatar, { validate } from '../lib/avatar';
 import { isBackgroundVideoPath, redirectBackgroundVideo } from '../lib/background_video';
@@ -1313,19 +1314,14 @@ class HomeDomainHandler extends Handler {
             this.checkPriv(PRIV.PRIV_VIEW_ALL_DOMAIN);
             ddocs = await domain.getMulti().toArray();
         }
-        const canManage = {};
+        const canManage = Object.fromEntries((await teacherManagedDomains(this)).map(d => [d._id, true]));
         if (this.user.hasPriv(PRIV.PRIV_MANAGE_ALL_DOMAIN)) {
-            for (const ddoc of ddocs) {
-                canManage[ddoc._id] = true;
-                role[ddoc._id] = 'root';
-            }
+            for (const ddoc of ddocs) role[ddoc._id] = 'root';
         } else {
-            for (const ddoc of ddocs) {
-                // eslint-disable-next-line no-await-in-loop
+            await Promise.all(ddocs.map(async (ddoc) => {
                 const udoc = await user.getById(ddoc._id, this.user._id);
-                canManage[ddoc._id] = udoc.hasPerm(PERM.PERM_EDIT_DOMAIN);
                 role[ddoc._id] = udoc.role;
-            }
+            }));
         }
         this.response.template = 'home_domain.html';
         this.response.body = { ddocs, canManage, role };

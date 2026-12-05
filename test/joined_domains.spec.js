@@ -95,6 +95,7 @@ beforeEach(async () => {
     const userModule = load('model/user.ts', {
         '../error': { UserNotFoundError: class extends Error {} },
         '../lib/avatar': () => 'avatar', '../lib/hash.hydro': async () => 'hash',
+        '../lib/badge_presentation': { attachSelectedBadgePresentations: async () => {} },
         '../lib/student_level': { normalizeStudentLevel: () => 1 },
         '../service/bus': bus, '../service/db': db, '../utils': utils,
         './builtin': { PERM, PRIV }, './domain': domainRef, './system': system, './token': {}, './workspace': workspace,
@@ -211,7 +212,7 @@ describe('student domain membership invariants', () => {
 
         const source = fs.readFileSync(path.join(root, 'handler/manage.ts'), 'utf8');
         const start = source.indexOf('class SystemUserManagementHandler extends SystemHandler');
-        const end = source.indexOf('\nclass SystemLotteryHandler extends Handler', start);
+        const end = source.indexOf('\nclass ', start);
         assert.ok(start >= 0 && end > start);
         const managedDomains = [{ id: 'class-a', name: 'Class A' }, { id: 'class-b', name: 'Class B' }];
         const logs = [];
@@ -220,7 +221,7 @@ describe('student domain membership invariants', () => {
             url(route, args) { return { route, ...args }; }
         }
         const Handler = load('handler/manage.ts', {}, `${source.slice(start, end)}\nmodule.exports = SystemUserManagementHandler;`, {
-            SystemHandler, requireSudo: () => {}, param: () => () => {},
+            SystemHandler, Schema: require('schemastery'), requireSudo: () => {}, param: () => () => {},
             Types: { Int: {}, DomainId: {}, Range: () => ({}), Username: {}, Email: {}, Password: {}, String: {} },
             MANAGED_STUDENT_SORTS: [], MANAGED_STUDENT_SORT_DIRECTIONS: [], CPP_EDITOR_MODES: [], STUDENT_LEVELS: [],
             getManagedDomains: async () => managedDomains,
@@ -383,15 +384,15 @@ describe('joined domains are the authoritative automatic favorites', () => {
 });
 
 describe('domain list and legacy favorites endpoint', () => {
-    function handlerFor(current) {
+    function handlerFor(current, manageable = []) {
         const source = fs.readFileSync(path.join(root, 'handler/home.ts'), 'utf8');
         const from = source.indexOf('class HomeDomainHandler');
         const to = source.indexOf('class HomeDomainCreateHandler', from);
-        const prelude = `const { Handler, domain, user, PRIV, PERM, query, param, Types, NotFoundError, BadRequestError } = require('test-dependencies');\n`;
+        const prelude = `const { Handler, domain, user, PRIV, PERM, query, param, Types, NotFoundError, BadRequestError, teacherManagedDomains } = require('test-dependencies');\n`;
         class NotFoundError extends Error {}
         const HandlerClass = load('', { 'test-dependencies': {
             Handler: class {}, domain, user: users, PRIV, PERM, query: () => () => {}, param: () => () => {}, Types: {},
-            NotFoundError, BadRequestError: class extends Error {},
+            NotFoundError, BadRequestError: class extends Error {}, teacherManagedDomains: async () => manageable,
         } }, `${prelude}${source.slice(from, to)}\nmodule.exports = HomeDomainHandler;`);
         const handler = new HandlerClass();
         handler.user = current;
@@ -405,10 +406,11 @@ describe('domain list and legacy favorites endpoint', () => {
         await addDomains(['joined']);
         await addDomains(['not-joined'], 21);
         const current = await privateUser(20, { priv: 7 });
-        const { handler } = handlerFor(current);
+        const { handler } = handlerFor(current, [{ _id: 'not-joined' }]);
         commands = [];
         await handler.get({}, false);
         assert.deepEqual(Array.from(handler.response.body.ddocs, (item) => item._id), ['joined']);
+        assert.deepEqual(plain(handler.response.body.canManage), { 'not-joined': true });
         assert.deepEqual(commands, [], 'the normal list reuses private user membership data');
         await handler.get({}, true);
         assert.deepEqual(handler.response.body.ddocs.map((item) => item._id).sort(), ['joined', 'not-joined']);

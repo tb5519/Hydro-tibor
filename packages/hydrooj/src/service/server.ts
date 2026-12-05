@@ -16,6 +16,7 @@ import type { ContestEntryContext } from '../lib/contest_entry';
 import { isHomePosterImageRequest } from '../lib/decorative_image_access';
 import { isDomainAvatarImageRequest } from '../lib/domain_avatar_access';
 import { isOjDomainPath, isScratchDomain, scratchObjectiveRoute } from '../lib/domain_type';
+import { teacherManagedDomains } from '../lib/teacher_domains';
 import { getRootDomainRedirect } from '../lib/login_domain';
 import { publicMediaCache } from '../lib/public_media_cache';
 import { isScratchShareRequest } from '../lib/scratch_share_access';
@@ -385,6 +386,20 @@ export async function apply(ctx: Context) {
             if (rootRedirect) {
                 h.response.redirect = rootRedirect;
                 throw new RootDomainRedirect();
+            }
+            // A teacher may own a classroom without a membership in its workspace. Keep normal workspace
+            // boundaries everywhere else and only render panel chrome from a classroom they can see or manage.
+            const panelRead = ['GET', 'HEAD'].includes(h.request.method.toUpperCase());
+            const panelPath = h.request.path === '/manage/domains' || (panelRead && ['/manage', '/manage/dashboard'].includes(h.request.path));
+            if (panelPath && (!workspaceAccess.allowed || (!h.user.hasPerm(PERM.PERM_VIEW) && !h.user.hasPriv(PRIV.PRIV_VIEW_ALL_DOMAIN)))) {
+                const owned = await teacherManagedDomains(h);
+                if (owned.some(d => d._id === h.domain._id)) workspaceAccess.allowed = true;
+                else if (panelRead && owned.length) {
+                    h.response.redirect = h.url('manage_domains', {
+                        domainId: owned[0]._id, query: h.request.query.targetDomain ? { targetDomain: h.request.query.targetDomain } : {},
+                    });
+                    throw new RootDomainRedirect();
+                } else h.checkPerm(PERM.PERM_VIEW);
             }
             if (!workspaceAccess.allowed) {
                 if (workspaceAccess.redirect) h.response.redirect = workspaceAccess.redirect;
