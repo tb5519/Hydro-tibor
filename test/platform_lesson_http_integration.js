@@ -116,14 +116,19 @@ async function check() {
     const traceRange = { dateFrom: traceDay, dateTo: traceDay };
     const traceRoom = { ...await rooms.findOne({ _id: lesson }), title: '练习讲解', startAt: traceTime(0), endAt: traceTime(60) };
     const reason = { at: traceTime(40), uid: pupil, role: 'student', reason: 'quality',
-        evidence: { trigger: 'audio-intermittent', lossPct: 18, jitterMs: 110, badMs: 8000, windowMs: 24000 } };
+        evidence: { trigger: 'audio-intermittent', lossPct: 18, jitterMs: 110, badMs: 8000, windowMs: 24000 },
+        diagnostics: { at: traceTime(40),
+            teacher: { at: traceTime(40), audioSendKbps: 39, rttMs: 91,
+                teacherScreen: { mode: 'detail', kbps: 1094 }, studentScreen: { mode: 'preview', kbps: 72 } },
+            student: { at: traceTime(40), rttMs: 130, teacherScreen: { mode: 'detail', kbps: 980 } } } };
     await rooms.insertMany([{ ...traceRoom, _id: 'test-switched', avFallback: reason }, { ...traceRoom, _id: 'test-sampled' },
         { ...traceRoom, _id: 'screens-only' },
         { ...traceRoom, _id: 'old-client', avFallback: { at: traceTime(45), uid: teaching, role: 'teacher', reason: 'unspecified' } }]);
     await mediaQuality.insertMany(Array.from({ length: 21 }, (_, i) => ({ _id: 'q' + i,
         lessonId: 'test-switched', at: traceTime(i), uid: pupil, role: 'student', evidence: { trigger: 'sample', lossPct: i } })));
     await mediaQuality.insertOne({ _id: 'teacher-issue', lessonId: 'test-sampled', at: traceTime(4), uid: teaching, role: 'teacher',
-        evidence: { trigger: 'sample', jitterMs: 88 } });
+        evidence: { trigger: 'sample', jitterMs: 88 }, diagnostics: { at: traceTime(4),
+            teacher: { at: traceTime(4), audioSendKbps: 0, teacherScreen: { mode: 'off' }, studentScreen: { mode: 'off' } } } });
     await mediaUsage.insertMany([teaching, pupil].map(uid => ({ _id: 'verified-' + uid, lessonId: 'test-switched',
         uid, teacherUid: teaching, studentUid: pupil, startAt: traceTime(41), endAt: traceTime(44), trtcAv: true, trtcJoined: true,
         trtcCameraPixels: 0, trtcScreenPixels: 0 })));
@@ -152,6 +157,12 @@ async function check() {
     assert.match(detail.querySelector('.pu-evidence').textContent, /老师端、学员端已上报腾讯音视频通道/);
     assert.equal(detail.querySelectorAll('.pu-checkpoints li').length, 20);
     assert.match(detail.querySelector('.pu-checkpoints li').textContent, /主音视频切换腾讯/);
+    const endpoints = detail.querySelector('.pu-endpoints');
+    assert.deepEqual([...endpoints.querySelectorAll('dt')].map(n => n.textContent), ['老师端', '学员端']);
+    assert.match(endpoints.textContent, /语音发送 39 kbps · 往返延迟 91 毫秒/);
+    assert.match(endpoints.textContent, /发送老师屏幕（高清直连）1094 kbps · 接收学员屏幕（直连小窗）72 kbps/);
+    assert.match(endpoints.textContent, /语音发送 未测得 · 往返延迟 130 毫秒/);
+    assert.match(endpoints.textContent, /接收老师屏幕（高清直连）980 kbps/);
     assert.match(detail.querySelectorAll('.pu-checkpoints li')[1].textContent, /老师屏幕切换腾讯/);
     const next = await follow(detail, '下一页记录');
     assert.equal(next.querySelectorAll('.pu-checkpoints li').length, 3);
@@ -167,6 +178,9 @@ async function check() {
     assert.match(screenList.textContent, /10:32:00学员屏幕切换腾讯 · 学员 → 老师 · 屏幕直连建立超时 · 老师端上报/);
     const sampled = await follow(issues.querySelector('#pu-lesson-test-sampled'), '查看详情');
     assert.match(sampled.querySelector('.pu-checkpoints li').textContent, /学员 → 老师 · 抖动峰值 88 毫秒/);
+    assert.match(sampled.querySelector('.pu-endpoints').textContent, /语音发送 0 kbps · 往返延迟 未测得/);
+    assert.match(sampled.querySelector('.pu-endpoints').textContent, /双方未共享屏幕/);
+    assert.match(sampled.querySelector('.pu-endpoints').textContent, /学员端\s*未收到同期采样/);
     assert.ok(!sampled.querySelector('#pu-lesson-test-sampled').textContent.includes('切换腾讯'));
     assert.equal(doc.querySelectorAll('.pu-lesson').length, 0);
     for (const other of [asAdmin, asTeacher, asPupil]) {

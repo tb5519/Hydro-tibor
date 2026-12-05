@@ -1,7 +1,7 @@
 /* eslint-disable no-control-regex -- Reject control characters in lesson titles. */
 import { createHash, randomBytes } from 'crypto';
 import moment from 'moment-timezone';
-import { LessonError, lessonId, LESSON_JOIN_MS, LESSON_LEASE_MS, type LessonQualityEvidence, type ScreenFallbackReason } from '../lib/lesson';
+import { LessonError, lessonId, LESSON_JOIN_MS, LESSON_LEASE_MS, type LessonAudioDiagnostics, type LessonQualityEvidence, type ScreenFallbackReason } from '../lib/lesson';
 import { readLessonMediaConfig } from '../lib/lesson_trtc';
 import { trainingDay } from '../lib/training_time';
 import db from '../service/db';
@@ -17,6 +17,7 @@ export interface LessonAvFallback {
     role: 'teacher' | 'student';
     reason: AvFallbackReason;
     evidence?: LessonQualityEvidence;
+    diagnostics?: LessonAudioDiagnostics;
 }
 
 export interface Lesson {
@@ -481,16 +482,18 @@ export async function enableScreenDirect(peer: LessonMember, preview = false) {
 
 /** This compare-and-set is the only route transition in a lesson. Reconnects
  * read the durable room field even if both processes missed the notification. */
-export async function switchAvToTrtc(room: Lesson, emit: Emit, uid: number, reason: AvFallbackReason, evidence?: LessonQualityEvidence) {
+export async function switchAvToTrtc(room: Lesson, emit: Emit, uid: number, reason: AvFallbackReason, evidence?: LessonQualityEvidence,
+    diagnostics?: LessonAudioDiagnostics) {
     if (uid !== room.teacherUid && uid !== room.studentUid) throw new LessonError('FORBIDDEN', '课堂身份无效。');
     const avFallback: LessonAvFallback = {
-        at: new Date(), uid, role: uid === room.teacherUid ? 'teacher' : 'student', reason, ...(evidence && { evidence }),
+        at: new Date(), uid, role: uid === room.teacherUid ? 'teacher' : 'student', reason, ...(evidence && { evidence }), ...(diagnostics && { diagnostics }),
     };
     const result = await rooms.updateOne({ _id: room._id, domainId: room.domainId, workspaceId: room.workspaceId,
         status: 'active', mediaProvider: 'trtc', avTransport: 'direct' }, { $set: { avTransport: 'trtc', avFallback } });
     if (result.modifiedCount) {
         for (const uid of room.participantUids) emit({ uid, lessonId: room._id,
             message: { type: 'av-transport', lessonId: room._id, avTransport: 'trtc' } });
+        return true;
     }
 }
 

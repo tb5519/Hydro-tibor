@@ -1,6 +1,6 @@
 import moment from 'moment-timezone';
 import { ValidationError } from '../error';
-import type { LessonQualityEvidence, ScreenFallbackReason } from '../lib/lesson';
+import type { LessonAudioDiagnostics, LessonEndpointReading, LessonQualityEvidence, ScreenFallbackReason } from '../lib/lesson';
 import { REPORT_ZONE } from '../lib/platform_lesson_usage';
 import { type Lesson, type LessonAvFallback, rooms } from './lesson';
 import {
@@ -34,6 +34,26 @@ const screenReasons: Record<ScreenFallbackReason, string> = {
 };
 const localTime = (date: Date) => moment(date).tz(REPORT_ZONE).format('MM-DD HH:mm:ss');
 
+function endpointDetails(diagnostics?: LessonAudioDiagnostics) {
+    if (!diagnostics) return undefined;
+    const modes = { pending: '连接中', preview: '直连小窗', detail: '高清直连', trtc: '腾讯高清', snapshot: '低频截图', off: '未共享' };
+    function screenText(screen: LessonEndpointReading['teacherScreen'], direction: string) {
+        if (!screen || screen.mode === 'off') return undefined;
+        return `${direction}（${modes[screen.mode]}）${screen.kbps === undefined ? '未测得' : `${screen.kbps} kbps`}`;
+    }
+    return (['teacher', 'student'] as const).map(role => {
+        const reading = diagnostics[role];
+        const label = role === 'teacher' ? '老师端' : '学员端';
+        if (!reading) return { label, summary: '未收到同期采样' };
+        const screens = [screenText(reading.teacherScreen, role === 'teacher' ? '发送老师屏幕' : '接收老师屏幕'),
+            screenText(reading.studentScreen, role === 'student' ? '发送学员屏幕' : '接收学员屏幕')].filter(Boolean);
+        if (reading.teacherScreen?.mode === 'off' && reading.studentScreen?.mode === 'off') screens.push('双方未共享屏幕');
+        const bitrate = reading.audioSendKbps === undefined ? '未测得' : `${reading.audioSendKbps} kbps`;
+        const latency = reading.rttMs === undefined ? '未测得' : `${reading.rttMs} 毫秒`;
+        return { label, time: localTime(reading.at), summary: `语音发送 ${bitrate} · 往返延迟 ${latency}`, screens: screens.join(' · ') };
+    });
+}
+
 function qualityDetails(role: 'teacher' | 'student', evidence?: LessonQualityEvidence) {
     const receive = evidence && /^(?:audio-|video-|sample$)/.test(evidence.trigger);
     const direction = receive ? (role === 'student' ? '老师 → 学员' : '学员 → 老师') : (role === 'student' ? '学员端' : '老师端');
@@ -55,10 +75,11 @@ type TimelineEvent = { kind: 'audio-video', fallback: LessonAvFallback, at: Date
 
 function describeEvent(event: TimelineEvent) {
     const at = localTime(event.at);
-    if (event.kind === 'quality') return { at, label: '音视频直连采样', ...qualityDetails(event.role, event.evidence) };
+    if (event.kind === 'quality') return { at, label: '音视频直连采样', endpoints: endpointDetails(event.diagnostics), ...qualityDetails(event.role, event.evidence) };
     if (event.kind === 'audio-video') {
         const { role, evidence, reason } = event.fallback;
-        return { at, label: '主音视频切换腾讯', reason: triggers[evidence?.trigger] || reasons[reason], ...qualityDetails(role, evidence) };
+        return { at, label: '主音视频切换腾讯', endpoints: endpointDetails(event.fallback.diagnostics),
+            reason: triggers[evidence?.trigger] || reasons[reason], ...qualityDetails(role, evidence) };
     }
     const metrics: string[] = [];
     if (event.badMs !== undefined) metrics.push(`异常 ${event.badMs / 1000} 秒`);

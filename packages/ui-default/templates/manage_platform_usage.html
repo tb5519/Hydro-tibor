@@ -55,6 +55,10 @@
 .platform-usage .pu-checkpoints { list-style:none; margin:8px 0; padding:0; }
 .platform-usage .pu-checkpoints li { padding:6px 0; border-top:1px solid var(--pu-line); color:var(--pu-muted); font-size:12px; }
 .platform-usage .pu-checkpoints time { margin-right:8px; font-weight:650; }
+.platform-usage .pu-endpoints { display:grid; grid-template-columns:auto 1fr; gap:4px 12px; margin:7px 0 2px; padding:7px 10px; border-left:2px solid var(--pu-line); }
+.platform-usage .pu-endpoints dt { color:var(--pu-ink); font-weight:650; }
+.platform-usage .pu-endpoints dd { margin:0; overflow-wrap:anywhere; }
+.platform-usage .pu-endpoints dd span { display:block; }
 .platform-usage .pu-pagination { padding:10px clamp(12px,2vw,20px); color:var(--pu-muted); font-size:12px; border-top:1px solid var(--pu-line); }
 .platform-usage .pu-evidence .pu-pagination { padding:8px 0 0; }
 .platform-usage .pu-footnote { color:var(--pu-muted); margin:0; padding:10px clamp(12px,2vw,20px); border-top:1px solid var(--pu-line); font-size:12px; line-height:1.6; }
@@ -134,7 +138,11 @@
             <h4>课堂通道时间线</h4>
             {% if diagnostics.samples|length %}
               <ol class="pu-checkpoints">{% for event in diagnostics.samples %}
-                <li><time>{{ event.at }}</time><strong>{{ event.label }}</strong> · {{ event.direction }}{% if event.reason %} · {{ event.reason }}{% endif %}{% if event.reporter %} · {{ event.reporter }}{% endif %}{% if event.metrics|length %} · {{ event.metrics|join(' · ') }}{% endif %}</li>
+                <li><time>{{ event.at }}</time><strong>{{ event.label }}</strong> · {{ event.direction }}{% if event.reason %} · {{ event.reason }}{% endif %}{% if event.reporter %} · {{ event.reporter }}{% endif %}{% if event.metrics|length %} · {{ event.metrics|join(' · ') }}{% endif %}
+                  {% if event.endpoints %}<dl class="pu-endpoints" aria-label="语音异常时的双端采样">{% for endpoint in event.endpoints %}
+                    <dt>{{ endpoint.label }}</dt><dd>{% if endpoint.time %}<time>{{ endpoint.time }}</time>{% endif %}{{ endpoint.summary }}{% if endpoint.screens %}<span>{{ endpoint.screens }}</span>{% endif %}</dd>
+                  {% endfor %}</dl>{% endif %}
+                </li>
               {% endfor %}</ol>
             {% else %}<p>所选时段暂无可查看的通道记录。</p>{% endif %}
             {% if diagnostics.samplePage > 1 or diagnostics.sampleHasNext %}

@@ -64,6 +64,21 @@ describe('lesson media protocol', () => {
         assert.equal(limiter.accept('screen-mark', 100, 1000), false);
         assert(limiter.accept('pulse', 0, 1000));
     });
+    it('accepts only peer-bound relative-time numeric endpoint measurements and known screen modes', () => {
+        const targetStreamId = 'teacher-socket';
+        const endpoint = { targetStreamId, ageMs: 1200, audioSendKbps: 32, rttMs: 80,
+            teacherScreen: { mode: 'off' }, studentScreen: { mode: 'preview', kbps: 280 } };
+        const quality = { targetStreamId, ageMs: 2100, evidence: { trigger: 'sample' }, endpoint };
+        protocol.validateLessonMessage({ type: 'pulse', endpoint, quality });
+        protocol.validateLessonMessage({ type: 'av-fallback', lessonId: 'lesson-id', targetStreamId,
+            ageMs: 100000, evidence: { trigger: 'audio-stalled' }, endpoint });
+        for (const extra of [{ audioSendKbps: -1 }, { rttMs: 70000 }, { ageMs: 15001 }, { timestamp: 100 }, { ip: 'hidden' },
+            { teacherScreen: { mode: 'directly' } }, { teacherScreen: { mode: 'trtc', secret: 'text' } }, { studentScreen: { mode: 'off', kbps: 2 } }]) {
+            assert.throws(() => protocol.validateLessonMessage({ type: 'pulse', endpoint: { ...endpoint, ...extra } }), code('INVALID_MESSAGE'));
+        }
+        assert.throws(() => protocol.validateLessonMessage({ type: 'pulse', quality: { ...quality, targetStreamId: 'wrong-peer' } }), code('INVALID_MESSAGE'));
+        assert.throws(() => protocol.validateLessonMessage({ type: 'endpoint-reading', ...endpoint }), code('INVALID_MESSAGE'));
+    });
     it('validates bounded, socket-addressed classroom signaling and leaves capacity for ordinary controls', () => {
         const base = { type: 'av-signal', kind: 'offer', lessonId: 'lesson-testing', targetStreamId: 'student-socket', attempt: 'rtc1' };
         protocol.validateLessonMessage({ ...base, sdp: 'v=0\r\na=test\r\n' });

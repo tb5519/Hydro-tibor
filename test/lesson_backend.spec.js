@@ -1060,6 +1060,91 @@ describe('direct classroom audio and video', () => {
         now += 5000; await beat(student, 99);
         assert.equal((await coll.findOne({ lessonId: room._id })).evidence.lossPct, 24);
     });
+    it('correlates authenticated endpoint metrics with the receiver incident, including a closer late heartbeat', async t => {
+        const { room, teacher, student } = await activePair('hybrid');
+        assert.equal(ready(teacher).audioDiagnostics, true);
+        const tId = ready(teacher).ownStreamId, sId = ready(student).ownStreamId;
+        const coll = database.collection('lesson.media.quality');
+        const realNow = Date.now;
+        let now = Math.ceil(realNow() / 30000) * 30000;
+        Date.now = () => now; t.after(() => { Date.now = realNow; });
+        const start = now;
+        const teacherMetrics = { targetStreamId: sId, ageMs: 0, rttMs: 74, audioSendKbps: 30,
+            teacherScreen: { mode: 'detail', kbps: 1700 }, studentScreen: { mode: 'preview', kbps: 200 } };
+        await teacher.instance.message({ type: 'pulse', endpoint: teacherMetrics });
+        assert.equal(await coll.countDocuments({ lessonId: room._id }), 0);
+        now += 4000;
+        const receiver = { targetStreamId: tId, ageMs: 1250, rttMs: 117, teacherScreen: { mode: 'detail', kbps: 1400 } };
+        await student.instance.message({ type: 'pulse', quality: { targetStreamId: tId, ageMs: 1250,
+            evidence: { trigger: 'sample', concealPct: 11 }, endpoint: receiver } });
+        await settle();
+        const read = () => coll.findOne({ lessonId: room._id });
+        const first = await read();
+        assert.deepEqual([first.role, +first.diagnostics.at, +first.diagnostics.student.at, first.diagnostics.student.rttMs,
+            first.diagnostics.teacher.audioSendKbps, first.diagnostics.teacher.rttMs, first.diagnostics.teacher.studentScreen.kbps],
+        ['student', start + 2750, start + 2750, 117, 30, 74, 200]);
+        now += 1000;
+        await teacher.instance.message({ type: 'pulse', endpoint: { ...teacherMetrics, targetStreamId: 'retired-socket', ageMs: 2250, audioSendKbps: 999 } });
+        assert.equal((await read()).diagnostics.teacher.audioSendKbps, 30);
+        await teacher.instance.message({ type: 'pulse', endpoint: { ...teacherMetrics, ageMs: 2250, audioSendKbps: 23 } });
+        await settle();
+        assert.equal((await read()).diagnostics.teacher.audioSendKbps, 23);
+        assert.equal(+((await read()).diagnostics.teacher.at), start + 2750);
+        assert(!teacher.sent.concat(student.sent).some(m => m.type === 'endpoint-reading' || m.diagnostics));
+        // A more severe incident supersedes the same 30-second bucket. Do not
+        // attach data older than six seconds or repopulate it with a late IPC.
+        now += 12000;
+        await student.instance.message({ type: 'pulse', quality: { targetStreamId: tId, ageMs: 0,
+            evidence: { trigger: 'sample', concealPct: 40 } } });
+        await settle();
+        const second = await read();
+        assert.equal(second.evidence.concealPct, 40);
+        assert.equal(second.diagnostics.teacher, undefined);
+        assert.equal(second.diagnostics.student, undefined);
+        assert.notEqual(second.diagnostics.id, first.diagnostics.id);
+        assert.equal((await model.rooms.findOne({ _id: room._id })).avTransport, 'direct');
+    });
+    it('preserves both screens and endpoint RTT on an audio fallback before the direct session is torn down', async () => {
+        const { room, teacher, student } = await activePair('hybrid');
+        const tId = ready(teacher).ownStreamId, sId = ready(student).ownStreamId;
+        await teacher.instance.message({ type: 'pulse', endpoint: { ageMs: 10, targetStreamId: sId, rttMs: 240, audioSendKbps: 11,
+            teacherScreen: { mode: 'trtc' }, studentScreen: { mode: 'snapshot', kbps: 74 } } });
+        await student.instance.message({ type: 'av-fallback', lessonId: room._id, targetStreamId: tId, reason: 'quality', ageMs: 400,
+            evidence: { trigger: 'audio-stalled', badMs: 8000, windowMs: 24000 },
+            endpoint: { targetStreamId: tId, ageMs: 420, rttMs: 201 } });
+        await settle();
+        const result = await model.rooms.findOne({ _id: room._id });
+        assert.equal(result.avTransport, 'trtc');
+        const { diagnostics } = result.avFallback;
+        assert.deepEqual([result.avFallback.role, diagnostics.student.rttMs, diagnostics.teacher.rttMs, diagnostics.teacher.audioSendKbps,
+            diagnostics.teacher.teacherScreen.mode, diagnostics.teacher.teacherScreen.kbps, diagnostics.teacher.studentScreen.kbps],
+        ['student', 201, 240, 11, 'trtc', undefined, 74]);
+        assert(!teacher.sent.concat(student.sent).some(m => m.type === 'endpoint-reading' || m.diagnostics));
+    });
+    it('can fill a fallback with a late pre-switch pulse but does not attach post-switch measurements', async () => {
+        const { room, teacher, student } = await activePair('hybrid');
+        const tId = ready(teacher).ownStreamId, sId = ready(student).ownStreamId;
+        await student.instance.message({ type: 'av-fallback', lessonId: room._id, targetStreamId: tId, reason: 'quality', ageMs: 300,
+            evidence: { trigger: 'audio-continuous' } });
+        await settle();
+        async function diagnostics() { return (await model.rooms.findOne({ _id: room._id })).avFallback.diagnostics; }
+        assert.equal((await diagnostics()).teacher, undefined);
+        const pulse = ageMs => teacher.instance.message({ type: 'pulse', endpoint: { ageMs, targetStreamId: sId, audioSendKbps: 20 } });
+        await pulse(0); await settle();
+        assert.equal((await diagnostics()).teacher, undefined);
+        await pulse(500); await settle();
+        assert.equal((await diagnostics()).teacher.audioSendKbps, 20);
+    });
+    it('keeps fallback available to a stale reporter without correlating it to a current sample', async () => {
+        const { room, teacher, student } = await activePair('hybrid');
+        const tId = ready(teacher).ownStreamId;
+        await student.instance.message({ type: 'av-fallback', lessonId: room._id, targetStreamId: tId, reason: 'quality', ageMs: 60000,
+            evidence: { trigger: 'audio-continuous' }, endpoint: { targetStreamId: tId, ageMs: 0, rttMs: 10 } });
+        const result = await model.rooms.findOne({ _id: room._id });
+        assert.equal(result.avTransport, 'trtc');
+        assert.equal(result.avFallback.evidence.trigger, 'audio-continuous');
+        assert.equal(result.avFallback.diagnostics, undefined);
+    });
     it('an older Tencent-only browser latches cloud and older active rooms retain their original provider', async () => {
         const room = await model.create(2, 'class-a', { studentUid: 10, tabId: tab(2) }, quiet);
         await model.join(10, 'class-a', room._id, tab(10), quiet);

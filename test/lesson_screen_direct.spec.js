@@ -16,6 +16,20 @@ const inbound = (framesDecoded, packetsReceived = 100, packetsLost = 0, extra = 
     type: 'inbound-rtp', kind: 'video', id: 'r', framesDecoded, packetsReceived, packetsLost, jitter: 0, ...extra,
 });
 
+test('measures actual direct desktop payload independently on sender and viewer, retiring old counters', async () => {
+    for (const publisher of [true, false]) {
+        const h = setup(publisher), p = await h.start();
+        const stats = (bytes, timestamp) => publisher
+            ? { type: 'outbound-rtp', kind: 'video', id: 'desk', bytesSent: bytes, timestamp, framesEncoded: 24 }
+            : inbound(24, 100, 0, { bytesReceived: bytes, timestamp });
+        p.rows = [stats(2000, 1000)]; await h.tick(2000); assert.equal(h.link.bandwidth(), undefined);
+        p.rows = [stats(32000, 3000)]; await h.tick(2000); assert.equal(h.link.bandwidth(), 120);
+        p.rows = [stats(32000, 5000)]; await h.tick(2000); assert.equal(h.link.bandwidth(), 0);
+        h.link.setPeer('replacement'); assert.equal(h.link.bandwidth(), undefined);
+        h.link.dispose();
+    }
+});
+
 function setup(publisher, { supported = true, rejectPriority = false, profile, globals } = {}) {
     let now = 0, ready = 0;
     const timers = new Map(), signals = [], peers = [], failures = [], tracks = [];

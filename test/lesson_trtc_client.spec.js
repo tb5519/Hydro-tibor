@@ -39,6 +39,30 @@ function track() {
 }
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
+test('Tencent desktop diagnostics select only this peer’s substream and discard old stats across reconnects', async () => {
+    const { clients, sdk } = fakeSdk();
+    const rtc = createLessonTrtc({}, async () => sdk);
+    const cxt = direction => rtc.screenBandwidth(direction);
+    assert.equal(cxt('send'), null);
+    await rtc.join(ticket); await rtc.setScreen(track()); await rtc.setRemoteView('screen', {});
+    const [c] = clients; c.emit('REMOTE_VIDEO_AVAILABLE', { userId: 'student', streamType: 'sub' }); await tick();
+    assert.equal(cxt('send'), undefined); assert.equal(cxt('receive'), undefined);
+    const stats = { localStatistics: { video: [{ videoType: 'big', bitrate: 100 }, { videoType: 'sub', bitrate: 301.5 }] },
+        remoteStatistics: [{ userId: 'other', video: [{ videoType: 'sub', bitrate: 989 }] },
+            { userId: 'student', video: [{ videoType: 'sub', bitrate: 0 }] }] };
+    c.emit('STATISTICS', stats); assert.equal(cxt('send'), 302); assert.equal(cxt('receive'), 0);
+    c.emit('CONNECTION_STATE_CHANGED', { state: 'RECONNECTING' });
+    assert.equal(cxt('send'), null);
+    c.emit('CONNECTION_STATE_CHANGED', { state: 'CONNECTED' }); await tick();
+    assert.equal(cxt('send'), undefined);
+    c.emit('STATISTICS', { localStatistics: { video: [{ videoType: 'small', bitrate: 130 }] }, remoteStatistics: [] });
+    assert.equal(cxt('send'), undefined); assert.equal(cxt('receive'), undefined);
+    c.emit('STATISTICS', stats);
+    await rtc.setScreen(null); await rtc.setRemoteView('screen', null);
+    assert.equal(cxt('send'), null); assert.equal(cxt('receive'), null);
+    await rtc.dispose();
+});
+
 test('vendored SDK matches the fixed official standalone release', () => {
     const js = fs.readFileSync(path.join(dir, 'vendor/trtc-sdk-v5.21.2.js'));
     assert.equal(crypto.createHash('sha256').update(js).digest('hex'),

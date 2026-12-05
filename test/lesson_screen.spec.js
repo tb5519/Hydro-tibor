@@ -974,6 +974,30 @@ function cloudPeer(f, teacher = false, snapshots = true) {
     f.screen.setPeerOnline(true, teacher ? 'student-tab-A' : 'teacher-tab-A', false, true, false, false, false, snapshots);
 }
 
+it('reports snapshot payload throughput at both endpoints only for a current authorized preview', async t => {
+    const image = 'data:image/jpeg;base64,' + 'A'.repeat(5000);
+    const source = fixture(t, { encode: () => image }), viewer = fixture(t, { teacher: true });
+    for (const [f, teacher] of [[source, false], [viewer, true]]) {
+        f.screen.setTrtc({ async setScreen() {}, async setRemoteView() {} }); cloudPeer(f, teacher);
+        assert.equal(f.screen.snapshotBandwidth(), null);
+    }
+    source.screen.receive(request(true, { mode: 'preview', snapshots: true })); await source.screen.startSharing(); await tick();
+    viewer.screen.toggleView(); viewer.screen.receive(state('sharing', { snapshots: true }));
+    const frameAt = () => {
+        source.screen.capture();
+        const sent = source.sent.filter(msg => msg.type === 'screen-snapshot').at(-1);
+        viewer.screen.receive(frame(sent.seq, { type: 'screen-snapshot', data: sent.data }));
+    };
+    frameAt();
+    assert.equal(source.screen.snapshotBandwidth(), undefined); assert.equal(viewer.screen.snapshotBandwidth(), undefined);
+    for (const f of [source, viewer]) f.advance(5000);
+    frameAt();
+    assert.equal(source.screen.snapshotBandwidth(), 8); assert.equal(viewer.screen.snapshotBandwidth(), 8);
+    for (const f of [source, viewer]) { f.advance(11000); assert.equal(f.screen.snapshotBandwidth(), undefined); }
+    source.screen.receive(request(false)); viewer.screen.toggleView();
+    assert.equal(source.screen.snapshotBandwidth(), null); assert.equal(viewer.screen.snapshotBandwidth(), null);
+});
+
 it('a docked preview sends bounded screenshots at most every five seconds, and only a detached view publishes to TRTC', async t => {
     const f = fixture(t); const updates = [];
     f.screen.setTrtc({ async setScreen(track) { updates.push(track); }, async setRemoteView() {} });

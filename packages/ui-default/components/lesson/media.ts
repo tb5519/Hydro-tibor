@@ -276,7 +276,9 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
   let fallbackReason = '';
   let fallbackEvidence: DirectQualityEvidence | undefined;
   let diagnosticsEnabled = false;
-  let pendingQuality: { targetStreamId: string; evidence: DirectQualityEvidence } | undefined;
+  let audioDiagnostics = false;
+  let fallbackContext: ReturnType<typeof incidentContext>;
+  let pendingQuality: { targetStreamId: string; evidence: DirectQualityEvidence; context?: ReturnType<typeof incidentContext> } | undefined;
   let fallbackTimer = 0;
   let rtcState = '';
   let rtcFailure = '';
@@ -610,7 +612,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     if (old) remoteReady = cloudCameraAvailable;
   }
   function clearDirectReport() {
-    fallbackReason = ''; fallbackEvidence = undefined; pendingQuality = undefined;
+    fallbackReason = ''; fallbackEvidence = undefined; fallbackContext = undefined; pendingQuality = undefined;
     win.clearTimeout(fallbackTimer); fallbackTimer = 0;
   }
   function finishCloudHandoff() {
@@ -641,11 +643,43 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
       directAttempts.audio++; directBlocked.audio = false; showPlaybackRetry();
     }
   });
+  function endpointSample() {
+    if (!audioDiagnostics || !current || !connected || !peerOnline || !authoritativePeer || avTransport !== 'direct') return;
+    try {
+      const av = direct?.diagnosticSample?.();
+      // A malformed device counter must never invalidate a pulse or a fallback request.
+      const metric = (value: number | undefined, max: number) => value !== undefined && Number.isSafeInteger(value)
+        && value >= 0 && value <= max ? value : undefined;
+      const screenRate = (publisher: 'teacher' | 'student') => {
+        const rate = screenRoutes.bandwidth(publisher, rtc?.screenBandwidth, screen?.snapshotBandwidth);
+        return { mode: rate.mode, kbps: metric(rate.kbps, 1000000) };
+      };
+      return { at: av?.at ?? Date.now(), targetStreamId: authoritativePeer, audioSendKbps: metric(av?.audioSendKbps, 1000000), rttMs: metric(av?.rttMs, 60000),
+        teacherScreen: screenRate('teacher'), studentScreen: screenRate('student') };
+    } catch { return undefined; } // A disappearing track must not interrupt a heartbeat or a media handoff.
+  }
+  function endpointMessage(sample: ReturnType<typeof endpointSample>, now: number) {
+    if (!sample || sample.targetStreamId !== authoritativePeer) return undefined;
+    const { at, ...fields } = sample;
+    const ageMs = now - at;
+    return ageMs >= 0 && ageMs <= 10000 ? { ...fields, ageMs } : undefined;
+  }
+  function incidentContext(evidence?: DirectQualityEvidence) {
+    if (audioDiagnostics && (evidence?.trigger === 'sample' || evidence?.trigger.startsWith('audio-'))) {
+      return { at: Date.now(), endpoint: endpointSample() };
+    }
+    return undefined;
+  }
+  function incidentMessage(context: ReturnType<typeof incidentContext>) {
+    if (!context) return {};
+    const now = Date.now();
+    return { ageMs: Math.min(60000, Math.max(0, now - context.at)), endpoint: endpointMessage(context.endpoint, now) };
+  }
   function requestCloud() {
     win.clearTimeout(fallbackTimer); fallbackTimer = 0;
     if (!current || !fallbackReason || avTransport !== 'direct' || !connected || !peerOnline || !authoritativePeer) return;
     options.send({ type: 'av-fallback', lessonId: current._id, targetStreamId: authoritativePeer, reason: fallbackReason,
-      ...(diagnosticsEnabled && fallbackEvidence && { evidence: fallbackEvidence }) });
+      ...(diagnosticsEnabled && fallbackEvidence && { evidence: fallbackEvidence, ...incidentMessage(fallbackContext) }) });
     fallbackTimer = win.setTimeout(requestCloud, 2500);
   }
   function startDirect(iceServers: RTCIceServer[]) {
@@ -668,13 +702,13 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
       onConnection(state) { if (direct === owner) { directState = state; render(); } },
       onQuality(evidence) {
         if (direct === owner && diagnosticsEnabled && avTransport === 'direct' && connected && authoritativePeer) {
+          pendingQuality = { targetStreamId: authoritativePeer, evidence, context: incidentContext(evidence) };
           if (evidence.trigger === 'sample' || evidence.trigger.startsWith('audio-')) screenRoutes.protectAudio();
-          pendingQuality = { targetStreamId: authoritativePeer, evidence };
         }
       },
       onFallback(reason, evidence) {
         if (direct !== owner || avTransport !== 'direct') return;
-        fallbackReason = reason; fallbackEvidence = evidence; requestCloud(); render();
+        fallbackReason = reason; fallbackEvidence = evidence; fallbackContext = incidentContext(evidence); requestCloud(); render();
       },
     });
     direct = owner; owner.setCamera(sentCamera); publishMicrophone();
@@ -701,7 +735,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     win.clearTimeout(rtcGrace); rtcGrace = 0;
     screenRoutes.configure(false, '', []); screenRoutesEnabled = false; screenPreviewEnabled = false;
     supportsTeacherScreen = false; teacherShareVersion = 0; lastShareSignal = 0; stopRetries = 0; teacherDesktop.reset();
-    cloudScreenNeeded = false; cloudScreenTrack = null; cloudLocked = false; diagnosticsEnabled = false; directLease = '';
+    cloudScreenNeeded = false; cloudScreenTrack = null; cloudLocked = false; diagnosticsEnabled = false; audioDiagnostics = false; directLease = '';
     screen?.setTrtc(null); closeDirect(); closeCloud();
     beautyTrack?.stop(); beautyTrack = null; triedBeautyCapture = false; sentCamera = null;
   }
@@ -796,7 +830,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     ensureCloud(); render();
   }
   function configureTransport(next: 'legacy' | 'trtc', ticket?: TrtcTicket,
-    routing?: { avTransport: 'direct' | 'trtc'; ownStreamId?: string; iceServers?: RTCIceServer[]; avDiagnostics?: boolean; screenDirect?: boolean; screenPreviewDirect?: boolean }) {
+    routing?: { avTransport: 'direct' | 'trtc'; ownStreamId?: string; iceServers?: RTCIceServer[]; avDiagnostics?: boolean; audioDiagnostics?: boolean; screenDirect?: boolean; screenPreviewDirect?: boolean }) {
     if (!current || disposed) return;
     win.clearTimeout(rtcGrace); rtcGrace = 0;
     const changed = provider !== next;
@@ -809,6 +843,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     const existing = rtc;
     if (routing) {
       diagnosticsEnabled = routing.avDiagnostics === true;
+      audioDiagnostics = diagnosticsEnabled && routing.audioDiagnostics === true;
       screenRoutesEnabled = routing.screenDirect === true;
       screenPreviewEnabled = screenRoutesEnabled && routing.screenPreviewDirect === true;
       screenRoutes.configure(screenRoutesEnabled, routing.ownStreamId || '', routing.iceServers || []);
@@ -1626,10 +1661,12 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
 
   return {
     configureTransport,
+    diagnosticEndpoint() { return endpointMessage(endpointSample(), Date.now()); },
     takeDirectQuality() {
       const report = pendingQuality; pendingQuality = undefined;
-      if (connected && diagnosticsEnabled && avTransport === 'direct' && report?.targetStreamId === authoritativePeer) return report;
-      return undefined;
+      if (!report || !connected || !diagnosticsEnabled || avTransport !== 'direct' || report.targetStreamId !== authoritativePeer) return undefined;
+      if (report.context && Date.now() - report.context.at > 10000) return undefined;
+      return { targetStreamId: report.targetStreamId, evidence: report.evidence, ...incidentMessage(report.context) };
     },
     usage() {
       if (!current || !connected || provider === 'pending') return undefined;

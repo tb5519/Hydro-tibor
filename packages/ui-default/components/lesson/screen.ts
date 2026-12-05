@@ -248,6 +248,8 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
   let supportsSnapshots = false;
   let peerSnapshots = false;
   let lastSnapshotAt = -Infinity;
+  let lastSnapshotPayloadAt = -Infinity;
+  let snapshotKbps: number | undefined;
   let publishedTrack: MediaStreamTrack | null | undefined = null;
   let subscribed: boolean | null = false;
   let publishRevision = 0;
@@ -316,6 +318,13 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
     });
   }
   const notify = () => { if (!disposed) { syncTrtc(); options.onChange(); } };
+  function countSnapshot(bytes: number, now: number) {
+    const elapsed = now - lastSnapshotPayloadAt;
+    // The base64 image is the ASCII payload sent on the WebSocket. Count that
+    // representation at both ends, without keeping any image in diagnostics.
+    snapshotKbps = elapsed > 0 && elapsed <= 2 * SNAPSHOT_INTERVAL ? Math.round(bytes * 8 / elapsed) : undefined;
+    lastSnapshotPayloadAt = now;
+  }
   function captureSnapshot(now: number) {
     if (!available() || !learner() || !remoteWatching || mode !== 'preview' || wantsDirectPreview() || !supportsSnapshots || !peerSnapshots
       || !stream || video.srcObject !== stream || stream.getVideoTracks()[0]?.readyState !== 'live'
@@ -332,7 +341,7 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
         context.drawImage(video, 0, 0, canvas.width, canvas.height);
         const data = canvas.toDataURL('image/jpeg', .65);
         if (data.length <= MAX_SNAPSHOT_LENGTH && data.startsWith('data:image/jpeg;base64,')) {
-          send({ type: 'screen-snapshot', seq: sequence++, data });
+          if (send({ type: 'screen-snapshot', seq: sequence++, data })) countSnapshot(data.length, now);
           return;
         }
       }
@@ -386,6 +395,7 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
   function sharpView() { return !trtc && supportsSharp && peerSharp && mode === 'detail' && !!options.displayDetail; }
   function selectMode(next: ScreenMode) {
     if (next !== mode) {
+      lastSnapshotPayloadAt = -Infinity; snapshotKbps = undefined;
       clearMarks();
       resetVideo(); reprobeAt = 0; detailEncoder = undefined; detailReceiver.clear(); lastBaseline = null;
       pendingPicture = null; decoding = null;
@@ -433,6 +443,7 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
     try { return options.send({ ...message, ...viewMode, ...(advertise && { flow: true }), ...(sharp && { sharp: true }), ...(snapshots && { snapshots: true }), lessonId: current!._id }); } catch { return false; }
   }
   function clearRemote() {
+    lastSnapshotPayloadAt = -Infinity; snapshotKbps = undefined;
     clearMarks(); detailVersion = 0;
     if (teacher()) requestId = undefined;
     peerSnapshots = false;
@@ -621,6 +632,11 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
   }
 
   const screen = {
+    snapshotBandwidth(): number | undefined | null {
+      if (!trtc || !available() || !supportsSnapshots || !peerSnapshots || mode !== 'preview' || wantsDirectPreview()) return null;
+      if (learner() ? !remoteWatching || dismissed || stream?.getVideoTracks()[0]?.readyState !== 'live' : !watching || expanded || !peerSharing) return null;
+      return Date.now() - lastSnapshotPayloadAt <= 2 * SNAPSHOT_INTERVAL ? snapshotKbps : undefined;
+    },
     refreshPreviewRoute() { if (!disposed && trtc) { selectMode(mode); notify(); } },
     setTrtc(next: ScreenTrtc | null) {
       if (disposed || trtc === next) return;
@@ -729,7 +745,8 @@ export function mountLessonScreen(config: { uid: number }, options: ScreenOption
           || !Number.isSafeInteger(message.seq) || message.seq <= remoteSequence || (peerStream && message.streamId !== peerStream)
           || typeof message.data !== 'string' || message.data.length > MAX_SNAPSHOT_LENGTH
           || !/^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(message.data)) return;
-        remoteSequence = message.seq; remoteAt = Date.now(); remoteSource = message.data; notify(); return;
+        remoteSequence = message.seq; remoteAt = Date.now(); remoteSource = message.data;
+        countSnapshot(message.data.length, remoteAt); notify(); return;
       }
       if (trtc && message.type !== 'screen-view' && message.type !== 'screen-state') return;
       if (learner() && message.type === 'screen-view' && typeof message.watching === 'boolean') {

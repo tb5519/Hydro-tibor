@@ -34,6 +34,29 @@ function fixture(capable) {
     return { routes, control, configure, connections, sent, changed, tick };
 }
 
+test('labels each desktop independently with its measured transport including preview and old peers', () => {
+    const h = fixture(true), { routes } = h;
+    const measure = (p, cloud = () => null, snapshot = () => null) => JSON.parse(JSON.stringify(routes.bandwidth(p, cloud, snapshot)));
+    assert.deepEqual(measure('student'), { mode: 'off' });
+    routes.peer('peer', true, true);
+    const teacher = routes.teacherAction('teacher', true);
+    const student = routes.teacherAction('student', true, 'preview');
+    routes.start('teacher', {}); routes.start('student', null);
+    const [local, remote] = h.connections;
+    local.bandwidth = () => 811; remote.bandwidth = () => undefined;
+    local.confirmFrame(); remote.confirmFrame();
+    assert.deepEqual(measure('teacher'), { mode: 'detail', kbps: 811 });
+    assert.deepEqual(measure('student'), { mode: 'preview' });
+    remote.bandwidth = () => 0; assert.deepEqual(measure('student'), { mode: 'preview', kbps: 0 });
+    h.control(student, 'student', { type: 'screen-transport', transport: 'snapshot' });
+    assert.deepEqual(measure('student', () => 999, () => 18), { mode: 'snapshot', kbps: 18 });
+    h.control(teacher, 'teacher', { type: 'screen-transport' });
+    assert.deepEqual(measure('teacher', dir => dir === 'send' ? 380 : 430), { mode: 'trtc', kbps: 380 });
+    routes.reset();
+    assert.deepEqual(measure('student', dir => dir === 'receive' ? 407 : null), { mode: 'trtc', kbps: 407 });
+    assert.deepEqual(measure('student', () => null, () => undefined), { mode: 'snapshot' });
+});
+
 test('desktop waits for peer capability without joining Tencent; a late positive capability cannot undo a selected fallback', () => {
     const h = fixture(undefined);
     const { routes } = h;

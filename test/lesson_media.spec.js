@@ -206,6 +206,7 @@ function fixture(t, options = {}) {
         screenCaptures, screenStreams, rtcInstances, resolveScreen: () => delayedScreenResolve?.(),
         resolveCamera: () => delayedResolve?.(), sendAudio: (data) => audioOptions.onFrame(data), audioOptions,
         resolveAudioResume: () => resumeResolve?.(),
+        get now() { return now; },
         advance(milliseconds) {
             now += milliseconds;
             for (const [id, timer] of rtcGraceTimers) if (timer.at <= now) { rtcGraceTimers.delete(id); timer.callback(); }
@@ -1052,6 +1053,35 @@ it('sends diagnostics only when negotiated and scopes samples and fallback retri
         assert.equal(f.sent.filter(m => m.type === 'av-fallback').length, 1);
         f.media.stop();
     }
+});
+
+it('preserves the receiver readings at the audio incident while later pulses report the latest measurements', async t => {
+    const { f, peers } = fixtureWithDirect(t, lesson.studentUid);
+    await connectDirect(f, { ...directSettings, avDiagnostics: true, audioDiagnostics: true });
+    const peer = peers[0];
+    let kbps = 39;
+    peer.diagnosticSample = () => ({ at: f.now - 1000, audioSendKbps: kbps, rttMs: 77 });
+    const evidence = { trigger: 'sample', badMs: 2000, windowMs: 24000, concealPct: 11 };
+    peer.callbacks.onQuality(evidence);
+    kbps = 88;
+    const incident = f.media.takeDirectQuality();
+    assert.equal(incident.endpoint.audioSendKbps, 39);
+    assert.equal(incident.endpoint.rttMs, 77);
+    assert.equal(incident.endpoint.targetStreamId, peer.id);
+    assert.ok(incident.endpoint.ageMs >= 1000 && incident.ageMs < 1000);
+    assert.equal(incident.endpoint.teacherScreen.mode, 'off');
+    assert.equal(f.media.diagnosticEndpoint().audioSendKbps, 88);
+    peer.callbacks.onFallback('quality', { ...evidence, trigger: 'audio-stalled' });
+    const request = f.sent.at(-1);
+    assert.equal(request.type, 'av-fallback');
+    assert.equal(request.endpoint.audioSendKbps, 88);
+    peer.diagnosticSample = () => ({ at: f.now, audioSendKbps: Infinity, rttMs: 90000 });
+    const malformed = f.media.diagnosticEndpoint();
+    assert.equal(malformed.audioSendKbps, undefined);
+    assert.equal(malformed.rttMs, undefined);
+    f.media.setConnected(false);
+    assert.equal(f.media.diagnosticEndpoint(), undefined);
+    f.media.stop();
 });
 
 it('keeps a direct classroom out of Tencent until both endpoints have the cloud decision, then preserves the route on reconnect', async t => {

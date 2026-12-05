@@ -1,4 +1,5 @@
 import { candidateKey, directCandidate, stunOnly } from './direct';
+import { createRtpBitrateMeter } from './rtc_telemetry';
 
 interface ScreenSourceStats {
   width?: number;
@@ -175,6 +176,9 @@ export function createDirectScreen(options: ScreenOptions) {
   let sourceAt = -Infinity;
   let receiverFps: number | undefined;
   let receiverAt = -Infinity;
+  const bitrate = createRtpBitrateMeter();
+  let measuredKbps: number | undefined;
+  let measuredAt = -Infinity;
 
   function fail(reason: ScreenFallbackReason, evidence?: ScreenEvidence) {
     if (disposed || !peerId || switching) return;
@@ -360,8 +364,13 @@ export function createDirectScreen(options: ScreenOptions) {
     if (sampling || !connection.getStats) return;
     sampling = true;
     try {
+      const samplingTrack = track;
       const stats = await connection.getStats();
       if (connection !== pc || switching) return;
+      if (!options.publisher || (track && samplingTrack === track)) {
+        measuredKbps = bitrate.sample(stats, options.publisher ? 'outbound-rtp' : 'inbound-rtp', 'video');
+        measuredAt = now;
+      }
       let inbound: RTCInboundRtpStreamStats | undefined;
       let frames: number | undefined;
       const settings = track?.getSettings?.();
@@ -504,6 +513,7 @@ export function createDirectScreen(options: ScreenOptions) {
     receiverFps = undefined;
     nextSample = 0;
     lastSample = 0;
+    bitrate.reset(); measuredKbps = undefined;
   }
   function setPeer(id: string | null) {
     if (disposed || id === peerId) return;
@@ -546,6 +556,7 @@ export function createDirectScreen(options: ScreenOptions) {
   }
   function setTrack(next: MediaStreamTrack | null) {
     if (disposed || !options.publisher || next === capture) return Promise.resolve();
+    bitrate.reset(); measuredKbps = undefined;
     pacer?.dispose(); pacer = null;
     if (track && track !== capture) track.stop();
     capture = next;
@@ -573,6 +584,10 @@ export function createDirectScreen(options: ScreenOptions) {
   }
   return {
     setPeer, setTrack, receive, setAudioPressure, confirmFrame,
+    bandwidth() {
+      if (!pc || switching || disconnectedAt !== null || (options.publisher && !track) || performance.now() - measuredAt > 5000) return undefined;
+      return measuredKbps;
+    },
     dispose() {
       if (disposed) return;
       disposed = true;

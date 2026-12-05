@@ -1,3 +1,5 @@
+import { createRtpBitrateMeter, selectedPathRttMs } from './rtc_telemetry';
+
 type Kind = 'audio' | 'video';
 type Connection = 'connecting' | 'connected' | 'disconnected';
 type Fallback = 'unsupported' | 'timeout' | 'failed' | 'quality';
@@ -135,6 +137,8 @@ export function createLessonDirect(options: DirectOptions) {
   let sampling = false;
   let sampleAt: number | null = null;
   let previousRows = new Map<string, InboundStats>();
+  const audioRate = createRtpBitrateMeter();
+  let latestDiagnostic: { at: number, audioSendKbps?: number, rttMs?: number } | undefined;
   let badFor = { audio: 0, video: 0 };
   let videoMissingFor = 0;
   let audioHistory: { at: number, duration: number, impaired: boolean, metrics: QualityMetrics }[] = [];
@@ -206,6 +210,8 @@ export function createLessonDirect(options: DirectOptions) {
 
   function clearHistory() {
     previousRows.clear();
+    audioRate.reset();
+    latestDiagnostic = undefined;
     sampleAt = null;
     badFor = { audio: 0, video: 0 };
     videoMissingFor = 0;
@@ -403,6 +409,13 @@ export function createLessonDirect(options: DirectOptions) {
       if (!dt || dt > STATS_INTERVAL * 2.5) clearHistory();
       const interval = sampleAt === null ? 0 : dt;
       sampleAt = now;
+      if (options.diagnostics) {
+        const audioSendKbps = audioRate.sample(report, 'outbound-rtp', 'audio');
+        const rttMs = selectedPathRttMs(report);
+        latestDiagnostic = audioSendKbps === undefined && rttMs === undefined ? undefined : {
+          at: Date.now(), ...(audioSendKbps !== undefined && { audioSendKbps }), ...(rttMs !== undefined && { rttMs }),
+        };
+      }
       const rows = new Map<string, InboundStats>();
       const seen = { audio: false, video: false };
       const bad = { audio: false, video: false };
@@ -570,6 +583,10 @@ export function createLessonDirect(options: DirectOptions) {
 
   return {
     setPeer, receive,
+    diagnosticSample() {
+      return latestDiagnostic && sampleAt !== null && lastState === 'connected' && performance.now() - sampleAt <= 5000
+        ? latestDiagnostic : undefined;
+    },
     activeMedia() {
       return !!pc && !disposed && lastState === 'connected' && kinds.some((kind) =>
         active(sender(pc, kind)?.track) || active(displayed[kind]));

@@ -1,13 +1,15 @@
 import { hostname } from 'os';
 import { BSON } from 'mongodb';
 import type { Context } from '../context';
-import { LessonError, LESSON_MAX_MESSAGE_BYTES, LESSON_MEDIA_MAX_AGE_MS, LESSON_NOTIFICATION_MAX_MESSAGE_BYTES, type LessonQualityEvidence,
+import { LessonError, LESSON_MAX_MESSAGE_BYTES, LESSON_MEDIA_MAX_AGE_MS, LESSON_NOTIFICATION_MAX_MESSAGE_BYTES,
+    type LessonAudioDiagnostics, type LessonEndpointReport, type LessonQualityEvidence,
     LessonRateLimit, screenFallbackDiagnostics, type ScreenFallbackReason, type ScreenPublisher, validateLessonMessage, validateLessonNotificationMessage } from '../lib/lesson';
 import { checkShareOrigin, LiveShareError } from '../lib/live_share';
 import { createLessonTrtcTicket, lessonIceServers, LessonMediaConfig, readLessonMediaConfig } from '../lib/lesson_trtc';
 import { PERM, PRIV } from '../model/builtin';
 import * as lesson from '../model/lesson';
-import { LessonMediaMeter, recordQuality, recordScreenFallback, screenFallbacks, type LessonMediaState } from '../model/lesson_media_usage';
+import { LessonEndpointHistory, LessonMediaMeter, recordQuality, recordScreenFallback, screenFallbacks, type DiagnosticRequest,
+    type LessonMediaState } from '../model/lesson_media_usage';
 import token from '../model/token';
 import workspace from '../model/workspace';
 import bus from '../service/bus';
@@ -309,6 +311,7 @@ export class LessonConnectionHandler extends ConnectionHandler {
     private room: lesson.Lesson;
     private mediaConfig: LessonMediaConfig;
     private cloudAv = false;
+    private directEndedAt = 0;
     private announced = false;
     private avPending = 0;
     private incomingAvQueue = Promise.resolve();
@@ -326,6 +329,7 @@ export class LessonConnectionHandler extends ConnectionHandler {
     private lastActivity = Date.now();
     private attendanceThrough = 0;
     private readonly mediaMeter = new LessonMediaMeter();
+    private readonly endpointHistory = new LessonEndpointHistory();
     private lastMediaReport = 0;
     private lastQualityReport = 0;
     private qualityPending = false;
@@ -517,6 +521,7 @@ export class LessonConnectionHandler extends ConnectionHandler {
                     } else if (payload.type === 'screen-view' || payload.type === 'screen-state') this.screenControl(payload, receivedAt);
                     else {
                         if (payload.type === 'pulse') {
+                            if (payload.endpoint) this.rememberEndpoint(payload.endpoint, receivedAt);
                             if (payload.quality) void this.recordDirectQuality(payload.quality, receivedAt);
                             // A delayed diagnostic read must not hold the presence, voice, or consent queues.
                             void this.refreshScreenRoutes(receivedAt, !!payload.usage?.trtcScreen);
@@ -567,10 +572,40 @@ export class LessonConnectionHandler extends ConnectionHandler {
     private markCloudAv() {
         if (this.cloudAv) return;
         this.cloudAv = true;
+        this.directEndedAt = +this.room.avFallback?.at || Date.now();
         if (this.announced && this.peer.p2p) this.send({ type: 'av-transport', lessonId: this.room._id, avTransport: 'trtc' });
     }
 
-    private async recordDirectQuality(quality: { targetStreamId: string, evidence: LessonQualityEvidence }, at: number) {
+    private rememberEndpoint(endpoint: LessonEndpointReport, at: number) {
+        if (this.closing || !this.announced || !this.peer?.p2p || !this.other?.p2p || this.other.connectionId !== endpoint.targetStreamId
+            || Date.now() - this.lastAuthorization > 6500) return;
+        // The other socket can deliver its last pre-switch reading just after
+        // the fallback is committed. Exclude any sample captured on cloud AV.
+        if ((this.cloudAv || this.room.avTransport !== 'direct') && at - endpoint.ageMs > this.directEndedAt) return;
+        void this.endpointHistory.observe(endpoint, at, this.peer._id === this.room.teacherUid ? 'teacher' : 'student')
+            .catch(error => this.ctx.logger?.warn?.('Cannot attach classroom endpoint sample: %s', error.name));
+    }
+
+    private audioDiagnostics(payload: { evidence?: LessonQualityEvidence, ageMs?: number, targetStreamId: string, endpoint?: LessonEndpointReport },
+        receivedAt: number): LessonAudioDiagnostics | undefined {
+        if (!payload.evidence || !(payload.evidence.trigger === 'sample' || payload.evidence.trigger.startsWith('audio-'))
+            || payload.ageMs > 15000) return undefined;
+        if (payload.endpoint) this.rememberEndpoint(payload.endpoint, receivedAt);
+        const eventAt = receivedAt - (payload.ageMs || 0);
+        const reading = this.endpointHistory.closest(payload.targetStreamId, eventAt);
+        const role = this.peer._id === this.room.teacherUid ? 'teacher' : 'student';
+        return { id: lesson.opaqueLessonId(), at: new Date(eventAt), ...(reading && { [role]: reading }) };
+    }
+
+    private requestRemoteDiagnostics(diagnostics: LessonAudioDiagnostics, recordId: string, remoteId: string, fallback: boolean) {
+        try {
+            const request: DiagnosticRequest = { recordId, fallback, diagnosticId: diagnostics.id, eventAt: +diagnostics.at, streamId: this.connectionId };
+            emitLesson({ uid: this.peer._id === this.room.teacherUid ? this.room.studentUid : this.room.teacherUid,
+                lessonId: this.room._id, connectionId: remoteId, sentAt: Date.now(), message: { type: 'endpoint-reading', ...request } });
+        } catch (error) { this.ctx.logger?.warn?.('Cannot request classroom endpoint sample: %s', error.name); }
+    }
+
+    private async recordDirectQuality(quality: { targetStreamId: string, evidence: LessonQualityEvidence, ageMs?: number, endpoint?: LessonEndpointReport }, at: number) {
         if (this.qualityPending || !this.announced || this.checking || this.cloudAv || !this.peer.p2p || !this.other?.p2p
             || this.room.avTransport !== 'direct' || this.other.connectionId !== quality.targetStreamId
             || at - this.lastQualityReport < 3500 || Date.now() - this.lastAuthorization >= 6500) return;
@@ -578,7 +613,9 @@ export class LessonConnectionHandler extends ConnectionHandler {
         this.lastQualityReport = at;
         try {
             if (await lesson.currentAvPair(this.room, this.peer, quality.targetStreamId) && !this.cloudAv && !this.closing) {
-                await recordQuality(this.room, this.peer._id, at, quality.evidence);
+                const diagnostics = this.audioDiagnostics(quality, at);
+                const id = await recordQuality(this.room, this.peer._id, at, quality.evidence, diagnostics);
+                if (id && diagnostics) this.requestRemoteDiagnostics(diagnostics, id, quality.targetStreamId, false);
             }
         } catch (error) {
             this.ctx.logger?.warn?.('Cannot record lesson audio quality for %s: %o', this.room._id, error);
@@ -599,7 +636,9 @@ export class LessonConnectionHandler extends ConnectionHandler {
         if (!await this.authorizedAvPeer(payload.targetStreamId, payload.type === 'av-fallback')) return;
         if (payload.type === 'av-fallback') {
             const reason = ['unsupported', 'timeout', 'failed', 'quality'].includes(payload.reason) ? payload.reason : 'unspecified';
-            await lesson.switchAvToTrtc(this.room, emitLesson, this.peer._id, reason, payload.evidence);
+            const diagnostics = this.audioDiagnostics(payload, receivedAt);
+            const switched = await lesson.switchAvToTrtc(this.room, emitLesson, this.peer._id, reason, payload.evidence, diagnostics);
+            if (switched && diagnostics) this.requestRemoteDiagnostics(diagnostics, this.room._id, payload.targetStreamId, true);
         }
         else emitLesson({ uid: teacher ? this.room.studentUid : this.room.teacherUid, lessonId: this.room._id,
             connectionId: payload.targetStreamId, sentAt: receivedAt,
@@ -875,7 +914,8 @@ export class LessonConnectionHandler extends ConnectionHandler {
             if (announce) {
                 this.send({ type: 'ready', mediaProvider: this.mediaConfig.provider, ...(trtc ? { trtc, screenSnapshots: true, teacherScreen: true,
                     ...(this.peer.p2p && { screenDirect: true, peerScreenDirect: !!other?.screenDirect,
-                        screenPreviewDirect: true, peerScreenPreviewDirect: !!other?.screenPreviewDirect, avDiagnostics: true, avTransport: this.cloudAv ? 'trtc' : 'direct', ownStreamId: this.connectionId,
+                        screenPreviewDirect: true, peerScreenPreviewDirect: !!other?.screenPreviewDirect, avDiagnostics: true, audioDiagnostics: true,
+                        avTransport: this.cloudAv ? 'trtc' : 'direct', ownStreamId: this.connectionId,
                         iceServers: lessonIceServers(this.mediaConfig) }) } : { displayStats: true, cameraFlow: true, cameraVp8: true, screenFlow: true, screenTiles: true, screenVp8: true, screenSharp: true }),
                     screenModes: true, screenMarks: true, mediaUsage: true, lesson: snapshot, peerOnline: !!other, ...(other ? { peerStreamId: other.connectionId } : {}) });
                 this.announced = true;
@@ -905,6 +945,19 @@ export class LessonConnectionHandler extends ConnectionHandler {
         if (this.closing || !this.peer || !this.room || event.uid !== this.user._id || event.lessonId !== this.room._id
             || (event.connectionId && event.connectionId !== this.connectionId)) return;
         const message = event.message;
+        if (message.type === 'endpoint-reading') {
+            // Internal worker request only (never accepted as a browser message).
+            // The already-committed fallback may have switched the AV route.
+            if (!this.announced || event.connectionId !== this.connectionId || !this.other?.p2p || !this.peer.p2p
+                || this.other.connectionId !== message.streamId || !event.sentAt || Date.now() - event.sentAt > 6500
+                || Date.now() - message.eventAt > 21000) return;
+            try {
+                if (await lesson.currentAvPair(this.room, this.peer, message.streamId) && !this.closing) {
+                    await this.endpointHistory.attach(message as DiagnosticRequest, this.peer._id === this.room.teacherUid ? 'teacher' : 'student');
+                }
+            } catch (error) { this.ctx.logger?.warn?.('Cannot correlate classroom endpoint sample: %s', error.name); }
+            return;
+        }
         if (message.type === 'screen-signal' || message.type === 'screen-transport') {
             if (this.mediaConfig.provider !== 'trtc' || !this.peer.screenDirect || !this.announced || this.closing
                 || event.connectionId !== this.connectionId || message.targetStreamId !== this.connectionId

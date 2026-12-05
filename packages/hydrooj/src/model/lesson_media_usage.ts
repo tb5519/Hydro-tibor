@@ -1,5 +1,6 @@
 import db from '../service/db';
-import type { LessonQualityEvidence, ScreenDiagnostics, ScreenFallbackReason, ScreenPublisher } from '../lib/lesson';
+import type { LessonAudioDiagnostics, LessonEndpointReading, LessonEndpointReport, LessonQualityEvidence, ScreenDiagnostics,
+    ScreenFallbackReason, ScreenPublisher } from '../lib/lesson';
 import type { Lesson } from './lesson';
 
 export interface LessonMediaState {
@@ -35,6 +36,7 @@ export interface LessonQualityCheckpoint {
     role: 'teacher' | 'student';
     evidence: LessonQualityEvidence;
     severity: number;
+    diagnostics?: LessonAudioDiagnostics;
 }
 
 export interface LessonScreenFallback extends ScreenDiagnostics {
@@ -73,15 +75,78 @@ export async function recordScreenFallback(row: LessonScreenFallback) {
 
 // Keep one representative report per direction per half minute, including across socket replacements.
 // Prioritize impaired duration, then the worse of loss/concealment, then latency.
-export async function recordQuality(room: Lesson, uid: number, at: number, evidence: LessonQualityEvidence) {
+export async function recordQuality(room: Lesson, uid: number, at: number, evidence: LessonQualityEvidence, diagnostics?: LessonAudioDiagnostics) {
     const severity = (evidence.badMs || 0) * 100000000 + Math.max(evidence.lossPct || 0, evidence.concealPct || 0) * 100000
         + Math.max(evidence.jitterMs || 0, evidence.bufferMs || 0);
     const _id = `${room._id}:${uid}:${Math.floor(at / 30000)}`;
     const row: LessonQualityCheckpoint = { _id, lessonId: room._id, uid, role: uid === room.teacherUid ? 'teacher' : 'student',
-        at: new Date(at), evidence, severity };
-    await mediaQuality.updateOne({ _id }, [{ $replaceWith: {
+        at: new Date(at), evidence, severity, ...(diagnostics && { diagnostics }) };
+    const result = await mediaQuality.updateOne({ _id }, [{ $replaceWith: {
         $cond: [{ $gt: [severity, { $ifNull: ['$severity', -1] }] }, { $literal: row }, '$$ROOT'],
     } }], { upsert: true });
+    return result.modifiedCount || result.upsertedCount ? _id : null;
+}
+
+export interface DiagnosticRequest {
+    recordId: string;
+    fallback: boolean;
+    diagnosticId: string;
+    eventAt: number;
+    streamId: string;
+}
+
+async function attachEndpoint(request: DiagnosticRequest, role: ScreenPublisher, reading: LessonEndpointReading) {
+    const { recordId, diagnosticId, eventAt, fallback } = request;
+    const path = fallback ? 'avFallback.diagnostics' : 'diagnostics';
+    const field = `${path}.${role}`;
+    const stamp = `${field}.at`;
+    const delta = Math.abs(+reading.at - eventAt);
+    // A worse incident may replace the bucket while an answer is in flight. A
+    // later pulse can also win before a slower write of an older reading.
+    const filter = { _id: recordId, [`${path}.id`]: diagnosticId, $or: [
+        { [stamp]: { $exists: false } }, { [stamp]: { $lt: new Date(eventAt - delta) } }, { [stamp]: { $gt: new Date(eventAt + delta) } },
+    ] };
+    const update = { $set: { [field]: reading } };
+    if (fallback) await db.collection('lesson.room').updateOne(filter, update);
+    else await mediaQuality.updateOne(filter, update);
+}
+
+// A normal five-second heartbeat stays in this socket's memory. Only a real
+// receiver incident asks the matching socket/worker to attach a nearby sample.
+export class LessonEndpointHistory {
+    private readings: { peer: string, value: LessonEndpointReading }[] = [];
+    private requested: { request: DiagnosticRequest, best: number }[] = [];
+
+    closest(peer: string, eventAt: number) {
+        let nearest: LessonEndpointReading;
+        for (const { peer: owner, value } of this.readings) {
+            const delta = Math.abs(+value.at - eventAt);
+            if (owner === peer && delta <= 6000 && (!nearest || delta < Math.abs(+nearest.at - eventAt))) nearest = value;
+        }
+        return nearest;
+    }
+
+    async observe(report: LessonEndpointReport, receivedAt: number, role: ScreenPublisher) {
+        const { ageMs, targetStreamId, ...metrics } = report;
+        const value = { at: new Date(receivedAt - ageMs), ...metrics };
+        this.readings = this.readings.filter(r => receivedAt - +r.value.at <= 26000).slice(-11);
+        this.readings.push({ peer: targetStreamId, value });
+        this.requested = this.requested.filter(p => receivedAt - p.request.eventAt <= 21000);
+        for (const item of this.requested) {
+            if (item.request.streamId !== targetStreamId) continue;
+            const delta = Math.abs(+value.at - item.request.eventAt);
+            if (delta > 6000 || delta >= item.best) continue;
+            item.best = delta;
+            await attachEndpoint(item.request, role, value);
+        }
+    }
+
+    async attach(request: DiagnosticRequest, role: ScreenPublisher) {
+        const reading = this.closest(request.streamId, request.eventAt);
+        this.requested = this.requested.filter(p => Date.now() - p.request.eventAt <= 21000).slice(-7);
+        this.requested.push({ request, best: reading ? Math.abs(+reading.at - request.eventAt) : Infinity });
+        if (reading) await attachEndpoint(request, role, reading);
+    }
 }
 
 // Regular heartbeats are five seconds apart. Do not extrapolate through a sleep,

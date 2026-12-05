@@ -159,6 +159,40 @@ export function screenFallbackDiagnostics(value: ScreenDiagnostics): ScreenDiagn
     return Object.fromEntries(fallbackFields.filter(key => value[key] !== undefined).map(key => [key, value[key]]));
 }
 export type LessonQualityEvidence = { trigger: typeof qualityTriggers[number] } & Partial<Record<keyof typeof metricLimits, number>>;
+const diagnosticScreenModes = ['off', 'pending', 'preview', 'detail', 'trtc', 'snapshot'] as const;
+type DiagnosticScreen = { mode: typeof diagnosticScreenModes[number], kbps?: number };
+interface EndpointMetrics {
+    audioSendKbps?: number; rttMs?: number;
+    teacherScreen?: DiagnosticScreen; studentScreen?: DiagnosticScreen;
+}
+export type LessonEndpointReport = EndpointMetrics & { targetStreamId: string, ageMs: number };
+export type LessonEndpointReading = EndpointMetrics & { at: Date };
+export interface LessonAudioDiagnostics {
+    id: string;
+    at: Date;
+    teacher?: LessonEndpointReading;
+    student?: LessonEndpointReading;
+}
+
+function boundedInteger(value: unknown, max: number) {
+    return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= max;
+}
+
+function validDiagnosticScreen(s: any) {
+    return s && typeof s === 'object' && !Array.isArray(s) && diagnosticScreenModes.includes(s.mode)
+        && Object.keys(s).every(k => ['mode', 'kbps'].includes(k))
+        && (s.kbps === undefined || boundedInteger(s.kbps, 1000000) && (s.mode !== 'off' || s.kbps === 0));
+}
+
+function validEndpointReport(v: any) {
+    return v && typeof v === 'object' && !Array.isArray(v) && lessonId(v.targetStreamId) && boundedInteger(v.ageMs, 15000)
+        && Object.keys(v).every(k => ['targetStreamId', 'ageMs', 'audioSendKbps', 'rttMs', 'teacherScreen', 'studentScreen'].includes(k))
+        && [v.audioSendKbps, v.rttMs, v.teacherScreen, v.studentScreen].some(item => item !== undefined)
+        && (v.audioSendKbps === undefined || boundedInteger(v.audioSendKbps, 1000000))
+        && (v.rttMs === undefined || boundedInteger(v.rttMs, 60000))
+        && (v.teacherScreen === undefined || validDiagnosticScreen(v.teacherScreen))
+        && (v.studentScreen === undefined || validDiagnosticScreen(v.studentScreen));
+}
 
 function validEvidence(value: any): value is LessonQualityEvidence {
     return !!value && typeof value === 'object' && !Array.isArray(value) && qualityTriggers.includes(value.trigger)
@@ -210,9 +244,9 @@ export function validateLessonMessage(value: any) {
     const invalid = () => { throw new LessonError('INVALID_MESSAGE', '课堂消息格式不正确。'); };
     if (!value || typeof value !== 'object' || Array.isArray(value)) invalid();
     const fields: Record<string, string[]> = {
-        join: ['type', 'lessonId', 'tabId', 'trtc', 'p2p'], pulse: ['type', 'display', 'usage', 'quality', 'screenDirect', 'screenPreviewDirect'],
+        join: ['type', 'lessonId', 'tabId', 'trtc', 'p2p'], pulse: ['type', 'display', 'usage', 'quality', 'screenDirect', 'screenPreviewDirect', 'endpoint'],
         'av-signal': ['type', 'lessonId', 'targetStreamId', 'attempt', 'kind', 'sdp', 'candidate', 'audio', 'video', 'speaking', 'speechCheck'],
-        'av-fallback': ['type', 'lessonId', 'targetStreamId', 'reason', 'evidence'],
+        'av-fallback': ['type', 'lessonId', 'targetStreamId', 'reason', 'evidence', 'ageMs', 'endpoint'],
         'screen-signal': ['type', 'lessonId', 'targetStreamId', 'publisher', 'screenId', 'attempt', 'kind', 'sdp', 'candidate', 'frames', 'stressed', ...progressFields],
         'screen-fallback': ['type', 'lessonId', 'targetStreamId', 'publisher', 'screenId', 'reason', ...fallbackFields],
         'teacher-screen': ['type', 'lessonId', 'targetStreamId', 'sharing', 'screenId'],
@@ -246,9 +280,14 @@ export function validateLessonMessage(value: any) {
     }
     if (value.quality !== undefined) {
         const q = value.quality;
-        if (!q || typeof q !== 'object' || Array.isArray(q) || Object.keys(q).length !== 2 || !lessonId(q.targetStreamId)
+        if (!q || typeof q !== 'object' || Array.isArray(q) || Object.keys(q).some(k => !['targetStreamId', 'evidence', 'ageMs', 'endpoint'].includes(k))
+            || !lessonId(q.targetStreamId) || (q.ageMs !== undefined && !boundedInteger(q.ageMs, 86400000))
+            || (q.endpoint !== undefined && (!validEndpointReport(q.endpoint) || q.endpoint.targetStreamId !== q.targetStreamId))
             || !validEvidence(q.evidence) || q.evidence.trigger !== 'sample') invalid();
     }
+    if (value.endpoint !== undefined && (!validEndpointReport(value.endpoint)
+        || value.type === 'av-fallback' && value.endpoint.targetStreamId !== value.targetStreamId)) invalid();
+    if (value.ageMs !== undefined && !boundedInteger(value.ageMs, 86400000)) invalid();
     if (value.evidence !== undefined && (!validEvidence(value.evidence) || value.evidence.trigger === 'sample')) invalid();
     if (value.usage !== undefined) {
         const u = value.usage;

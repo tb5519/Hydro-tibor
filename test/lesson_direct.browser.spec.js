@@ -29,12 +29,13 @@ async function startPeer(teacher) {
     const oscillator = audio.createOscillator();
     const output = audio.createMediaStreamDestination(); oscillator.connect(output); oscillator.start();
     const video = document.querySelector('video');
-    window.diagnostics = { fallback: [], states: [], audio: null };
+    window.diagnostics = { fallback: [], quality: [], states: [], audio: null };
     window.engine = Direct.createLessonDirect({
         teacher, iceServers: [], diagnostics: true,
         send(signal) { void window.deliver(signal); return true; },
         onConnection(state) { diagnostics.states.push(state); },
-        onFallback(reason, evidence) { diagnostics.fallback.push({ reason, trigger: evidence?.trigger }); },
+        onQuality(evidence) { diagnostics.quality.push({ trigger: evidence.trigger, sample: engine.diagnosticSample() }); },
+        onFallback(reason, evidence) { diagnostics.fallback.push({ reason, trigger: evidence?.trigger, sample: engine.diagnosticSample() }); },
         onRemoteTrack(kind, track) {
             if (kind === 'audio') diagnostics.audio = track;
             else {
@@ -143,6 +144,13 @@ async function paired(t, withWebKit, lossMode) {
     const colors = await Promise.all(pages.map(page => page.evaluate(() => playback())));
     assert(colors[0][2] > colors[0][0] + 50, 'teacher actually decoded the blue student frames');
     assert(colors[1][0] > colors[1][2] + 50, 'student actually decoded the red teacher frames');
+    const endpointSamples = await Promise.all(pages.map(async page => {
+        await page.waitForFunction(() => engine.diagnosticSample()?.audioSendKbps > 0 && engine.diagnosticSample().rttMs >= 0,
+            null, { timeout: 15000 });
+        return page.evaluate(() => engine.diagnosticSample());
+    }));
+    t.diagnostic('Outbound audio kbps / local measured RTT ms (teacher, student): '
+        + endpointSamples.map(s => s.audioSendKbps + '/' + s.rttMs).join(', '));
     if (link) {
         await Promise.all(pages.map(page => page.waitForFunction(() => diagnostics.states.includes('connected'))));
         if (lossMode === 'one-way') {
@@ -157,6 +165,10 @@ async function paired(t, withWebKit, lossMode) {
             const [teacher, student] = await peerState();
             assert.deepEqual(teacher.fallback, []);
             assert.match(student.fallback[0].trigger, /^audio-/);
+            assert.ok(Number.isFinite(student.fallback[0].sample?.rttMs), 'receiver sample available in fallback callback');
+            assert.ok(Number.isFinite((await pages[0].evaluate(() => engine.diagnosticSample()))?.audioSendKbps),
+                'the unimpaired teacher sender still has bitrate evidence');
+            assert.deepEqual(await pages[0].evaluate(() => diagnostics.quality), []);
         }
         assert(link.dropped > 100, 'sustained real media loss must trigger the quality fallback');
         assert.deepEqual(errors, []);

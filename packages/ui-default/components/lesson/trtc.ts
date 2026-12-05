@@ -72,6 +72,8 @@ export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
   // UI callbacks receive no credentials or signed URLs, including on SDK errors.
   const failed = (cause?) => options.onError?.(sdkError(cause));
   const streamType = (sdk, kind: VideoKind) => kind === 'camera' ? sdk.TYPE.STREAM_TYPE_MAIN : sdk.TYPE.STREAM_TYPE_SUB;
+  type ScreenDirection = 'send' | 'receive';
+  type ScreenRate = { at: number; kbps: number };
   type Published = { source: MediaStreamTrack; owned: MediaStreamTrack };
   type Operation = TrackKind | 'remote-screen' | 'remote-audio';
   type OperationRetry = { delay: number; timer?: ReturnType<typeof setTimeout> };
@@ -81,6 +83,7 @@ export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
     playing: Partial<Record<VideoKind, HTMLElement>>; audioAvailable: boolean; audioMuted?: boolean;
     resumes: Map<TrackKind, () => Promise<void>>; copies: Map<MediaStreamTrack, TrackKind>;
     retries: Partial<Record<Operation, OperationRetry>>;
+    screenRates: Partial<Record<ScreenDirection, ScreenRate>>;
     sending: Set<TrackKind>; restartPublish: Set<TrackKind>; audioPlaying: boolean;
   }
   let room: Room | null = null;
@@ -227,6 +230,7 @@ export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
     if (r.resumes.delete(kind)) options.onAutoplayBlocked?.(false, kind);
   };
   const resetRemote = (r: Room) => {
+    delete r.screenRates.receive;
     for (const kind of r.available) options.onRemoteVideo?.(kind, false);
     r.available.clear(); r.playing = {}; r.audioAvailable = false; r.audioPlaying = false; r.audioMuted = undefined;
     clearRetry(r, 'remote-audio'); reportReadiness();
@@ -253,6 +257,18 @@ export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
     const { client, sdk } = r;
     const on = (event: string, handler) => client.on(sdk.EVENT[event], (...args) => { if (active(r)) handler(...args); });
     const peer = (userId: string) => userId === r.ticket.peerUserId;
+    // The SDK emits measured codec kbps every two seconds. Only its substream
+    // is the desktop; the room-wide byte totals also contain camera and audio.
+    on('STATISTICS', ({ localStatistics, remoteStatistics }) => {
+      if (!r.joined || r.lost || r.reconnecting || r.kicked) return;
+      const save = (direction: ScreenDirection, rows?: { videoType: string, bitrate: number }[]) => {
+        const kbps = rows?.find(row => row.videoType === 'sub')?.bitrate;
+        if (Number.isFinite(kbps) && kbps >= 0) r.screenRates[direction] = { at: Date.now(), kbps: Math.round(kbps) };
+        else delete r.screenRates[direction];
+      };
+      if (r.published.screen?.source === tracks.screen && r.published.screen?.owned.readyState === 'live') save('send', localStatistics?.video);
+      if (views.screen && r.playing.screen && r.available.has('screen')) save('receive', remoteStatistics?.find(({ userId }) => peer(userId))?.video);
+    });
     on('NETWORK_QUALITY', ({ uplinkNetworkQuality, downlinkNetworkQuality }) => {
       if (uplinkNetworkQuality >= 4 || downlinkNetworkQuality >= 4) options.onNetworkPressure?.();
     });
@@ -260,6 +276,7 @@ export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
       on(available ? 'REMOTE_VIDEO_AVAILABLE' : 'REMOTE_VIDEO_UNAVAILABLE', ({ userId, streamType: type }) => {
         if (!peer(userId) || ![sdk.TYPE.STREAM_TYPE_MAIN, sdk.TYPE.STREAM_TYPE_SUB].includes(type)) return;
         const kind = type === sdk.TYPE.STREAM_TYPE_SUB ? 'screen' : 'camera';
+        if (kind === 'screen' && !available) delete r.screenRates.receive;
         if (available) r.available.add(kind); else { r.available.delete(kind); delete r.playing[kind]; clearBlocked(r, kind); }
         options.onRemoteVideo?.(kind, available); eventJob(r, () => syncView(r, kind));
       });
@@ -314,9 +331,11 @@ export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
         r.lost = false; r.reconnecting = false; reportReadiness(); options.onConnection?.('connected');
         if (recovered) eventJob(r, () => reconcile(r));
       } else if (state === 'CONNECTING' || state === 'RECONNECTING' || isReconnecting) {
+        r.screenRates = {};
         r.reconnecting = r.joined; reportReadiness(); options.onConnection?.('connecting');
       }
       else if (state === 'DISCONNECTED' && r.joined) {
+        r.screenRates = {};
         r.lost = true; reportReadiness(); options.onConnection?.('disconnected'); scheduleRetry();
       }
     });
@@ -344,6 +363,7 @@ export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
     }
     if (disposed || ticket !== next) return;
     const r: Room = { sdk, client: sdk.create({ enableAutoPlayDialog: false }), ticket: next,
+      screenRates: {},
       joined: false, lost: false, reconnecting: false, kicked: false, published: {}, available: new Set(), playing: {}, audioAvailable: false, resumes: new Map(), copies: new Map(), retries: {},
       sending: new Set(), restartPublish: new Set(), audioPlaying: false };
     room = r; listen(r); options.onConnection?.('connecting');
@@ -368,6 +388,7 @@ export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
     }
   });
   const setTrack = (kind: TrackKind, value: MediaStreamTrack | null) => {
+    if (room && kind === 'screen' && tracks.screen !== value) delete room.screenRates.send;
     if (room && tracks[kind] !== value) clearRetry(room, kind);
     tracks[kind] = value;
     reportReadiness();
@@ -379,6 +400,14 @@ export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
     return update((r) => syncTrack(r, kind));
   };
   return {
+    screenBandwidth(direction: ScreenDirection): number | undefined | null {
+      const r = room;
+      if (!r?.joined || disposed || r.lost || r.reconnecting || r.kicked) return null;
+      if (direction === 'send' ? !tracks.screen || r.published.screen?.source !== tracks.screen || r.published.screen.owned.readyState !== 'live'
+        : !views.screen || !r.playing.screen || !r.available.has('screen')) return null;
+      const sample = r.screenRates[direction];
+      return sample && Date.now() - sample.at <= 5000 ? sample.kbps : undefined;
+    },
     usage() {
       const r = room;
       if (!r?.joined || disposed || r.lost || r.reconnecting || r.kicked) return null;
@@ -407,6 +436,7 @@ export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
     setCamera: (track: MediaStreamTrack | null) => setTrack('camera', track),
     setScreen: (track: MediaStreamTrack | null) => setTrack('screen', track),
     setRemoteView(kind: VideoKind, view: HTMLElement | null) {
+      if (kind === 'screen' && !view && room) delete room.screenRates.receive;
       views[kind] = view;
       if (!view && room) clearBlocked(room, kind);
       return update((r) => syncView(r, kind));

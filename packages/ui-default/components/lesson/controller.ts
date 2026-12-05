@@ -808,7 +808,8 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
     const display = supportsDisplayStats ? media.takeDisplayStats?.() : undefined;
     const usage = supportsMediaUsage ? media.usage?.() : undefined;
     const quality = media.takeDirectQuality?.();
-    send({ type: 'pulse', ...(display && { display }), ...(usage && { usage }), ...(quality && { quality }) });
+    const endpoint = media.diagnosticEndpoint?.();
+    send({ type: 'pulse', ...(display && { display }), ...(usage && { usage }), ...(quality && { quality }), ...(endpoint && { endpoint }) });
   }
   function maintainLessonHeartbeat() {
     const hidden = document.hidden;
@@ -846,7 +847,8 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
           socketReady = true; peerOnline = !!message.peerOnline; reconnectAttempt = 0;
           media.configureTransport?.(message.mediaProvider || 'legacy', message.trtc, {
             avTransport: message.avTransport || 'trtc', ownStreamId: message.ownStreamId, iceServers: message.iceServers,
-            avDiagnostics: message.avDiagnostics === true, screenDirect: message.screenDirect === true, screenPreviewDirect: message.screenPreviewDirect === true,
+            avDiagnostics: message.avDiagnostics === true, audioDiagnostics: message.audioDiagnostics === true,
+            screenDirect: message.screenDirect === true, screenPreviewDirect: message.screenPreviewDirect === true,
           });
           if (message.screenDirect === true) send({ type: 'pulse', screenDirect: true, ...(message.screenPreviewDirect === true && { screenPreviewDirect: true }) });
           media.setConnected(true); media.receive({ type: 'peer', online: peerOnline, streamId: message.peerStreamId, screenDirect: message.peerScreenDirect,

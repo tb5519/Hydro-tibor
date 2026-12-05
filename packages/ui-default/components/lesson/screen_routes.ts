@@ -1,6 +1,10 @@
 import { createDirectScreen, type ScreenDirectSignal, type ScreenEvidence, type ScreenFallbackReason, type ScreenProfile } from './screen_direct';
 
 type Publisher = 'teacher' | 'student';
+export interface ScreenBandwidth {
+  mode: 'off' | 'pending' | 'preview' | 'detail' | 'trtc' | 'snapshot';
+  kbps?: number;
+}
 interface Route {
   id: string;
   profile: ScreenProfile;
@@ -196,6 +200,27 @@ export function createScreenRoutes(options: Options) {
       else session(publisher, supported && typeof id === 'string' ? id : '', profile);
     },
     start, reset,
+    bandwidth(publisher: Publisher, cloud?: (direction: 'send' | 'receive') => number | undefined | null,
+      snapshot?: () => number | undefined | null): ScreenBandwidth {
+      const route = routes.get(publisher);
+      if (route?.mode === 'direct') {
+        const kbps = route.connection?.bandwidth();
+        return route.ready || kbps !== undefined ? { mode: route.profile, kbps } : { mode: 'pending' };
+      }
+      if (route?.mode === 'pending') return { mode: 'pending' };
+      // Older clients may have a functioning cloud or snapshot stream without a
+      // negotiated route. A null accessor result means inactive, undefined means
+      // active with no fresh measurement. Never turn the latter into zero.
+      if (publisher === 'student' && snapshot && (!route || route.mode === 'snapshot')) {
+        const kbps = snapshot();
+        if (kbps !== null) return { mode: 'snapshot', kbps };
+      }
+      if (cloud && (!route || route.mode === 'trtc')) {
+        const kbps = cloud(options.publishing(publisher) ? 'send' : 'receive');
+        if (kbps !== null) return { mode: 'trtc', kbps };
+      }
+      return { mode: route ? 'pending' : 'off' };
+    },
     unpublish(publisher: Publisher) {
       const route = routes.get(publisher);
       if (route?.connection) {

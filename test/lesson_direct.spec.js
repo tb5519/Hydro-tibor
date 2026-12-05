@@ -1,13 +1,12 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const { webcrypto } = require('node:crypto');
 const esbuild = require('esbuild');
 
 const source = path.join(__dirname, '../packages/ui-default/components/lesson/direct.ts');
-const { code } = esbuild.transformSync(fs.readFileSync(source, 'utf8'), { loader: 'ts', format: 'cjs' });
+const code = esbuild.buildSync({ entryPoints: [source], write: false, bundle: true, format: 'cjs' }).outputFiles[0].text;
 const turn = () => new Promise((resolve) => setImmediate(resolve));
 function microphone(kind = 'audio') {
     const listeners = new Map();
@@ -362,4 +361,44 @@ test('microphone gets browser voice priority, unsupported setters leave publicat
         assert.equal(h.messages.at(-1).audio, true);
         assert.deepEqual(h.fallback, []); h.endpoint.dispose();
     }
+});
+
+test('captures the endpoint audio payload rate and selected-path RTT from the same sample, dropping missing or stale metrics', async () => {
+    const h = endpoint(true, true, { diagnostics: true });
+    const pc = await h.connected(true, false);
+    const selected = { id: 'selected', type: 'candidate-pair', currentRoundTripTime: .071 };
+    const inactive = { id: 'old', type: 'candidate-pair', nominated: true, state: 'succeeded', currentRoundTripTime: 1.2 };
+    const transport = { id: 'path', type: 'transport', selectedCandidatePairId: 'selected' };
+    const out = { id: 'out', type: 'outbound-rtp', mediaType: 'audio', ssrc: 51, bytesSent: 185000, timestamp: 5000 };
+    const camera = { id: 'cam', type: 'outbound-rtp', kind: 'video', bytesSent: 500000, timestamp: 5000 };
+    pc.rows = [transport, selected, inactive, out, camera]; await h.tick(2000);
+    assert.equal(h.endpoint.diagnosticSample().audioSendKbps, undefined);
+    assert.equal(h.endpoint.diagnosticSample().rttMs, 71);
+    assert.ok(Number.isFinite(h.endpoint.diagnosticSample().at));
+    // Independent RTC monotonic timestamps, incl. subsecond interval unrelated to the 2s JS timer.
+    pc.rows = [transport, selected, inactive, { ...out, bytesSent: 190000, timestamp: 6250 },
+        { ...camera, bytesSent: 518000, timestamp: 6250 }];
+    await h.tick(2000);
+    assert.equal(h.endpoint.diagnosticSample().audioSendKbps, 32);
+    pc.rows = [{ ...out, bytesSent: 190000, timestamp: 8250 }, inactive, { ...inactive, id: 'ambiguous' }];
+    await h.tick(2000);
+    assert.equal(h.endpoint.diagnosticSample().rttMs, undefined);
+    assert.equal(h.endpoint.diagnosticSample().audioSendKbps, 0);
+    pc.rows = [inactive, { ...out, ssrc: 52, bytesSent: 194000, timestamp: 10250 }];
+    await h.tick(2000);
+    assert.equal(h.endpoint.diagnosticSample().audioSendKbps, undefined, 'new SSRC needs its own baseline');
+    assert.equal(h.endpoint.diagnosticSample().rttMs, 1200, 'unambiguous older WebKit selected path');
+    pc.rows = [{ ...out, ssrc: 52, bytesSent: 4, timestamp: 12250 }];
+    await h.tick(2000);
+    assert.equal(h.endpoint.diagnosticSample(), undefined, 'counter reset is not zero throughput');
+    pc.rows = [{ ...out, ssrc: 52, bytesSent: 450000, timestamp: 25250 }];
+    await h.tick(13000);
+    assert.equal(h.endpoint.diagnosticSample(), undefined, 'do not average over a suspended tab');
+    pc.rows = [transport, selected]; await h.tick(2000);
+    pc.getStats = async () => { throw Error('Browser is asleep'); };
+    await h.tick(6000);
+    assert.equal(h.endpoint.diagnosticSample(), undefined, 'stale retained RTC observations are not surfaced');
+    h.endpoint.setPeer('new-owner'); await turn();
+    assert.equal(h.endpoint.diagnosticSample(), undefined);
+    h.endpoint.dispose();
 });
