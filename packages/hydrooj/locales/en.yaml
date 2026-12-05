@@ -21,6 +21,8 @@ discussion_main: Discussion
 discussion_node: Discussion
 display_name: Display Name
 domain_create: Create Domain
+manage_platform_usage: Platform management
+manage_domains: Domain settings
 domain_dashboard: Dashboard
 domain_add_student: Manually Add Student
 platform_workspace: Teacher Workspace Management

@@ -430,7 +430,7 @@ it('the real Mongo migration and independent field updates preserve legacy image
         { _id: 'modern', homePoster: { image: '/already-saved.jpg', videoPath: '/already-saved.mp4' } },
     ]);
     let modelEdits = 0;
-    const start = domainSource.indexOf('    private async savePosterFields');
+    const start = domainSource.indexOf('    protected async savePosterFields');
     const end = domainSource.indexOf("    @param('saved'", start);
     const { PosterWriter } = load(`class PosterWriter {\n${domainSource.slice(start, end)}\n}\nexport { PosterWriter };`, {
         getHomePosterConfig: config({ image: '/global-fallback.jpg' }).getHomePosterConfig,

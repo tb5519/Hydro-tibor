@@ -170,7 +170,7 @@
         {% if domains.length %}
           <div class="teacher-workspace__domains">
             {% for item in domains %}
-              <a class="teacher-workspace__domain" href="{% if item.domainType == 'scratch' %}{{ url('scratch_main', { domainId: item._id }) }}{% elif canCreateDomain %}{{ url('domain_dashboard', { domainId: item._id }) }}{% else %}{{ url('homepage', { domainId: item._id }) }}{% endif %}">
+              <a class="teacher-workspace__domain" href="{% if item.domainType == 'scratch' %}{{ url('scratch_main', { domainId: item._id }) }}{% elif canCreateDomain %}{{ url('manage_domains', { domainId: item._id }) }}{% else %}{{ url('homepage', { domainId: item._id }) }}{% endif %}">
                 <div><h3>{{ item.name|default(item._id) }}</h3><p>{{ item._id }} · {% if item.domainType == 'scratch' %}Scratch 创作域{% else %}OJ 编程域{% endif %}</p></div>
                 <span class="teacher-workspace__enter">{% if canCreateDomain and item.domainType != 'scratch' %}{{ _('Manage domain') }}{% else %}{{ _('Enter domain') }}{% endif %} →</span>
               </a>

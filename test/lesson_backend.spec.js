@@ -75,6 +75,9 @@ async function startDatabase() {
     handlers = load('packages/hydrooj/src/handler/lesson.ts', {
         '../lib/lesson_trtc': { ...trtc, readLessonMediaConfig: (_env, _file, pinned) => mediaConfig(pinned) },
         '../lib/lesson': protocol, '../lib/live_share': shareProtocol, '../model/lesson': model,
+        '../model/lesson_media_usage': load('packages/hydrooj/src/model/lesson_media_usage.ts', {
+            '../service/db': { collection: (name) => database.collection(name) },
+        }),
         '../model/builtin': { PERM, PRIV }, '../model/token': { TYPE_SESSION: 0, get: async (id) => logins.get(id) },
         '../model/workspace': { resolveDomainWorkspaceId: () => 'a', getAssignedWorkspaceIds: async () => ['a'],
             getDomains: async () => [{ _id: 'class-a' }] },
@@ -2020,5 +2023,79 @@ describe('account-scoped classroom invitation notifications', () => {
         assert(valid.sent.some(message => message.type === 'pulse' && message.uid === 10));
         for (let index = 0; index < 50 && !valid.closed.length; index++) await valid.instance.message({ type: 'pulse' });
         assert(valid.closed.some(event => event.reason === 'RATE_LIMIT'));
+    });
+});
+
+describe('observed classroom media usage', () => {
+    before(setupDatabase);
+    const idle = { directAv: false, trtcAv: false, trtcScreen: false, trtcJoined: false, trtcCameraPixels: 0, trtcScreenPixels: 0 };
+
+    it('uses server-owned interval IDs and timestamps, with a gap for loss of contact and no duplicate time', async () => {
+        const { LessonMediaMeter, mediaUsage } = load('packages/hydrooj/src/model/lesson_media_usage.ts', {
+            '../service/db': { collection: (name) => database.collection(name) },
+        });
+        const room = { _id: 'meter-test', workspaceId: 'w', domainId: 'd', teacherUid: 12, studentUid: 15 };
+        const meter = new LessonMediaMeter();
+        const report = (at, flags, peer = 'student-tab') => meter.sample(room, 12, 'teacher-tab', peer, at, { ...idle, legacyAv: false, ...flags });
+        const direct = { directAv: true };
+        const mixed = { ...direct, trtcJoined: true, trtcScreen: true, trtcScreenPixels: 1920 * 1080 };
+        const fallback = { ...mixed, directAv: false, trtcAv: true, trtcCameraPixels: -1 };
+        for (const [at, state] of [[1000, direct], [6000, direct], [6000, direct], [5500, direct], [11000, mixed],
+            [16000, mixed], [21000, fallback], [26000, fallback], [51000, idle], [56000, idle]]) await report(at, state);
+        await report(61000, direct, 'replacement'); await report(66000, direct, 'replacement');
+        const spans = await mediaUsage.find({ lessonId: room._id }).sort({ startAt: 1 }).toArray();
+        assert.deepEqual(spans.map((s) => [+s.startAt, +s.endAt, s.directAv, s.trtcJoined]), [
+            [1000, 11000, true, false], [11000, 21000, true, true], [21000, 26000, false, true],
+            [51000, 56000, false, false], [61000, 66000, true, false],
+        ]);
+        assert.equal(spans[1].trtcScreenPixels, 2073600);
+        assert.equal(spans[2].trtcCameraPixels, -1);
+        assert(spans.every((s) => s.uid === 12 && s.workspaceId === 'w' && s.domainId === 'd'));
+    });
+
+    it('accepts observations only on an admitted current socket and records the allowed simultaneous routes', async (t) => {
+        mediaConfig = () => ({ provider: 'trtc', sdkAppId: 1400000001, secretKey: 'a'.repeat(64) });
+        const { room, teacher, student } = await activePair('hybrid');
+        assert.equal(teacher.sent.find((m) => m.type === 'ready').mediaUsage, true);
+        const realNow = Date.now;
+        const start = realNow();
+        let at = start;
+        Date.now = () => at;
+        t.after(() => { Date.now = realNow; });
+        const cloudScreen = { ...idle, directAv: true, trtcJoined: true, trtcScreen: true, trtcScreenPixels: 1280 * 720 };
+        const beat = async (n, data) => {
+            at = start + 5000 * n;
+            await student.instance.message({ type: 'pulse' });
+            await teacher.instance.message({ type: 'pulse', usage: data });
+        };
+        await beat(1, cloudScreen); await beat(2, cloudScreen);
+        const coll = database.collection('lesson.media.usage');
+        let docs = await coll.find({ lessonId: room._id }).toArray();
+        assert.equal(docs.length, 1);
+        assert.deepEqual([docs[0].uid, docs[0].directAv, docs[0].trtcScreen, docs[0].trtcAv, +docs[0].endAt - +docs[0].startAt], [2, true, true, false, 5000]);
+        // An old client without this capability cannot report observation of idle or Tencent activity.
+        assert.equal(await coll.countDocuments({ lessonId: room._id, uid: 10 }), 0);
+        await teacher.instance.message({ type: 'av-fallback', lessonId: room._id, targetStreamId: student.instance.connectionId });
+        const cloudAv = { ...idle, trtcJoined: true, trtcAv: true };
+        await beat(3, cloudAv); await beat(4, cloudAv);
+        docs = await coll.find({ lessonId: room._id }).sort({ startAt: 1 }).toArray();
+        assert.equal(docs.length, 2);
+        assert.equal(docs[1].trtcAv, true);
+        assert.equal(docs[1].directAv, false);
+        const stranger = connection(11);
+        await stranger.instance.message({ type: 'pulse', usage: cloudAv });
+        assert.equal(await coll.countDocuments({ lessonId: room._id, uid: 11 }), 0);
+        logins.delete('login-2');
+        await beat(5, cloudAv);
+        assert(teacher.closed.some((item) => item.reason === 'FORBIDDEN'));
+        assert.equal(+(await coll.findOne({ _id: docs[1]._id })).endAt, +docs[1].endAt);
+    });
+
+    it('rejects participant IDs, client timestamps, invalid dimensions and unjoined cloud streams', () => {
+        assert.doesNotThrow(() => protocol.validateLessonMessage({ type: 'pulse', usage: idle }));
+        for (const extra of [{ uid: 90 }, { at: 123 }, { directAv: 'true' }, { trtcScreenPixels: -4 },
+            { trtcCameraPixels: 5 }, { trtcScreen: true }, { trtcJoined: true, trtcAv: true, trtcCameraPixels: 1.5 }]) {
+            assert.throws(() => protocol.validateLessonMessage({ type: 'pulse', usage: { ...idle, ...extra } }), code('INVALID_MESSAGE'));
+        }
     });
 });

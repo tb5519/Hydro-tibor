@@ -401,6 +401,10 @@ export function createLessonDirect(options: DirectOptions) {
 
   return {
     setPeer, receive,
+    activeMedia() {
+      return !!pc && !disposed && lastState === 'connected' && kinds.some((kind) =>
+        active(sender(pc, kind)?.track) || active(displayed[kind]));
+    },
     setAudio: (track: MediaStreamTrack | null) => setTrack('audio', track),
     setCamera: (track: MediaStreamTrack | null) => setTrack('video', track),
     dispose() {

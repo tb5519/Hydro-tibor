@@ -7,6 +7,7 @@ import { checkShareOrigin, LiveShareError } from '../lib/live_share';
 import { createLessonTrtcTicket, lessonIceServers, LessonMediaConfig, readLessonMediaConfig } from '../lib/lesson_trtc';
 import { PERM, PRIV } from '../model/builtin';
 import * as lesson from '../model/lesson';
+import { LessonMediaMeter, type LessonMediaState } from '../model/lesson_media_usage';
 import token from '../model/token';
 import workspace from '../model/workspace';
 import bus from '../service/bus';
@@ -318,6 +319,9 @@ export class LessonConnectionHandler extends ConnectionHandler {
     private lastLoginCheck = 0;
     private lastActivity = Date.now();
     private attendanceThrough = 0;
+    private readonly mediaMeter = new LessonMediaMeter();
+    private lastMediaReport = 0;
+    private lastLegacyMedia = 0;
     private canTeach = false;
     private authorizationVersion = 0;
     private sequences = { audio: -1, video: -1, screen: -1, 'screen-snapshot': -1, 'camera-window': -1, 'screen-window': -1 };
@@ -480,6 +484,7 @@ export class LessonConnectionHandler extends ConnectionHandler {
                         }
                     } else if (payload.type === 'screen-view' || payload.type === 'screen-state') this.screenControl(payload, receivedAt);
                     else {
+                        if (payload.type === 'pulse') await this.recordMediaUsage(payload.usage, receivedAt);
                         const d = payload.display;
                         if (this.other && d && receivedAt - this.lastDisplayReport >= 20000) {
                             this.lastDisplayReport = receivedAt;
@@ -496,6 +501,28 @@ export class LessonConnectionHandler extends ConnectionHandler {
             else this.send({ type: 'error', ...errorBody(error) });
         }).finally(() => { this.pending--; if (payload.type === 'av-signal') this.avPending--; });
         await this.queue;
+    }
+
+    private async recordMediaUsage(usage: Omit<LessonMediaState, 'legacyAv'> | undefined, receivedAt: number) {
+        const legacy = this.mediaConfig.provider === 'legacy';
+        if ((!usage && !legacy) || !this.announced || this.checking || receivedAt - this.lastMediaReport < 3500
+            || Date.now() - this.lastAuthorization >= 6500) return;
+        this.lastMediaReport = receivedAt;
+        // A Tencent ticket and a thumbnail request both precede actual use. The
+        // browser confirms SDK entry and publication/subscription separately.
+        const cloud = !legacy && !!usage?.trtcJoined;
+        const trtcAv = cloud && this.cloudAv && usage.trtcAv;
+        const trtcScreen = cloud && usage.trtcScreen;
+        try {
+            await this.mediaMeter.sample(this.room, this.user._id, this.connectionId, this.other?.connectionId || '', receivedAt, {
+                directAv: !legacy && this.peer.p2p === true && this.other?.p2p === true && !this.cloudAv && !!usage?.directAv,
+                trtcAv, trtcScreen, trtcJoined: cloud,
+                trtcCameraPixels: trtcAv ? usage.trtcCameraPixels : 0, trtcScreenPixels: trtcScreen ? usage.trtcScreenPixels : 0,
+                legacyAv: legacy && !!this.other && receivedAt - this.lastLegacyMedia < 6500,
+            });
+        } catch (error) {
+            this.ctx.logger?.warn?.('Cannot record lesson media use for %s: %o', this.room._id, error);
+        }
     }
 
     private markCloudAv() {
@@ -551,6 +578,7 @@ export class LessonConnectionHandler extends ConnectionHandler {
         if (payload.codec === 'vp8' && (payload.type === 'camera-window' && this.needsCameraKey
             || payload.type === 'screen-window' && this.needsScreenKey)) payload = { ...payload, key: true };
         this.sequences[payload.type] = payload.seq;
+        if (['audio', 'video', 'screen'].includes(payload.type)) this.lastLegacyMedia = Date.now();
         emitLesson({ uid: this.other._id, lessonId: this.room._id, connectionId: this.other.connectionId,
             ...(payload.type === 'screen-snapshot' && { snapshotAgreement: { view: this.remoteSnapshotVersion, grant: this.localSnapshotVersion } }),
             sentAt: Date.now(), message: { ...payload, uid: this.user._id, streamId: this.connectionId } });
@@ -654,7 +682,7 @@ export class LessonConnectionHandler extends ConnectionHandler {
                 this.send({ type: 'ready', mediaProvider: this.mediaConfig.provider, ...(trtc ? { trtc, screenSnapshots: true, teacherScreen: true,
                     ...(this.peer.p2p && { avTransport: this.cloudAv ? 'trtc' : 'direct', ownStreamId: this.connectionId,
                         iceServers: lessonIceServers(this.mediaConfig) }) } : { displayStats: true, cameraFlow: true, cameraVp8: true, screenFlow: true, screenTiles: true, screenVp8: true, screenSharp: true }),
-                    screenModes: true, screenMarks: true, lesson: snapshot, peerOnline: !!other, ...(other ? { peerStreamId: other.connectionId } : {}) });
+                    screenModes: true, screenMarks: true, mediaUsage: true, lesson: snapshot, peerOnline: !!other, ...(other ? { peerStreamId: other.connectionId } : {}) });
                 this.announced = true;
             } else {
                 if (trtc) this.send({ type: 'trtc-ticket', lessonId: room._id, trtc });
@@ -790,6 +818,7 @@ export class LessonConnectionHandler extends ConnectionHandler {
             if (message.type === 'camera-window') this.remoteAcceptsVp8 = message.codec === 'vp8';
             if (snapshot) this.lastReceivedSnapshot = message.seq;
             this.send(message);
+            if (['audio', 'video', 'screen'].includes(message.type)) this.lastLegacyMedia = Date.now();
             if (message.type === 'video' && this.sampleStart) this.outgoingCamera++;
             return;
         }

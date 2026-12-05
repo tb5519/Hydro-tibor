@@ -1,12 +1,13 @@
 <ol class="menu">
-  {% if managementMenu == 'domain' %}
+  {% if managementMenu in ['domain', 'teacher'] %}
+    {% set mergedSettings = ['domain_dashboard', 'domain_edit', 'domain_ranking_setting', 'domain_home_poster', 'domain_navigation_setting', 'domain_scratch_community'] %}
     {%- for family, items in ui.getNodes('DomainManage')|groupby('args.family') -%}
       <li class="menu__item">
         <div class="menu__link expandable">
           <span class="icon icon-{{ items[0].args.icon }}"></span> {{ _(family) }}
         </div>
         <ol class="menu collapsed">
-          {%- for item in items -%}{% if item.checker(handler) %}
+          {%- for item in items -%}{% if item.checker(handler) and (managementMenu != 'teacher' or item.name not in mergedSettings) %}
             {{ sidemenu.render_item(null, item.name, current=(item.name == selectedRoute)) }}
           {% endif %}{%- endfor -%}
         </ol>
@@ -28,5 +29,10 @@
         {% endif %}
       </ol>
     </li>
+  {% endif %}
+  {% if managementMenu == 'control' %}
+    {% for item in ui.getNodes('PlatformManage') %}{% if item.checker(handler) %}
+      {{ sidemenu.render_item('statistics', item.name, current=(item.name == selectedRoute)) }}
+    {% endif %}{% endfor %}
   {% endif %}
 </ol>

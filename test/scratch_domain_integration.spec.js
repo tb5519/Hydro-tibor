@@ -496,7 +496,8 @@ describe('Scratch domain navigation, footer and creation templates', () => {
             for (const name of ['scratch_works', 'scratch_assignments', 'scratch_materials']) {
                 assert(doc.querySelector(`a[href="/${name}"]`), name);
             }
-            assert.equal(!!doc.querySelector('a[href="/domain_dashboard"]'), teacher);
+            assert.equal(doc.querySelector('a[href="/domain_dashboard"]'), null);
+            assert.equal(!!doc.querySelector('a[href="/manage_domains"]'), teacher);
             assert.equal(doc.querySelector('a[href="/problem_main"]'), null);
             assert.equal(doc.querySelector('a[href="/ranking"]'), null);
             const profileLink = doc.querySelector('.nav__profile-link');
@@ -514,6 +515,32 @@ describe('Scratch domain navigation, footer and creation templates', () => {
         const guest = templateHarness('scratch', false, false).render('partials/nav.html');
         assert(guest.window.document.querySelector('a[name="nav_login"]'), 'numeric PRIV masks remain valid');
         guest.window.close();
+    });
+
+    it('opens the teacher control panel from programming and Scratch classrooms and keeps domain settings in the sidebar', () => {
+        const ui = load('lib/ui.ts', { '../model/builtin': permission, './record_list_scope': { canManageRecordList: () => false } }, { global: { Hydro: { ui: {} } } });
+        const labels = { manage_dashboard: '控制面板', manage_domains: '管理域' };
+        for (const type of ['oj', 'scratch']) {
+            for (const role of ['teacher', 'student', 'admin']) {
+                const { render, env, state } = templateHarness(type, role !== 'student');
+                const hasPriv = state.handler.user.hasPriv;
+                state.handler.user.hasPriv = (value) => (role === 'admin' && value === permission.PRIV.PRIV_EDIT_SYSTEM) || hasPriv(value);
+                Object.assign(state, { ui, _: key => labels[key] || key });
+                const nav = render('partials/nav.html').window.document.querySelector('.nav__list--main');
+                const link = [...nav.querySelectorAll('a')].find(el => el.textContent.trim() === '控制面板');
+                assert.equal(!!link, role !== 'student');
+                assert.equal([...nav.querySelectorAll('a')].some(el => ['管理域', '域管理'].includes(el.textContent.trim())), false);
+                if (role === 'student') continue;
+                assert.equal(link.getAttribute('href'), role === 'admin' && type === 'oj' ? '/manage_training_dashboard' : '/manage_domains');
+                const sidebar = env.renderString('{% import "components/sidemenu.html" as sidemenu with context %}{% include "partials/management_menu.html" %}', {
+                    ...state, managementMenu: role === 'admin' ? 'control' : 'teacher', selectedRoute: 'manage_domains',
+                });
+                const dom = new JSDOM(sidebar);
+                assert.equal(dom.window.document.querySelector('a[href="/manage_domains"][aria-current="page"]').textContent.trim(), '管理域');
+                assert.equal(dom.window.document.querySelector('a[href="/domain_edit"]'), null);
+                dom.window.close();
+            }
+        }
     });
 
     it('hides community navigation and publication URLs only when the domain disables it', () => {

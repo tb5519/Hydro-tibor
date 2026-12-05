@@ -222,7 +222,7 @@ class DomainRankingSettingHandler extends ManageHandler {
 }
 
 class DomainHomePosterHandler extends ManageHandler {
-    private async savePosterFields(fields: Record<string, string>) {
+    protected async savePosterFields(fields: Record<string, string>, settings: Partial<DomainDoc> = {}) {
         const domainId = this.domain._id;
         const legacy = getHomePosterConfig({ _id: domainId });
         // Migrate only legacy representations. Another request may already have
@@ -235,21 +235,19 @@ class DomainHomePosterHandler extends ManageHandler {
             ] } },
         }]);
         // Keep domain hooks/cache invalidation and change only the edited medium.
-        return domain.edit(domainId, Object.fromEntries(Object.entries(fields).map(([key, value]) => [`homePoster.${key}`, value])));
+        return domain.edit(domainId, { ...settings, ...Object.fromEntries(Object.entries(fields).map(([key, value]) => [`homePoster.${key}`, value])) });
     }
 
-    private posterSaved() {
-        const url = this.url('domain_home_poster', { query: { saved: 1 } });
+    protected async posterSaved(cleared = false) {
+        const url = this.url('domain_home_poster', { query: cleared ? { cleared: 1 } : { saved: 1 } });
         if (this.request.json || `${this.request.headers?.accept || ''}`.includes('application/json')) {
             this.response.type = 'application/json';
             this.response.body = { success: true, url };
         } else this.response.redirect = url;
     }
 
-    @param('saved', Types.Int, true)
-    @param('cleared', Types.Int, true)
-    async get(domainId: string, saved = 0, cleared = 0) {
-        const config = getHomePosterConfig(this.domain);
+    protected posterConfig(ddoc: DomainDoc) {
+        const config = getHomePosterConfig(ddoc);
         if (config.storagePath) {
             config.image = this.url('home_poster_image', {
                 query: { v: config.updatedAt || '' },
@@ -257,6 +255,13 @@ class DomainHomePosterHandler extends ManageHandler {
         }
         if (config.videoPath) config.video = this.url('home_background_video', { query: { v: config.videoUpdatedAt || '' } });
         if (config.videoPosterPath) config.videoPoster = this.url('home_background_video_poster', { query: { v: config.videoUpdatedAt || '' } });
+        return config;
+    }
+
+    @param('saved', Types.Int, true)
+    @param('cleared', Types.Int, true)
+    async get(domainId: string, saved = 0, cleared = 0) {
+        const config = this.posterConfig(this.domain);
         this.response.template = 'domain_home_poster.html';
         this.response.body = {
             domain: this.domain,
@@ -274,7 +279,7 @@ class DomainHomePosterHandler extends ManageHandler {
         // Validate here as well so direct/internal calls cannot persist an unknown mode.
         if (!['banner', 'popout'].includes(layout)) throw new ValidationError('layout');
         await this.savePosterFields({ layout });
-        this.posterSaved();
+        await this.posterSaved();
     }
 
     @param('operation', Types.String)
@@ -303,7 +308,7 @@ class DomainHomePosterHandler extends ManageHandler {
         if (isPublicHomePosterPath(domainId, oldConfig.storagePath) && oldConfig.storagePath !== storagePath) {
             storage.del([oldConfig.storagePath], this.user._id).catch(() => undefined);
         }
-        this.posterSaved();
+        await this.posterSaved();
     }
 
     @param('operation', Types.String)
@@ -313,7 +318,7 @@ class DomainHomePosterHandler extends ManageHandler {
         if (isPublicHomePosterPath(this.domain._id, oldConfig.storagePath)) {
             storage.del([oldConfig.storagePath], this.user._id).catch(() => undefined);
         }
-        this.response.redirect = this.url('domain_home_poster', { query: { cleared: 1 } });
+        await this.posterSaved(true);
     }
 
     @param('operation', Types.String)
@@ -337,11 +342,7 @@ class DomainHomePosterHandler extends ManageHandler {
             isBackgroundVideoPath(prefix, oldConfig.videoPosterPath, true) ? oldConfig.videoPosterPath : null,
         ].filter((value): value is string => !!value);
         await deleteBackgroundVideo(oldPaths, this.user._id).catch(() => undefined);
-        const url = this.url('domain_home_poster', { query: { saved: 1 } });
-        if (this.request.json || `${this.request.headers.accept || ''}`.includes('application/json')) {
-            this.response.type = 'application/json';
-            this.response.body = { success: true, url };
-        } else this.response.redirect = url;
+        await this.posterSaved();
     }
 
     @param('operation', Types.String)
@@ -354,7 +355,7 @@ class DomainHomePosterHandler extends ManageHandler {
             isBackgroundVideoPath(prefix, oldConfig.videoPath) ? oldConfig.videoPath : null,
             isBackgroundVideoPath(prefix, oldConfig.videoPosterPath, true) ? oldConfig.videoPosterPath : null,
         ].filter((value): value is string => !!value), this.user._id).catch(() => undefined);
-        this.response.redirect = this.url('domain_home_poster', { query: { cleared: 1 } });
+        await this.posterSaved(true);
     }
 }
 
@@ -379,6 +380,96 @@ class DomainNavigationSettingHandler extends ManageHandler {
         ])) as Record<DomainNavigationItem, boolean>;
         await domain.edit(args.domainId, { navVisibility });
         this.response.redirect = this.url('domain_navigation_setting', { query: { saved: 1 } });
+    }
+}
+
+class ManageDomainsHandler extends DomainHomePosterHandler {
+    async prepare(args) {
+        if (args.domainId !== this.domain._id) throw new ValidationError('domainId');
+        await super.prepare(args);
+        this.response.addHeader('Cache-Control', 'private, no-store');
+        if (this.request.method.toLowerCase() !== 'post') return;
+        const source = this.request.headers.origin || this.request.headers.referer;
+        try {
+            if (typeof source !== 'string' || new URL(source).host !== this.request.host) throw new CsrfTokenError();
+        } catch {
+            throw new CsrfTokenError();
+        }
+        if (isScratchDomain(this.domain) && args.operation !== 'save_settings') throw new NotFoundError('OJ');
+    }
+
+    async get() {
+        const candidates = await workspace.getDomains(workspace.resolveDomainWorkspaceId(this.domain));
+        const permitted = await Promise.all(candidates.map(async (ddoc) => {
+            const { perm } = await domain.getDomainUser(ddoc._id, this.user);
+            return ((perm ?? 0n) & this.user.scope & PERM.PERM_EDIT_DOMAIN) === PERM.PERM_EDIT_DOMAIN ? ddoc : null;
+        }));
+        const roles = (await domain.getRoles(this.domain)).map((role) => role._id);
+        this.response.template = 'manage_domains.html';
+        this.response.body = {
+            domain: this.domain, domains: permitted.filter(Boolean), isScratch: isScratchDomain(this.domain),
+            scratchCommunityEnabled: this.domain.scratchCommunityEnabled !== false,
+            config: this.posterConfig(this.domain), mode: getDomainRankingMode(this.domain),
+            items: DOMAIN_NAVIGATION_ITEMS.map((id) => ({ id, visible: this.domain.navVisibility?.[id] !== false })),
+            enabled: !!domain.getJoinSettings(this.domain, roles), invitationCode: this.domain._join?.code || '',
+            saved: this.request.query.saved === '1',
+        };
+    }
+
+    protected async posterSaved() {
+        const url = this.url('manage_domains', { query: { saved: 1 } });
+        if (this.request.json || `${this.request.headers.accept || ''}`.includes('application/json')) {
+            this.response.type = 'application/json';
+            const current = await domain.coll.findOne({ _id: this.domain._id }, { projection: { homePoster: 1 } });
+            this.response.body = { success: true, url, config: this.posterConfig(current) };
+        } else this.response.redirect = url;
+    }
+
+    async postSaveSettings() {
+        const body = this.request.body;
+        const current = this.domain;
+        const readText = (key: string, max: number, previous = '') => {
+            const value = body[key];
+            if (typeof value !== 'string' || (value.length > max && value !== previous)) throw new ValidationError(key);
+            return value === previous ? value : value.trim();
+        };
+        const checked = (key: string) => {
+            if (![undefined, 'on', true, false].includes(body[key])) throw new ValidationError(key);
+            return body[key] === 'on' || body[key] === true;
+        };
+        const name = readText('name', 100, current.name);
+        if (!name.trim()) throw new ValidationError('name');
+        const fields: Partial<DomainDoc> = {};
+        const bulletin = readText('bulletin', 20000, current.bulletin);
+        if (name !== current.name) fields.name = name;
+        if (bulletin !== (current.bulletin || '')) fields.bulletin = bulletin;
+        const allowed = checked('enabled');
+        const code = readText('invitationCode', 64, current._join?.code);
+        const roles = (await domain.getRoles(current)).map((role) => role._id);
+        // Editing the name of an old classroom must keep its existing admission role and expiry.
+        if (allowed !== !!domain.getJoinSettings(current, roles) || code !== (current._join?.code || '')) {
+            fields._join = { method: allowed ? (code ? domain.JOIN_METHOD_CODE : domain.JOIN_METHOD_ALL) : domain.JOIN_METHOD_NONE,
+                role: 'default', expire: null, code };
+        }
+        let posterChanges: Record<string, string> = {};
+        if (isScratchDomain(current)) {
+            const showCommunity = checked('scratchCommunityEnabled');
+            if (showCommunity !== (current.scratchCommunityEnabled !== false)) fields.scratchCommunityEnabled = showCommunity;
+        } else {
+            if (!DOMAIN_RANKING_MODES.includes(body.mode)) throw new ValidationError('mode');
+            if (!['banner', 'popout'].includes(body.layout)) throw new ValidationError('layout');
+            if (body.mode !== getDomainRankingMode(current)) fields.rankingMode = body.mode;
+            const navigation = Object.fromEntries(DOMAIN_NAVIGATION_ITEMS.map((id) => [id, checked(`show_${id}`)]));
+            if (DOMAIN_NAVIGATION_ITEMS.some((id) => navigation[id] !== (current.navVisibility?.[id] !== false))) {
+                fields.navVisibility = { ...current.navVisibility, ...navigation };
+            }
+            const poster = getHomePosterConfig(current);
+            const edits = { layout: body.layout, title: readText('title', 80, poster.title), subtitle: readText('subtitle', 180, poster.subtitle) };
+            posterChanges = Object.fromEntries(Object.entries(edits).filter(([key, value]) => value !== (poster[key] || '')));
+        }
+        if (Object.keys(posterChanges).length) await this.savePosterFields(posterChanges, fields);
+        else if (Object.keys(fields).length) await domain.edit(current._id, fields);
+        await this.posterSaved();
     }
 }
 
@@ -1095,6 +1186,7 @@ declare module '@hydrooj/framework' {
 
 export async function apply(ctx: Context) {
     ctx.Route('ranking', '/ranking', DomainRankHandler, PERM.PERM_VIEW_RANKING);
+    ctx.Route('manage_domains', '/manage/domains', ManageDomainsHandler);
     ctx.Route('domain_dashboard', '/domain/dashboard', DomainDashboardHandler);
     ctx.Route('domain_edit', '/domain/edit', DomainEditHandler);
     ctx.Route('domain_avatar_upload', '/domain/avatar', DomainAvatarUploadHandler);

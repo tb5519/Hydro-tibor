@@ -9,7 +9,7 @@
           {% if handler.user.hasPriv(PRIV.PRIV_EDIT_SYSTEM) %}
             <a href="{{ url('manage_training_dashboard') }}">{{ _('manage_dashboard') }}</a>
           {% elif handler.user.hasPerm(perm.PERM_EDIT_DOMAIN) %}
-            <a href="{{ url('domain_dashboard') }}">{{ _('domain_dashboard') }}</a>
+            <a href="{{ url('manage_domains') }}">{{ _('manage_dashboard') }}</a>
           {% else %}
             <a href="{{ url('homepage') }}">{{ _('homepage') }}</a>
           {% endif %}
@@ -32,7 +32,7 @@
           {% if handler.user.hasPriv(PRIV.PRIV_EDIT_SYSTEM) %}
             {% set managementMenu = 'control' %}
           {% elif handler.user.hasPerm(perm.PERM_EDIT_DOMAIN) %}
-            {% set managementMenu = 'domain' %}
+            {% set managementMenu = 'teacher' %}
           {% else %}
             {% set managementMenu = 'workspace' %}
           {% endif %}

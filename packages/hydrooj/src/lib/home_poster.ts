@@ -2,6 +2,8 @@ import system from '../model/system';
 
 export interface HomePosterConfig {
     image: string;
+    title?: string;
+    subtitle?: string;
     layout: 'banner' | 'popout';
     storagePath?: string;
     updatedAt?: string;
@@ -22,6 +24,8 @@ export function getHomePosterConfig(domain: { _id?: string, homePoster?: unknown
     if (typeof raw === 'string') return { image: raw, layout: 'banner' };
     if (typeof raw !== 'object') return { image: '', layout: 'banner' };
     return {
+        title: typeof raw.title === 'string' ? raw.title : undefined,
+        subtitle: typeof raw.subtitle === 'string' ? raw.subtitle : undefined,
         image: `${raw.image || ''}`,
         layout: raw.layout === 'popout' ? 'popout' : 'banner',
         storagePath: raw.storagePath ? `${raw.storagePath}` : undefined,

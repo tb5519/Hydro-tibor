@@ -169,7 +169,7 @@ export function validateLessonMessage(value: any) {
     const invalid = () => { throw new LessonError('INVALID_MESSAGE', '课堂消息格式不正确。'); };
     if (!value || typeof value !== 'object' || Array.isArray(value)) invalid();
     const fields: Record<string, string[]> = {
-        join: ['type', 'lessonId', 'tabId', 'trtc', 'p2p'], pulse: ['type', 'display'],
+        join: ['type', 'lessonId', 'tabId', 'trtc', 'p2p'], pulse: ['type', 'display', 'usage'],
         'av-signal': ['type', 'lessonId', 'targetStreamId', 'attempt', 'kind', 'sdp', 'candidate', 'audio', 'video'],
         'av-fallback': ['type', 'lessonId', 'targetStreamId', 'reason'],
         'teacher-screen': ['type', 'lessonId', 'targetStreamId', 'sharing'],
@@ -183,6 +183,14 @@ export function validateLessonMessage(value: any) {
         'screen-state': ['type', 'lessonId', 'state', 'flow', 'sharp', 'snapshots', 'requestId'],
     };
     if (!Object.hasOwn(fields, value.type) || Object.keys(value).some((key) => !fields[value.type].includes(key))) invalid();
+    if (value.usage !== undefined) {
+        const u = value.usage;
+        if (!u || typeof u !== 'object' || Array.isArray(u) || Object.keys(u).length !== 6
+            || ![u.directAv, u.trtcAv, u.trtcScreen, u.trtcJoined].every((flag) => typeof flag === 'boolean')
+            || ![u.trtcCameraPixels, u.trtcScreenPixels].every((pixels) => Number.isSafeInteger(pixels) && pixels >= -1 && pixels <= 134217728)
+            || (!u.trtcJoined && (u.trtcAv || u.trtcScreen))
+            || (!u.trtcAv && u.trtcCameraPixels !== 0) || (!u.trtcScreen && u.trtcScreenPixels !== 0)) invalid();
+    }
     if (value.display !== undefined) {
         const d = value.display;
         if (!d || typeof d !== 'object' || Object.keys(d).length !== 4

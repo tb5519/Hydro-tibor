@@ -119,7 +119,7 @@
           {{ assistantLink(url('homework_main'), 'book', '作业与批改', '查看任务和提交进度') }}
         {% endif %}
         {% if assistantCanEditDomain %}
-          {{ assistantLink(url('domain_dashboard'), 'settings', '课堂设置', '管理当前课堂') }}
+          {{ assistantLink(url('manage_domains'), 'settings', '课堂设置', '管理当前课堂') }}
         {% elif assistantProfile %}
           {{ assistantLink(url('home_domain'), 'grid', '我的课堂', '切换已加入的教学空间') }}
         {% endif %}

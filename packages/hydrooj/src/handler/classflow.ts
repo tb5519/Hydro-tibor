@@ -281,7 +281,8 @@ export function apply(ctx: Context) {
         if (h.request.method !== 'get' && h.request.method !== 'GET') return;
         if (h.response.template === 'classflow_schedule.html') return;
         const onWorkspace = h.response.template === 'workspace_dashboard.html' && h.response.body?.showClassFlow;
-        const onDomain = h.request.path.startsWith('/domain/') && h.user.hasPerm(PERM.PERM_EDIT_DOMAIN);
+        const onDomain = (h.request.path.startsWith('/domain/') || h.response.template === 'manage_domains.html')
+            && h.user.hasPerm(PERM.PERM_EDIT_DOMAIN);
         const onManage = h.request.path.startsWith('/manage') && h.user.hasPriv(PRIV.PRIV_EDIT_SYSTEM);
         if (!h.response.template || (!onWorkspace && !onDomain && !onManage) || !isClassFlowSession(h)) return;
         const config = classFlowConfig();

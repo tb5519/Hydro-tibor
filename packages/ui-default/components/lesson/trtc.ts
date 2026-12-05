@@ -328,6 +328,23 @@ export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
     return update((r) => syncTrack(r, kind));
   };
   return {
+    usage() {
+      const r = room;
+      if (!r?.joined || disposed || r.lost || r.reconnecting || r.kicked) return null;
+      const receivePixels = (kind: VideoKind) => {
+        if (!r.playing[kind] || !r.available.has(kind)) return 0;
+        const element = r.playing[kind].querySelector('video');
+        return element?.videoWidth * element?.videoHeight || -1;
+      };
+      const publishing = (kind: TrackKind) => r.published[kind]?.owned.readyState === 'live';
+      const cameraPixels = receivePixels('camera');
+      const screenPixels = receivePixels('screen');
+      return {
+        trtcJoined: true,
+        trtcAv: publishing('camera') || publishing('audio') || cameraPixels !== 0 || (r.audioAvailable && r.audioMuted === false),
+        trtcScreen: publishing('screen') || screenPixels !== 0, trtcCameraPixels: cameraPixels, trtcScreenPixels: screenPixels,
+      };
+    },
     join(next: TrtcTicket) {
       if (disposed) return Promise.reject(new Error('课堂已关闭'));
       if (!Number.isSafeInteger(next?.sdkAppId) || next.sdkAppId <= 0 || !next.userId || !next.userSig || !next.strRoomId || !next.peerUserId

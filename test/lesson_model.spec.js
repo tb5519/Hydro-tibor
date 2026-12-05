@@ -72,6 +72,9 @@ async function startDatabase() {
     handlers = load('packages/hydrooj/src/handler/lesson.ts', {
         '../lib/lesson_trtc': { readLessonMediaConfig: () => ({ provider: 'legacy' }) },
         '../lib/lesson': protocol, '../lib/live_share': shareProtocol, '../model/lesson': model,
+        '../model/lesson_media_usage': load('packages/hydrooj/src/model/lesson_media_usage.ts', {
+            '../service/db': { collection: (name) => database.collection(name) },
+        }),
         '../model/builtin': { PERM, PRIV }, '../model/token': { TYPE_SESSION: 0, get: async (id) => logins.get(id) },
         '../model/workspace': { resolveDomainWorkspaceId: () => 'a', getAssignedWorkspaceIds: async () => ['a'],
             getDomains: async () => [{ _id: 'class-a' }] },

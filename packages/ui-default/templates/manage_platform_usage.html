@@ -1,0 +1,87 @@
+{% extends "manage_base.html" %}
+{% block manage_content %}
+{% macro amount(value, unit='', missing='未记录', partial=false) -%}
+  {% if value is number %}{{ value|round(2) }}{% if unit %}<small>{{ unit }}</small>{% endif %}{% if partial %}<small class="pu-partial">部分可估</small>{% endif %}{% else %}<span class="pu-missing">{{ missing }}</span>{% endif %}
+{%- endmacro %}
+<style>
+.platform-usage { --pu-ink:#192e45; --pu-muted:#516477; --pu-line:#dce5ec; --pu-teal:#17686d; color:var(--pu-ink); font-variant-numeric:tabular-nums; }
+.platform-usage *, .platform-usage *::before { box-sizing:border-box; }
+.platform-usage .pu-heading { display:flex; align-items:baseline; flex-wrap:wrap; justify-content:space-between; gap:4px 14px; margin:2px 0 16px; }
+.platform-usage .pu-heading h1 { margin:0; font-size:clamp(23px,3vw,31px); font-weight:750; letter-spacing:-.035em; line-height:1.3; }
+.platform-usage .pu-heading span, .platform-usage .pu-report-head span { color:var(--pu-muted); font-size:13px; }
+.platform-usage .pu-filter { display:flex; align-items:end; gap:10px; flex-wrap:wrap; margin:0 0 14px; padding:14px clamp(14px,2.6vw,20px); background:#fff; border:1px solid var(--pu-line); border-radius:12px; }
+.platform-usage .pu-filter label { display:grid; gap:5px; margin:0; color:var(--pu-muted); font-size:13px; font-weight:600; }
+.platform-usage .pu-filter input { margin:0; min-width:0; height:36px; border:1px solid #c4d3df; border-radius:7px; padding:4px 8px; background:#fff; color:var(--pu-ink); font:inherit; font-weight:500; }
+.platform-usage .pu-filter button { margin:0; padding:7px 17px; border:1px solid var(--pu-teal); border-radius:7px; min-height:36px; background:var(--pu-teal); color:#fff; font:inherit; font-size:14px; font-weight:650; cursor:pointer; }
+.platform-usage :focus-visible { outline:3px solid #39848a; outline-offset:2px; }
+.platform-usage .pu-metrics { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; margin:0 0 14px; }
+.platform-usage .pu-metrics > div { padding:14px clamp(12px,2vw,20px); border:1px solid var(--pu-line); border-radius:12px; background:#fff; min-width:0; }
+.platform-usage .pu-metrics > div:first-child { border-color:#c5dfdb; background:linear-gradient(115deg,#e9f4f1,#f4f9f8); }
+.platform-usage .pu-metrics dt { margin:0; font-size:13px; color:var(--pu-muted); }
+.platform-usage .pu-metrics dd { margin:4px 0 0; font-size:clamp(19px,2.2vw,28px); font-weight:730; color:var(--pu-ink); line-height:1.3; overflow-wrap:anywhere; }
+.platform-usage .pu-missing, .platform-usage .pu-partial { font-size:12px; font-weight:500; color:var(--pu-muted); }
+.platform-usage .pu-partial { display:block; }
+.platform-usage .pu-metrics dd small { margin-left:4px; white-space:nowrap; font-size:12px; font-weight:500; color:var(--pu-muted); }
+.platform-usage .pu-report { background:white; border:1px solid var(--pu-line); border-radius:13px; overflow:hidden; }
+.platform-usage .pu-report-head { padding:15px clamp(12px,2vw,20px); display:flex; justify-content:space-between; align-items:baseline; gap:8px; }
+.platform-usage h2 { margin:0; font-size:17px; font-weight:700; line-height:1.45; }
+.platform-usage table { width:100%; margin:0; border-collapse:collapse; border:0; background:transparent; table-layout:auto; }
+.platform-usage table :is(td,th) { border:0; border-top:1px solid var(--pu-line); line-height:1.4; padding:11px 8px; text-align:right; color:var(--pu-ink); vertical-align:middle; font-size:13px; }
+.platform-usage table thead th { font-weight:600; background:#f4f7fa; color:var(--pu-muted); }
+.platform-usage table :is(td,th):first-child { padding-left:clamp(12px,2vw,20px); text-align:left; }
+.platform-usage table :is(td,th):last-child { padding-right:clamp(12px,2vw,20px); }
+.platform-usage tbody tr:nth-child(even) { background:#fafcfd; }
+.platform-usage tbody th { overflow-wrap:anywhere; }
+.platform-usage .pu-id { display:block; margin-top:2px; color:var(--pu-muted); font-size:11px; font-weight:450; }
+.platform-usage .pu-empty { margin:0; padding:32px 20px; text-align:center; background:#f8fafb; border-top:1px solid var(--pu-line); color:var(--pu-muted); }
+.platform-usage .pu-notes { padding:13px 2px; color:var(--pu-muted); font-size:13px; line-height:1.65; }
+.platform-usage .pu-notes summary { cursor:pointer; font-weight:650; color:#395564; }
+.platform-usage .pu-notes p { margin:7px 0 0; }
+@media(max-width:720px) {
+ .platform-usage .pu-filter label { flex:1 1 118px; }
+ .platform-usage .pu-filter button { flex:1 1 auto; }
+ .platform-usage .pu-metrics { gap:5px; }
+ .platform-usage .pu-metrics > div { padding:10px 8px; }
+ .platform-usage .pu-metrics dt { font-size:12px; }
+ .platform-usage .pu-metrics dd { font-size:18px; }
+ .platform-usage .pu-metrics dd small { display:block; margin:2px 0 0; }
+ .platform-usage .pu-report table, .platform-usage .pu-report tbody { display:block; }
+ .platform-usage .pu-report thead { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+ .platform-usage .pu-report tbody tr { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); padding:12px 14px; gap:10px 7px; border-top:1px solid var(--pu-line); }
+ .platform-usage .pu-report tbody :is(td,th) { text-align:left; padding:0; border:0; min-width:0; overflow-wrap:anywhere; }
+ .platform-usage .pu-report tbody th { grid-column:1/-1; font-size:15px; }
+ .platform-usage .pu-report tbody td::before { content:attr(data-label); display:block; color:var(--pu-muted); font-size:11px; margin-bottom:2px; }
+ .platform-usage .pu-id { display:inline; margin-left:6px; }
+}
+</style>
+<div class="platform-usage" data-live-share-private>
+  <header class="pu-heading"><h1>课堂用量</h1><span>北京时间</span></header>
+  <form class="pu-filter" action="{{ url('manage_platform_usage') }}" method="get">
+    <label>开始日期<input type="date" name="dateFrom" value="{{ dateFrom }}" required></label>
+    <label>结束日期<input type="date" name="dateTo" value="{{ dateTo }}" required></label>
+    <button type="submit">查看用量</button>
+  </form>
+  <dl class="pu-metrics">
+    <div><dt>累计课堂时长</dt><dd>{{ amount(totals.classMinutes,'分钟') }}</dd></div>
+    <div><dt>腾讯额度估算</dt><dd>{{ amount(totals.tencentResourceMinutes,'标准分钟','未记录',totals.localEstimatePartial) }}</dd></div>
+    <div><dt>腾讯云核实用量</dt><dd>{{ amount(totals.cloudVerifiedMinutes,'标准分钟','待核对') }}</dd></div>
+  </dl>
+  <section class="pu-report" aria-labelledby="pu-teacher-title">
+    <div class="pu-report-head"><h2 id="pu-teacher-title">教师用量明细</h2><span>课堂按分钟，额度按标准分钟</span></div>
+    {% if rows|length %}
+      <table><thead><tr><th scope="col">老师</th><th scope="col">课次</th><th scope="col">课堂累计</th><th scope="col">直连<br>主通道</th><th scope="col">腾讯<br>主通道</th><th scope="col">待识别</th><th scope="col">腾讯额度<br>估算</th><th scope="col">腾讯云<br>核实用量</th></tr></thead>
+      <tbody>{% for teacher in rows %}<tr>
+        <th scope="row">{{ teacher.name }}<small class="pu-id">UID {{ teacher.uid }}</small></th>
+        <td data-label="课次">{{ teacher.classCount }}</td><td data-label="课堂累计">{{ amount(teacher.classMinutes) }}</td>
+        <td data-label="直连主通道">{{ amount(teacher.directMinutes) }}</td><td data-label="腾讯主通道">{{ amount(teacher.tencentMinutes) }}</td>
+        <td data-label="待识别">{{ amount(teacher.unknownMinutes) }}</td><td data-label="腾讯额度估算">{{ amount(teacher.tencentResourceMinutes,'','未记录',teacher.localEstimatePartial) }}</td><td data-label="腾讯云核实用量">{{ amount(teacher.cloudVerifiedMinutes,'','待核对') }}</td>
+      </tr>{% endfor %}</tbody></table>
+    {% else %}<p class="pu-empty">这段时间没有课堂用量记录。</p>{% endif %}
+  </section>
+  <details class="pu-notes"><summary>这些时长如何计算？</summary>
+    <p>课堂时长按师生在 OneByOne 课堂同时在线的时间统计。排课预约和外部导入的课时不重复计入。主通道记录师生语音、摄像头经直连或腾讯传输的时间。缺少通道记录的部分归入「待识别」。</p>
+    <p>单独通过腾讯传输的屏幕共享也会计入腾讯额度。额度按补充包标准分钟折算。语音、标清、高清、超高清、2K、4K 的倍率分别为 1、2、4、9、16、36。记录不完整时会标为「部分可估」，实际扣量以腾讯云账单为准。</p>
+    {% if cloudNote %}<p>{{ cloudNote }}</p>{% endif %}
+  </details>
+</div>
+{% endblock %}

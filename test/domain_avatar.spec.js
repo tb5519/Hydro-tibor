@@ -17,6 +17,10 @@ vm.runInNewContext(transformSync(fs.readFileSync(path.join(project, 'packages/hy
     require: (name) => name === '../error' ? { ValidationError } : require(name),
 });
 const avatar = helpers.exports;
+const media = { exports: {} };
+vm.runInNewContext(transformSync(fs.readFileSync(path.join(project, 'packages/hydrooj/src/lib/media_cache.ts'), 'utf8'), {
+    loader: 'ts', format: 'cjs',
+}).code, { module: media, exports: media.exports, require, Buffer });
 const makePng = () => PNG.sync.write({ width: 2, height: 2, data: Buffer.from([
     255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255,
 ]) });
@@ -39,7 +43,7 @@ function handlers(options = {}) {
     vm.runInNewContext(transformSync(`${code}\nexport { DomainAvatarUploadHandler, DomainAvatarImageHandler };`, {
         loader: 'ts', format: 'cjs', tsconfigRaw: { compilerOptions: { experimentalDecorators: true } },
     }).code, {
-        module: mod, exports: mod.exports, ManageHandler, Handler, ...avatar,
+        module: mod, exports: mod.exports, ManageHandler, Handler, ...avatar, setMediaCacheHeaders: media.exports.setMediaCacheHeaders,
         ValidationError, NotFoundError, PERM: { PERM_EDIT_DOMAIN: 128n },
         param: () => () => {}, Types: { String: 'string' }, storage,
         tryRedirectAsset: (handler, source) => {

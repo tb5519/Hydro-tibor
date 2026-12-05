@@ -1,0 +1,92 @@
+{% extends "manage_base.html" %}
+{% block manage_content %}
+{% include "partials/classflow_onboarding.html" %}
+{% set defaultTitle = '开始你的编程训练' %}
+{% set defaultSubtitle = '从一道题开始，记录每一次 AC 的进步。' %}
+{% set posterStill = config.image or config.videoPoster %}
+{% macro tab(id, label) %}
+<button type="button" id="domain-tab-{{ id }}" data-domain-tab="{{ id }}" aria-controls="domain-panel-{{ id }}">{{ label }}</button>
+{% endmacro %}
+<div class="domain-workbench" data-domain-settings-editor data-avatar-url="{{ url('domain_avatar_upload', domainId=domain._id) }}">
+  <header class="dw-heading">
+    <h1>管理域</h1>
+    <label class="dw-domain-picker"><span>当前域</span><select aria-label="切换管理域" data-domain-picker>
+      {% for item in domains %}<option value="{{ url('manage_domains', domainId=item._id) }}"{% if item._id == domain._id %} selected{% endif %}>{{ item.name }}</option>{% endfor %}
+    </select></label>
+  </header>
+  <form class="dw-card" method="post" action="{{ url('manage_domains', domainId=domain._id) }}" data-domain-form>
+    <input type="hidden" name="operation" value="save_settings">
+    <div class="dw-tabs" aria-label="域设置分类" data-domain-tabs>
+      {{ tab('profile','域资料') }}
+      {% if not isScratch %}{{ tab('poster','首页海报') }}{{ tab('navigation','导航与排名') }}{% else %}{{ tab('navigation','导航显示') }}{% endif %}
+      {{ tab('join','加入方式') }}
+    </div>
+    <section class="dw-panel" id="domain-panel-profile" data-domain-panel="profile" aria-labelledby="domain-tab-profile">
+      <div class="dw-profile">
+        <img class="dw-avatar" data-domain-avatar src="{{ avatarUrl(domain.avatar) if domain.avatar else assetUrl('/img/team_avatar.png') }}" width="72" height="72" alt="域图片">
+        <div class="dw-profile__meta"><strong data-domain-profile-name>{{ domain.name }}</strong>
+          <span>{% if isScratch %}Scratch 创作域{% else %}编程训练域{% endif %}<i aria-hidden="true">·</i>{{ domain._id }}</span>
+        </div>
+        <div class="dw-avatar-action"><label class="dw-file-action" title="选择图片后自动保存"><span class="icon icon-upload" aria-hidden="true"></span>更换图片<input type="file" accept="image/jpeg,image/png,image/webp" aria-label="更换域图片" data-media-input="avatar"></label></div>
+      </div>
+      <div class="dw-fields">
+        <label class="dw-field"><span>域名称</span><input name="name" value="{{ domain.name }}" maxlength="100" required></label>
+        <label class="dw-field"><span>域简介</span><textarea name="bulletin" rows="4" placeholder="向学员介绍这个域"{% if domain.bulletin|length <= 20000 %} maxlength="20000"{% endif %}>{{ domain.bulletin }}</textarea></label>
+      </div>
+    </section>
+    {% if not isScratch %}
+    <section class="dw-panel" id="domain-panel-poster" data-domain-panel="poster" aria-labelledby="domain-tab-poster">
+      <figure class="dw-poster" data-poster-preview data-layout="{{ config.layout or 'banner' }}" aria-label="首页海报预览">
+        <img data-poster-image alt="" {% if posterStill %}src="{{ posterStill }}"{% else %}hidden{% endif %}>
+        <figcaption><strong data-preview-title>{{ config.title or defaultTitle }}</strong><span data-preview-subtitle>{{ config.subtitle or defaultSubtitle }}</span></figcaption>
+      </figure>
+      <div class="dw-fields">
+        <label class="dw-field"><span>海报标题</span><input name="title" maxlength="80" value="{{ config.title }}" placeholder="{{ defaultTitle }}"></label>
+        <label class="dw-field"><span>海报副标题</span><input name="subtitle" maxlength="180" value="{{ config.subtitle }}" placeholder="{{ defaultSubtitle }}"></label>
+        <fieldset class="dw-choices"><legend>展示方式</legend><div class="dw-radio-row">
+          <label><input type="radio" name="layout" value="banner"{% if config.layout != 'popout' %} checked{% endif %}><strong>普通横幅</strong></label>
+          <label><input type="radio" name="layout" value="popout"{% if config.layout == 'popout' %} checked{% endif %}><strong>出框立体图</strong></label>
+        </div></fieldset>
+        <div class="dw-media-row"><div><strong>海报图片</strong><small data-poster-spec>推荐 2160 × 600，JPG、PNG 或 WebP，最大 8 MB。</small></div>
+          <div class="dw-media-actions"><label class="dw-file-action">选取图片<input type="file" aria-label="上传海报图片" data-media-input="image" accept="image/jpeg,image/png,image/webp"></label>
+          <button type="button" data-clear-media="image" class="dw-text-action"{% if not config.image %} hidden{% endif %}>移除</button></div>
+        </div>
+        <div class="dw-media-row"><div><strong>循环视频</strong><small data-video-description>{% if config.video %}已设置视频{% else %}可选，支持 MP4、WebM，最大 {{ videoMaxSizeMb or 40 }} MB。{% endif %}</small></div>
+          <div class="dw-media-actions"><label class="dw-file-action">选取视频<input type="file" aria-label="上传海报视频" data-media-input="video" accept="video/mp4,video/webm"></label>
+          <button type="button" data-clear-media="video" class="dw-text-action"{% if not config.video %} hidden{% endif %}>移除</button></div>
+        </div>
+      </div>
+    </section>
+    <section class="dw-panel" id="domain-panel-navigation" data-domain-panel="navigation" aria-labelledby="domain-tab-navigation">
+      <fieldset class="dw-choices"><legend>排行榜范围</legend>
+        <div class="dw-radio-row">
+          <label><input type="radio" name="mode" value="single"{% if mode != 'all' %} checked{% endif %}><span><strong>单域排行</strong><small>只显示本域学员</small></span></label>
+          <label><input type="radio" name="mode" value="all"{% if mode == 'all' %} checked{% endif %}><span><strong>全域排行</strong><small>按全域成绩综合排名</small></span></label>
+        </div>
+      </fieldset>
+      <fieldset class="dw-choices dw-navigation"><legend>顶部导航显示</legend>
+        <div class="dw-nav-grid">{% for item in items %}<label><input type="checkbox" name="show_{{ item.id }}"{% if item.visible %} checked{% endif %}><span>{{ _(item.id) }}</span></label>{% endfor %}</div>
+      </fieldset>
+    </section>
+    {% else %}
+    <section class="dw-panel" id="domain-panel-navigation" data-domain-panel="navigation" aria-labelledby="domain-tab-navigation">
+      <fieldset class="dw-choices dw-navigation"><legend>顶部导航显示</legend>
+        <div class="dw-nav-grid"><label><input type="checkbox" name="scratchCommunityEnabled"{% if scratchCommunityEnabled %} checked{% endif %}><span>作品社区</span></label></div>
+      </fieldset>
+    </section>
+    {% endif %}
+    <section class="dw-panel" id="domain-panel-join" data-domain-panel="join" aria-labelledby="domain-tab-join">
+      <label class="dw-join"><span><strong>允许学员自行加入</strong><small data-join-note>{% if enabled %}学员可在「加入新域」中找到并加入。{% else %}由老师在「学员管理」中添加学员。{% endif %}</small></span>
+        <input class="dw-switch" type="checkbox" name="enabled"{% if enabled %} checked{% endif %}></label>
+      <label class="dw-field dw-code" data-join-code data-live-share-private><span>加入指令 <small>选填</small></span><input type="text" name="invitationCode" maxlength="64" value="{{ invitationCode }}" autocomplete="off" placeholder="留空即可直接加入"></label>
+    </section>
+    <footer class="dw-footer"><span data-settings-status role="status" aria-live="polite">{% if saved %}已保存更改{% endif %}</span><button class="dw-save" type="submit" data-settings-save>保存更改</button></footer>
+  </form>
+  <a class="dw-more" href="{{ url('domain_dashboard', domainId=domain._id) }}"><span class="icon icon-settings" aria-hidden="true"></span>更多域管理工具<span aria-hidden="true">›</span></a>
+  <dialog class="dw-dialog" data-unsaved-dialog aria-labelledby="dw-unsaved-title">
+    <h2 id="dw-unsaved-title">保存后再切换域？</h2>
+    <p>「<span data-dirty-domain>{{ domain.name }}</span>」还有未保存的更改。</p>
+    <div><button type="button" data-dismiss-switch>继续编辑</button><button type="button" data-discard-switch>放弃更改</button><button type="button" class="dw-save" data-save-switch>保存并切换</button></div>
+  </dialog>
+</div>
+{% endblock %}

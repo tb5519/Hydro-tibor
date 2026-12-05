@@ -24,8 +24,8 @@
     <div class="ui-v2-home__hero-inner">
       <div class="ui-v2-home__hero-text">
         <p class="ui-v2-home__eyebrow">Training</p>
-        <h1 class="ui-v2-home__title">开始你的编程训练</h1>
-        <p class="ui-v2-home__subtitle">从一道题开始，记录每一次 AC 的进步。</p>
+        <h1 class="ui-v2-home__title">{{ homePoster.title or '开始你的编程训练' }}</h1>
+        <p class="ui-v2-home__subtitle">{{ homePoster.subtitle or '从一道题开始，记录每一次 AC 的进步。' }}</p>
         <div class="ui-v2-home__hero-actions">
           <a class="button rounded primary" href="{{ url('problem_main') }}">开始刷题</a>
           <a class="button rounded" href="{{ url('online_ide') }}">在线IDE</a>

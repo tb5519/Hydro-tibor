@@ -80,11 +80,14 @@ function stringRoomPermissions(userId: string, roomId: string, sdkAppId: number,
     return buf;
 }
 
+export function lessonTrtcRoomId(id: string) {
+    return `obo_${createHash('sha256').update(id).digest('hex').slice(0, 32)}`;
+}
+
 // Both callers validate the current media owner against the live room lease before signing.
 function createRoomTicket(config: TrtcConfig, room: Room, uid: number, at: number, privileges: number) {
     if (uid !== room.studentUid && uid !== room.teacherUid) throw new LessonError('FORBIDDEN', '你不在这节课中。');
-    const hash = createHash('sha256').update(room._id).digest('hex').slice(0, 32);
-    const strRoomId = `obo_${hash}`;
+    const strRoomId = lessonTrtcRoomId(room._id);
     const userIdFor = (id: number) => `o_${createHash('sha256').update(`${strRoomId}:${id}`).digest('hex').slice(0, 28)}`;
     const teacher = uid === room.teacherUid;
     const userId = userIdFor(uid);

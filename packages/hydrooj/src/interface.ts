@@ -399,6 +399,8 @@ export interface DomainDoc extends Record<string, any> {
     rankingMode?: 'single' | 'all';
     /** Optional banner displayed on this domain's home page. */
     homePoster?: {
+        title?: string;
+        subtitle?: string;
         image: string;
         layout?: 'banner' | 'popout';
         storagePath?: string;
@@ -806,7 +808,7 @@ export interface ProblemSearchOptions {
 
 export type ProblemSearch = (domainId: string, q: string, options?: ProblemSearchOptions) => Promise<ProblemSearchResponse>;
 
-export type UIInjectableFields = 'ProblemAdd' | 'Notification' | 'Nav' | 'UserDropdown' | 'DomainManage' | 'ControlPanel';
+export type UIInjectableFields = 'ProblemAdd' | 'Notification' | 'Nav' | 'UserDropdown' | 'DomainManage' | 'ControlPanel' | 'PlatformManage';
 export interface UI {
     nodes: Record<UIInjectableFields, any[]>;
     getNodes: typeof import('./lib/ui').getNodes;

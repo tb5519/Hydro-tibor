@@ -27,10 +27,13 @@ const handlerSource = `
         static JOIN_METHOD_NONE = 0;
         ${section(modelSource, '    static getJoinSettings(', '    @ArgMethod\n    static async getPrefixSearch')}
     }
-    ${section(source, 'class ManageHandler extends Handler', 'const DOMAIN_RANKING_MODES')}
+    ${section(source, 'class ManageHandler extends Handler', 'class DomainNavigationSettingHandler')}
+    ${section(source, 'class ManageDomainsHandler', 'export class DomainScratchCommunitySettingHandler')}
+    ${fs.readFileSync(path.join(root, 'packages/hydrooj/src/lib/home_poster.ts'), 'utf8').replace("import system from '../model/system';", '')}
+    import { getDomainRankingMode } from './packages/hydrooj/src/lib/domain_ranking';
     ${section(source, 'class DomainJoinApplicationsHandler', 'class DomainAddStudentHandler')}
     ${section(source, 'class DomainJoinHandler', 'export const DomainApi')}
-    export { DomainJoinApplicationsHandler, DomainJoinHandler, DomainSearchHandler, DomainModel };
+    export { DomainJoinApplicationsHandler, DomainJoinHandler, DomainSearchHandler, DomainModel, ManageDomainsHandler };
 `;
 const compiled = buildSync({
     stdin: { contents: handlerSource, loader: 'ts', resolveDir: root },
@@ -68,6 +71,10 @@ beforeEach(async () => {
         get: (id) => db.collection('domain').findOne({ lower: id.toLowerCase() }),
         getMulti: (query) => db.collection('domain').find(query),
         getRoles: async (ddoc) => ['default', 'guest', 'root', ...Object.keys(ddoc.roles || {})].map((_id) => ({ _id })),
+        getDomainUser: async (id, actor) => {
+            const member = await db.collection('domain.user').findOne({ domainId: id, uid: actor._id });
+            return { perm: member?.role === 'root' ? 2n : 0n };
+        },
         edit: (id, data) => db.collection('domain').updateOne({ _id: id }, { $set: data }),
         setUserInDomain: (domainId, uid, data) => db.collection('domain.user').updateOne({ domainId, uid }, { $set: data }, { upsert: true }),
         getDictUserByDomainId: async (uid) => Object.fromEntries((await db.collection('domain.user').find({ uid, join: true }).toArray())
@@ -77,11 +84,12 @@ beforeEach(async () => {
     const mod = { exports: {} };
     vm.runInNewContext(compiled, {
         module: mod, exports: mod.exports, require, Date, URL,
-        Handler: class {}, domain,
+        Handler: class {}, domain, system: { get: () => '/system-banner.jpg' },
         PERM: { PERM_EDIT_DOMAIN: 2n },
         workspace: {
             LEGACY_WORKSPACE_ID: 'tang',
             getAssignedWorkspaceIds: async () => assignedWorkspaceIds,
+            getDomains: (workspaceId) => db.collection('domain').find({ workspaceId }).project({ _id: 1, name: 1, avatar: 1 }).sort({ _id: 1 }).toArray(),
             isPlatformAdmin: () => platformAdmin,
             resolveDomainWorkspaceId: (ddoc) => ddoc?.workspaceId || 'tang',
             getDomainQuery: (workspaceId) => workspaceId === 'tang'
@@ -322,5 +330,84 @@ describe('one-click and code-based self joining', () => {
         await join('ClassA', undefined, { args: { role: 'root' } });
         assert.deepEqual(plain(groupUpdates), [['ClassA', 'existing', [7, 20]]]);
         assert.equal((await domain.collUser.findOne({ uid: 20 })).role, 'default');
+    });
+});
+
+describe('teacher domain settings', () => {
+    const nav = ['problem_mistake', 'training_main', 'contest_main', 'homework_main', 'record_main', 'ranking'];
+    const form = (changes = {}) => ({
+        name: 'ClassA', bulletin: '', title: '', subtitle: '', layout: 'banner', mode: 'single',
+        enabled: 'on', invitationCode: '', ...Object.fromEntries(nav.map((key) => ['show_' + key, 'on'])), ...changes,
+    });
+    async function panel(id, body, options = {}) {
+        const h = handler('ManageDomainsHandler', { method: body ? 'POST' : 'GET', ...options });
+        h.domain = { _id: id };
+        h.user.scope = 2n;
+        h.request.body = body || {};
+        if (options.origin) h.request.headers.origin = options.origin;
+        await h.prepare({ domainId: id, operation: 'save_settings', ...body });
+        if (body) await h.postSaveSettings();
+        else await h.get();
+        return h;
+    }
+
+    it('lists only editable domains in this workspace and saves either classroom independently', async () => {
+        await seed('ClassB', { homePoster: '/original.jpg', _join: OPEN });
+        await seed('ReadOnly');
+        await seed('Elsewhere', { workspaceId: 'teacherB' });
+        for (const id of ['ClassA', 'ClassB', 'Elsewhere']) await domain.setUserInDomain(id, 20, { role: 'root' });
+        const get = await panel('ClassA');
+        assert.deepEqual(ids(get.response.body.domains), ['ClassA', 'ClassB']);
+        assert.equal(get.response.template, 'manage_domains.html');
+        await panel('ClassA', form({ name: 'Python 社', bulletin: '编程练习', mode: 'all', show_ranking: undefined,
+            title: '一起学 Python', subtitle: '今天来写循环', layout: 'popout', invitationCode: '班级码' }));
+        const a = await domain.get('ClassA');
+        assert.deepEqual([a.name, a.bulletin, a.rankingMode, a.navVisibility.ranking], ['Python 社', '编程练习', 'all', false]);
+        assert.equal(a._join.method, domain.JOIN_METHOD_CODE);
+        assert.equal(a._join.code, '班级码');
+        const read = (await panel('ClassA')).response.body;
+        assert.deepEqual([read.config.title, read.config.subtitle, read.config.layout], ['一起学 Python', '今天来写循环', 'popout']);
+        assert.equal(read.items.find((item) => item.id === 'ranking').visible, false);
+        const saved = (await panel('ClassB', form({ name: '第二个班', title: '新标题' }))).response.body;
+        assert.equal(saved.success, true);
+        assert.equal(saved.config.image, '/original.jpg');
+        assert.equal(saved.config.title, '新标题');
+        assert.equal((await domain.get('ClassB')).rankingMode, undefined);
+        assert.deepEqual(await domain.get('ClassA'), a);
+    });
+
+    it('preserves inherited posters, original membership roles and expiry when editing other fields', async () => {
+        const join = { ...CODE, role: 'members', expire: new Date('2099-01-01'), group: 'existing' };
+        await seed('system', { _join: join, roles: { members: '4' } });
+        const res = await panel('system', form({ name: '主课堂', invitationCode: join.code }), { json: false });
+        assert.match(res.response.redirect, /saved=1/);
+        const latest = await domain.get('system');
+        assert.equal(latest.homePoster, undefined);
+        assert.deepEqual(latest._join, join);
+        assert.equal((await panel('system')).response.body.config.image, '/system-banner.jpg');
+    });
+
+    it('rejects bad forms, foreign origins, forged targets and callers without edit permission before updating', async () => {
+        const before = await domain.get('ClassA');
+        for (const bad of [{ mode: 'bad' }, { show_training_main: 'wat' }, { layout: 'bad' }, { title: 'a'.repeat(81) }]) {
+            await assert.rejects(panel('ClassA', form({ name: 'bad', ...bad })), { name: 'ValidationError' });
+        }
+        await assert.rejects(panel('ClassA', form(), { denied: true }), /Permission denied/);
+        await assert.rejects(panel('ClassA', form(), { origin: 'https://elsewhere.test' }), { name: 'CsrfTokenError' });
+        await assert.rejects(panel('ClassA', form({ domainId: 'ClassB' })), { name: 'ValidationError' });
+        assert.deepEqual(await domain.get('ClassA'), before);
+    });
+
+    it('shows the Scratch community by default and only changes settings applicable to Scratch', async () => {
+        await seed('Scratch', { domainType: 'scratch', homePoster: '/saved.jpg', _join: OPEN });
+        assert.equal((await panel('Scratch')).response.body.scratchCommunityEnabled, true);
+        await panel('Scratch', form({ name: '创作课', mode: 'all', title: 'ignored' }));
+        const scratch = await domain.get('Scratch');
+        assert.equal(scratch.scratchCommunityEnabled, false);
+        assert.equal(scratch.rankingMode, undefined);
+        assert.equal(scratch.homePoster, '/saved.jpg');
+        await panel('Scratch', form({ name: '创作课', scratchCommunityEnabled: 'on' }));
+        assert.equal((await panel('Scratch')).response.body.scratchCommunityEnabled, true);
+        await assert.rejects(panel('Scratch', { operation: 'clear_video' }), { name: 'NotFoundError' });
     });
 });

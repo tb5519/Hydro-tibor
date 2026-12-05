@@ -372,7 +372,7 @@ class WorkspaceDashboardHandler extends WorkspaceScopedHandler {
             domainId: domainCode,
             domainType,
         });
-        this.response.redirect = this.url(domainType === 'scratch' ? 'scratch_main' : 'domain_dashboard', { domainId: domainCode });
+        this.response.redirect = this.url(domainType === 'scratch' ? 'scratch_main' : 'manage_domains', { domainId: domainCode });
     }
 }
 

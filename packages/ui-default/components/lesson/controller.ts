@@ -82,6 +82,7 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
   let socket: LessonSocket | null = null;
   let socketReady = false;
   let supportsDisplayStats = false;
+  let supportsMediaUsage = false;
   let peerOnline = false;
   let reconnectTimer = 0;
   let reconnectAttempt = 0;
@@ -805,7 +806,8 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
     lastPulseAttempt = at;
     unansweredPulseSince ??= at;
     const display = supportsDisplayStats ? media.takeDisplayStats?.() : undefined;
-    send({ type: 'pulse', ...(display && { display }) });
+    const usage = supportsMediaUsage ? media.usage?.() : undefined;
+    send({ type: 'pulse', ...(display && { display }), ...(usage && { usage }) });
   }
   function maintainLessonHeartbeat() {
     const hidden = document.hidden;
@@ -839,6 +841,7 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
           recoveryQueued = false;
           lastPulseAttempt = now(); unansweredPulseSince = undefined;
           supportsDisplayStats = message.displayStats === true;
+          supportsMediaUsage = message.mediaUsage === true;
           socketReady = true; peerOnline = !!message.peerOnline; reconnectAttempt = 0;
           media.configureTransport?.(message.mediaProvider || 'legacy', message.trtc, {
             avTransport: message.avTransport || 'trtc', ownStreamId: message.ownStreamId, iceServers: message.iceServers,

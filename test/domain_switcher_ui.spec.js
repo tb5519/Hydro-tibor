@@ -476,7 +476,7 @@ describe('joined-domain menu templates', () => {
         assert.equal(document.querySelectorAll('.home-domains__enter').length, 2);
         assert.equal(document.querySelectorAll('[data-star-action], [data-star], input[value="star"]').length, 0);
         assert.equal(document.querySelectorAll('input[name="operation"][value="leave"]').length, 2);
-        assert.ok(document.querySelector('a[href="/domain_dashboard/class-0"]'));
+        assert.ok(document.querySelector('a[href="/manage_domains/class-0"]'));
         assert.ok(document.getElementById('join-domain-button'));
     });
 });

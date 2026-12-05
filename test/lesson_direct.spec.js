@@ -231,3 +231,21 @@ test('quality is measured when a picture-in-picture camera is visible over a bac
     for (let i = 0; i < 6; i++) await h.tick(2000);
     assert.deepEqual(h.fallback, ['quality']); h.endpoint.dispose();
 });
+
+test('usage requires an established peer and an active media track', async () => {
+    const h = endpoint();
+    assert.equal(h.endpoint.activeMedia(), false);
+    const peer = await h.connected(false, false);
+    assert.equal(h.endpoint.activeMedia(), false);
+    const mic = microphone();
+    await h.endpoint.setAudio(mic);
+    assert.equal(h.endpoint.activeMedia(), true);
+    mic.pause(true);
+    assert.equal(h.endpoint.activeMedia(), false);
+    h.receive({ kind: 'media', audio: false, video: true });
+    await turn();
+    assert.equal(h.endpoint.activeMedia(), true);
+    peer.state('disconnected');
+    assert.equal(h.endpoint.activeMedia(), false);
+    h.endpoint.dispose();
+});

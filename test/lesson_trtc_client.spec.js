@@ -364,3 +364,34 @@ test('withdrawing a failed teacher publication cancels retries using the old gra
     assert.equal(monitor.readyState, 'live');
     assert.equal(clients[0].count('enterRoom'), 1);
 });
+
+test('usage reports joined-only, actual screen subscriptions, received pixels and disconnects independently', async () => {
+    const { clients, sdk } = fakeSdk();
+    const rtc = createLessonTrtc({}, async () => sdk);
+    const snapshot = () => JSON.parse(JSON.stringify(rtc.usage()));
+    const joined = { trtcJoined: true, trtcAv: false, trtcScreen: false, trtcCameraPixels: 0, trtcScreenPixels: 0 };
+    assert.equal(snapshot(), null);
+    await rtc.join(ticket);
+    assert.deepEqual(snapshot(), joined);
+    const [client] = clients;
+    const video = { videoWidth: 0, videoHeight: 0 };
+    const host = { querySelector: (tag) => tag === 'video' ? video : null };
+    await rtc.setRemoteView('screen', host);
+    assert.deepEqual(snapshot(), joined);
+    client.emit('REMOTE_VIDEO_AVAILABLE', { userId: 'student', streamType: 'sub' });
+    await tick();
+    assert.equal(snapshot().trtcScreenPixels, -1);
+    Object.assign(video, { videoWidth: 1920, videoHeight: 1080 });
+    assert.deepEqual(snapshot(), { ...joined, trtcScreen: true, trtcScreenPixels: 1920 * 1080 });
+    await rtc.setCamera(track());
+    assert.equal(snapshot().trtcAv, true);
+    await rtc.setRemoteView('screen', null);
+    assert.equal(snapshot().trtcScreen, false);
+    assert.equal(snapshot().trtcScreenPixels, 0);
+    await rtc.setCamera(null);
+    assert.deepEqual(snapshot(), joined);
+    client.emit('CONNECTION_STATE_CHANGED', { state: 'CONNECTING', isReconnecting: true });
+    assert.equal(snapshot(), null);
+    await rtc.dispose();
+    assert.equal(snapshot(), null);
+});

@@ -9,7 +9,11 @@
       {% set navActive = false %}
     {% endif %}
   {% endif %}
-  <a href="{{ url('manage_training_dashboard' if item.name == 'manage_dashboard' else item.name, item.args, query=navQuery) }}" title="{{ _(item.displayName or item.name) }}" class="nav__item{% if navActive %} nav--active{% endif %}">
+  {% set target = item.name %}
+  {% if item.name == 'manage_dashboard' %}
+    {% set target = 'manage_training_dashboard' if handler.user.hasPriv(PRIV.PRIV_EDIT_SYSTEM) else 'manage_domains' %}
+  {% endif %}
+  <a href="{{ url(target, item.args, query=navQuery) }}" title="{{ _(item.displayName or item.name) }}" class="nav__item{% if navActive %} nav--active{% endif %}">
     {{ _(item.displayName or item.name) }}
   </a>
 </li>
@@ -132,7 +136,7 @@
         {% if handler.user.hasPerm(perm.PERM_EDIT_DOMAIN) %}
           <li class="nav__list-item"><a href="{{ url('scratch_assignment_create') }}" class="nav__item{% if page_name == 'scratch_assignment_create' %} nav--active{% endif %}">发布作业</a></li>
           <li class="nav__list-item"><a href="{{ url('domain_user') }}" class="nav__item{% if page_name == 'domain_user' %} nav--active{% endif %}">学员管理</a></li>
-          <li class="nav__list-item"><a href="{{ url('domain_dashboard') }}" class="nav__item{% if page_name.startsWith('domain') and page_name != 'domain_user' %} nav--active{% endif %}">域管理</a></li>
+          {% if not handler.session.sudoUid %}<li class="nav__list-item"><a href="{{ url('manage_domains') }}" class="nav__item{% if page_name.startsWith('manage_') %} nav--active{% endif %}">{{ _('manage_dashboard') }}</a></li>{% endif %}
         {% endif %}
       {% else %}
       {% set domainNavVisibility = UiContext.domain.navVisibility or {} %}

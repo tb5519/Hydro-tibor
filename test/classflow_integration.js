@@ -176,7 +176,8 @@ async function run() {
     assert(domainPage.text.includes('data-classflow-onboarding'));
     const menuIds = (page) => [...page.text.matchAll(/id="menu-item-([^"]+)"/g)].map((match) => match[1]);
     const domainSchedule = status(await localTeacher.get('/d/classic/manage/classflow'), 200);
-    assert.deepEqual(menuIds(domainSchedule), menuIds(domainPage), 'this teacher keeps the classroom management menu');
+    const teacherPanel = status(await localTeacher.get('/d/classic/manage/domains'), 200);
+    assert.deepEqual(menuIds(domainSchedule), menuIds(teacherPanel), 'this teacher keeps the classroom management menu');
     assert(!menuIds(domainSchedule).includes('manage_user_management'));
     const domainManagement = status(await localTeacher.get('/classflow/student-management'), 302);
     assert.equal(domainManagement.headers.location, '/d/classic/domain/add-student');

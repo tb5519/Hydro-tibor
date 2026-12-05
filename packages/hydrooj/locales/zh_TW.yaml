@@ -272,6 +272,8 @@ Domain {0} not found.: 域 {0} 不存在。
 Domain ID cannot be changed once the domain is created.: 在建立後不能更改 ID。
 Domain ID: 域 ID
 domain_create: 建立域
+manage_platform_usage: 平台管理
+manage_domains: 管理域
 domain_dashboard: 管理域
 domain_discussion: 討論節點
 domain_edit: 編輯域資料

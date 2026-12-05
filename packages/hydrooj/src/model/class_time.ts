@@ -187,6 +187,7 @@ export async function apply(ctx: Context) {
         ctx.db.ensureIndexes(classes,
             { key: { workspaceId: 1, externalId: 1 }, name: 'class_external_id', unique: true },
             { key: { domainId: 1, day: 1, uid: 1 }, name: 'class_domain_day' },
+            { key: { endAt: 1, startAt: 1 }, name: 'class_platform_attendance', partialFilterExpression: { source: 'lesson' } },
             { key: { workspaceId: 1, uid: 1, startAt: 1 }, name: 'class_student_history' }),
     ]);
 }

@@ -1371,7 +1371,7 @@ class HomeDomainCreateHandler extends Handler {
             domain.edit(domainId, { avatar }),
             domain.setUserRole(domainId, this.user._id, 'root'),
         ]);
-        this.response.redirect = this.url(domainType === 'scratch' ? 'scratch_main' : 'domain_dashboard', { domainId });
+        this.response.redirect = this.url(domainType === 'scratch' ? 'scratch_main' : 'manage_domains', { domainId });
         this.response.body = { domainId };
     }
 }

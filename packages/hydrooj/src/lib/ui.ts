@@ -58,8 +58,11 @@ inject('Nav', 'record_main', {
 }, (handler) => (handler.user.hasPriv(PRIV.PRIV_USER_PROFILE)
     ? true : handler.user.hasPerm(PERM.PERM_VIEW_RECORD)));
 inject('Nav', 'ranking', { prefix: 'ranking' }, PERM.PERM_VIEW_RANKING);
-inject('Nav', 'domain_dashboard', { prefix: 'domain' }, PERM.PERM_EDIT_DOMAIN);
-inject('Nav', 'manage_dashboard', { prefix: 'manage' }, PRIV.PRIV_EDIT_SYSTEM);
+const canManageDomain = (handler) => !handler.session?.sudoUid && handler.user.hasPerm(PERM.PERM_EDIT_DOMAIN);
+inject('Nav', 'manage_dashboard', { prefix: 'manage' },
+    (handler) => handler.user.hasPriv(PRIV.PRIV_EDIT_SYSTEM) || canManageDomain(handler));
+inject('ControlPanel', 'manage_domains', {}, canManageDomain);
+inject('DomainManage', 'manage_domains', { family: 'Properties', icon: 'info' }, canManageDomain);
 inject('ProblemAdd', 'problem_create', { icon: 'add', text: 'Create Problem' });
 // Keep hidden anchors so injected teacher tools retain their existing menu order.
 inject('ControlPanel', 'manage_script', {}, () => false);

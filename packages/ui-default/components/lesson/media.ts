@@ -1496,6 +1496,11 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
 
   return {
     configureTransport,
+    usage() {
+      if (!current || !connected || provider === 'pending') return undefined;
+      return { directAv: direct?.activeMedia?.() || false,
+        ...(rtc?.usage?.() || { trtcJoined: false, trtcAv: false, trtcScreen: false, trtcCameraPixels: 0, trtcScreenPixels: 0 }) };
+    },
     takeDisplayStats() { return provider === 'legacy' && visibleCamera() && peerOnline ? displayStats.sample(win.performance.now()) : undefined; },
     async start(lesson: LessonMediaRoom, reservation?: LessonDesktopReservation) {
       if (disposed) return;
