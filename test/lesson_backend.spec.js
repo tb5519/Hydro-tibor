@@ -874,6 +874,65 @@ describe('direct classroom audio and video', () => {
         assert.equal(received(replacement, 'screen-signal').length, 0);
         assert.equal(received(teacher, 'peer').at(-1).screenDirect, false);
     });
+    it('negotiates camera-docked screen previews with consent and falls back only to snapshots', async () => {
+        const { room, teacher, student } = await activePair('hybrid');
+        const received = (side, type) => side.sent.filter(message => message.type === type);
+        const send = async (side, msg) => { await side.instance.message({ lessonId: room._id, ...msg }); await settle(); };
+        const direct = async (side, preview) => {
+            await side.instance.message({ type: 'pulse', screenDirect: true, ...(preview && { screenPreviewDirect: true }) });
+            await settle();
+        };
+        const offer = (id) => ({ type: 'screen-signal', publisher: 'student', screenId: id, targetStreamId: ready(teacher).ownStreamId,
+            attempt: 'preview1', kind: 'offer', sdp: 'v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\n' });
+        const fallback = (id) => ({ type: 'screen-fallback', publisher: 'student', screenId: id, targetStreamId: ready(student).ownStreamId, reason: 'video-loss' });
+        const preview = { type: 'screen-view', watching: true, mode: 'preview', snapshots: true, screenId: 'preview-first' };
+        const detail = { type: 'screen-view', watching: true, mode: 'detail', screenId: 'detail-second' };
+        const coll = database.collection('lesson.screen.fallback');
+        assert.equal(ready(student).screenPreviewDirect, true);
+        await direct(teacher, true); await direct(student, false);
+        assert.equal(received(teacher, 'peer').at(-1).screenPreviewDirect, false);
+        await send(teacher, preview);
+        const grant = { type: 'screen-state', state: 'sharing', snapshots: true, requestId: received(student, 'screen-view').at(-1).requestId };
+        await send(student, grant);
+        await send(student, offer(preview.screenId)); await send(teacher, fallback(preview.screenId));
+        assert.equal(received(teacher, 'screen-signal').length, 0);
+        assert.equal(received(student, 'screen-transport').length, 0, 'a client supporting only full-size direct screens keeps its JPEG preview');
+        await send(student, { type: 'screen-snapshot', seq: 1, data: jpeg() });
+        assert.equal(received(teacher, 'screen-snapshot').length, 1);
+        await send(teacher, { type: 'screen-view', watching: false });
+        await direct(student, true);
+        assert.equal(received(teacher, 'peer').at(-1).screenPreviewDirect, true);
+        await send(teacher, preview);
+        await send(student, grant); // Consent from the previous request.
+        await send(student, offer(preview.screenId));
+        assert.equal(received(teacher, 'screen-signal').length, 0);
+        await send(student, { ...grant, requestId: received(student, 'screen-view').at(-1).requestId });
+        await send(student, offer(preview.screenId));
+        assert.equal(received(teacher, 'screen-signal').at(-1).screenId, preview.screenId);
+        const deliver = student.instance.onLessonEvent.bind(student.instance);
+        student.instance.onLessonEvent = (event) => event.message.type === 'screen-transport' ? Promise.resolve() : deliver(event);
+        await send(teacher, fallback(preview.screenId));
+        assert.equal(received(teacher, 'screen-transport').at(-1).transport, 'snapshot');
+        assert.equal(received(student, 'screen-transport').length, 0);
+        await send(teacher, preview); // A normal view heartbeat repairs the lost handoff.
+        assert.equal(received(student, 'screen-transport').at(-1).transport, 'snapshot');
+        student.instance.onLessonEvent = deliver;
+        await send(student, offer(preview.screenId));
+        assert.equal(received(teacher, 'screen-signal').length, 1);
+        assert.equal(await coll.countDocuments({ lessonId: room._id }), 0);
+        await send(teacher, detail);
+        await send(teacher, fallback(preview.screenId)); await send(student, offer(detail.screenId));
+        assert.equal(received(teacher, 'screen-signal').at(-1).screenId, detail.screenId);
+        assert.equal(received(student, 'screen-transport').length, 1, 'stale preview fallback cannot degrade an expanded screen');
+        await send(teacher, { ...preview, screenId: 'preview-third' });
+        await send(teacher, fallback(detail.screenId)); await send(student, offer('preview-third'));
+        assert.equal(received(teacher, 'screen-signal').at(-1).screenId, 'preview-third');
+        assert.equal(await coll.countDocuments({ lessonId: room._id }), 0, 'a late HD failure cannot send a new preview to Tencent');
+        await send(teacher, { type: 'screen-view', watching: false });
+        const previous = received(teacher, 'screen-signal').length;
+        await send(student, offer('preview-third'));
+        assert.equal(received(teacher, 'screen-signal').length, previous);
+    });
     it('records an older teacher desktop as compatibility only after authorized cloud media and handshake grace', async t => {
         const { room, teacher, student } = await activePair('hybrid');
         const realNow = Date.now; let now = realNow(); Date.now = () => now; t.after(() => { Date.now = realNow; });

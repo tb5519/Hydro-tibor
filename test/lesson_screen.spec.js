@@ -50,6 +50,7 @@ function fixture(t, options = {}) {
             removeEventListener(name) { listeners.delete(name); },
             end() { this.readyState = 'ended'; listeners.get('ended')?.(); },
         };
+        if (options.applyConstraints) track.applyConstraints = (constraints) => options.applyConstraints(constraints, track);
         if (options.noSettings === 'absent') delete track.getSettings;
         const audioTrack = { stopped: 0, stop() { this.stopped++; } };
         const value = { track, audioTrack, getTracks: () => [track, audioTrack],
@@ -96,6 +97,8 @@ function fixture(t, options = {}) {
         canSendPicture: options.canSendPicture,
         preparePicture: options.preparePicture,
         remoteVideoHost: options.remoteVideoHost,
+        directPreview: options.directPreview,
+        wantsDirectDetail: options.wantsDirectDetail,
         displayDetail: options.displayDetail,
         onChange() { changes++; },
     });
@@ -1015,6 +1018,72 @@ it('an older viewer cannot trigger a cloud screen publication or receive unnegot
     assert.equal(publications.length, 0); assert(!f.sent.some(m => m.type === 'screen-snapshot'));
     f.screen.receive(request(true, { mode: 'detail' })); await tick();
     assert.equal(publications.length, 1);
+});
+
+it('publishes a bounded 15 fps peer preview only while requested, restores native HD and falls back to snapshots without a second picker', async t => {
+    let direct = true;
+    const publications = [], constraints = [], detail = [], cloud = [];
+    const f = fixture(t, {
+        width: 3440, height: 1440,
+        directPreview: { wanted: () => direct, ready: () => true, start: track => publications.push(track), unpublish() {} },
+        wantsDirectDetail: () => true, applyConstraints: async limits => { constraints.push(limits); },
+    });
+    f.screen.setTrtc({ async setScreen(track) { detail.push(track); }, async setRemoteView(...args) { cloud.push(args); } });
+    cloudPeer(f);
+    const watch = mode => f.screen.receive(request(true, { mode, requestId: 1, snapshots: true }));
+    const snapshots = () => f.sent.filter(m => m.type === 'screen-snapshot');
+    watch('preview'); f.screen.capture(); await tick();
+    assert.equal(f.captures.length, 0); assert.equal(publications.length, 0);
+    await f.screen.startSharing(); await tick();
+    const track = f.streams[0].track;
+    assert.equal(f.captures[0].video.frameRate.ideal, 15);
+    assert.equal(constraints.at(-1).width.max, 640); assert.equal(constraints.at(-1).height.max, 400);
+    assert.equal(constraints.at(-1).frameRate.max, 15); assert.equal(publications.at(-1), track);
+    for (let i = 0; i < 15; i++) { f.advance(1000); f.screen.capture(); }
+    assert.equal(snapshots().length, 0); assert.deepEqual(detail, []); assert.deepEqual(cloud, []);
+    watch('detail'); await tick();
+    assert.equal(constraints.at(-1).width, undefined); assert.equal(constraints.at(-1).height, undefined);
+    assert.equal(constraints.at(-1).frameRate.max, 30); assert.equal(detail.at(-1), track);
+    watch('preview'); await tick(); assert.equal(constraints.at(-1).frameRate.max, 15); assert.equal(detail.at(-1), null);
+    direct = false; f.screen.refreshPreviewRoute(); await tick(); f.screen.capture();
+    assert.equal(constraints.at(-1).frameRate.max, 2); assert.equal(snapshots().length, 1);
+    f.advance(4900); f.screen.capture(); assert.equal(snapshots().length, 1);
+    assert.equal(f.captures.length, 1); assert.equal(track.stopped, 0);
+    f.screen.receive(request(false)); f.advance(6000); f.screen.capture(); assert.equal(snapshots().length, 1);
+});
+
+it('shows the authorized live docked video, rejects delayed screenshots and never subscribes a cloud stream for the preview', async t => {
+    let negotiated = true, ready = false;
+    const starts = [], subscriptions = [];
+    const f = fixture(t, { teacher: true, remoteVideoHost: { hidden: true },
+        directPreview: { wanted: () => negotiated, ready: () => ready, start: track => starts.push(track), unpublish() {} } });
+    f.screen.setTrtc({ async setScreen() {}, async setRemoteView(...args) { subscriptions.push(args); } });
+    cloudPeer(f, true); f.screen.setTrtcRemote(true);
+    f.screen.toggleView(); assert.equal(starts.length, 0);
+    f.screen.receive(state('sharing', { snapshots: true })); assert.equal(starts.at(-1), null);
+    ready = true; f.screen.refreshPreviewRoute(); await tick(); assert.equal(f.screen.snapshot().previewVisible, true);
+    assert.match(f.screen.snapshot().statusText, /实时预览/); assert.doesNotMatch(f.screen.snapshot().statusText, /截图|5 秒/);
+    f.screen.receive(frame(1, { type: 'screen-snapshot' })); assert.equal(f.screen.snapshot().remoteSource, null);
+    assert.deepEqual(subscriptions, []);
+    negotiated = false; f.screen.refreshPreviewRoute();
+    f.screen.receive(frame(2, { type: 'screen-snapshot' })); assert.equal(f.screen.snapshot().remoteSource, jpeg);
+    assert.match(f.screen.snapshot().statusText, /5 秒/);
+    assert.equal(f.screen.snapshot().previewVisible, false); assert.deepEqual(subscriptions, []);
+    f.screen.toggleView(); assert.equal(f.screen.snapshot().previewVisible, false);
+});
+
+it('requests native portrait detail and fits oversized 9:16 captures inside the rotated 4K limits', async t => {
+    const applied = [];
+    const f = fixture(t, { width: 2880, height: 5120, wantsDirectDetail: () => true,
+        applyConstraints: async limits => { applied.push(limits); } });
+    f.screen.setTrtc({ async setScreen() {}, async setRemoteView() {} });
+    cloudPeer(f);
+    f.screen.receive(request(true, { mode: 'detail', requestId: 1 })); await f.screen.startSharing(); await tick();
+    const capture = f.captures[0].video;
+    assert.equal(capture.width, undefined); assert.equal(capture.height, undefined);
+    assert.equal(applied[0].resizeMode.ideal, 'none');
+    assert.equal(applied.at(-1).width.max, 2160); assert.equal(applied.at(-1).height.max, 3840);
+    assert.equal(applied.at(-1).frameRate.max, 30);
 });
 
 it('docked screenshots are scoped to consent and the current peer, and a late detail subscription cannot revive after redocking', async t => {

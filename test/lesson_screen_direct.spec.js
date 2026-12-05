@@ -16,9 +16,9 @@ const inbound = (framesDecoded, packetsReceived = 100, packetsLost = 0, extra = 
     type: 'inbound-rtp', kind: 'video', id: 'r', framesDecoded, packetsReceived, packetsLost, jitter: 0, ...extra,
 });
 
-function setup(publisher, { supported = true, rejectPriority = false } = {}) {
+function setup(publisher, { supported = true, rejectPriority = false, profile, globals } = {}) {
     let now = 0, ready = 0;
-    const timers = new Set(), signals = [], peers = [], failures = [], tracks = [];
+    const timers = new Map(), signals = [], peers = [], failures = [], tracks = [];
     class Peer {
         constructor(cfg) {
             this.cfg = cfg;
@@ -36,7 +36,7 @@ function setup(publisher, { supported = true, rejectPriority = false } = {}) {
                     this.limits = params;
                 },
             };
-            const t = { sender, receiver: { track: picture() }, direction: init.direction };
+            const t = { sender, receiver: { track: picture() }, direction: init.direction, sendEncodings: init.sendEncodings };
             assert.equal(kind, 'video'); this.transceivers.push(t); return t;
         }
         async createOffer() { return { type: 'offer', sdp }; }
@@ -56,16 +56,17 @@ function setup(publisher, { supported = true, rejectPriority = false } = {}) {
     vm.runInNewContext(code, {
         module, exports: module.exports, performance: { now: () => now }, crypto: webcrypto,
         RTCPeerConnection: supported ? Peer : undefined,
-        setInterval(fn) { timers.add(fn); return fn; }, clearInterval(fn) { timers.delete(fn); },
+        setInterval(fn, ms) { timers.set(fn, ms); return fn; }, clearInterval(fn) { timers.delete(fn); },
+        ...globals,
     });
     const link = module.exports.createDirectScreen({
-        publisher, iceServers: [{ urls: ['stun:local.invalid', 'turn:relay.invalid'], username: 'never-transferred' }],
+        publisher, profile, iceServers: [{ urls: ['stun:local.invalid', 'turn:relay.invalid'], username: 'never-transferred' }],
         send(s) { signals.push(s); return true; }, onRemoteTrack(t) { tracks.push(t); },
         onFallback(r, evidence) { failures.push([r, evidence]); }, onReady() { ready++; },
     });
     const receive = (m, attempt = signals.find(s => s.kind === 'offer')?.attempt || 'lease-a', streamId = 'peer-a') =>
         link.receive({ streamId, attempt, targetStreamId: 'me', ...m });
-    const tick = async ms => { now += ms; timers.forEach(fn => fn()); await turn(); };
+    const tick = async ms => { now += ms; timers.forEach((_, fn) => fn()); await turn(); };
     const start = async () => {
         if (publisher) await link.setTrack(picture());
         link.setPeer('peer-a'); await turn();
@@ -73,7 +74,7 @@ function setup(publisher, { supported = true, rejectPriority = false } = {}) {
         peers[0].state('connected'); await turn();
         return peers[0];
     };
-    return { link, peers, signals, failures, tracks, get ready() { return ready; }, receive, tick, start };
+    return { link, peers, signals, failures, tracks, timers, get ready() { return ready; }, receive, tick, start };
 }
 
 test('screen sends only a video transceiver, preserves capture ownership and limits cross-lease/relay candidates', async () => {
@@ -82,7 +83,7 @@ test('screen sends only a video transceiver, preserves capture ownership and lim
     await h.link.setTrack(screen); h.link.setPeer('peer-a'); await turn();
     const p = h.peers[0], t = p.transceivers[0];
     assert.equal(t.direction, 'sendonly'); assert.equal(t.sender.track, screen);
-    assert.equal(screen.contentHint, 'detail'); assert.equal(t.sender.limits.degradationPreference, 'maintain-resolution');
+    assert.equal(screen.contentHint, 'text'); assert.equal(t.sender.limits.degradationPreference, 'maintain-resolution');
     assert.equal(t.sender.limits.encodings[0].maxFramerate, 30);
     assert.deepEqual(JSON.parse(JSON.stringify(p.cfg.iceServers)), [{ urls: ['stun:local.invalid'] }]);
     const host = { candidate: 'candidate:1 1 UDP 1 127.0.0.1 10 typ host', sdpMid: '0' };
@@ -173,6 +174,119 @@ test('short disconnection and a replaced lease do not assign an earlier failure 
     assert.equal(h.failures.length, 2); assert.equal(h.failures[1][0], 'connect-timeout');
     const unsupported = setup(true, { supported: false });
     unsupported.link.setPeer('peer-a'); assert.equal(unsupported.failures[0][0], 'unsupported');
+});
+
+test('docked video caps 4K and portrait desktops before negotiation, protects voice, and keeps full capture ownership', async () => {
+    const h = setup(true, { rejectPriority: true, profile: 'preview' });
+    const raw = picture();
+    let size = { width: 3840, height: 2160 };
+    raw.getSettings = () => size;
+    await h.link.setTrack(raw); h.link.setPeer('peer-a'); await turn();
+    const p = h.peers[0], t = p.transceivers[0], encoding = () => t.sender.limits.encodings[0];
+    assert.deepEqual({ ...t.sendEncodings[0] }, { maxBitrate: 420000, maxFramerate: 15, scaleResolutionDownBy: 6 });
+    h.receive({ kind: 'answer', sdp }); await turn(); p.state('connected'); await turn();
+    assert.equal(encoding().maxFramerate, 15); assert.equal(encoding().scaleResolutionDownBy, 6);
+    // A browser can change display settings without replacing the capture track.
+    size = { width: 1080, height: 1920 }; await h.tick(2000);
+    assert.equal(encoding().scaleResolutionDownBy, 4.8);
+    p.rows = [{ type: 'remote-inbound-rtp', roundTripTime: .51 }]; await h.tick(2000);
+    assert.equal(encoding().maxFramerate, 7); assert.equal(encoding().maxBitrate, 180000);
+    h.receive({ kind: 'pressure', stressed: true }); await turn();
+    assert.equal(encoding().maxFramerate, 2); assert.equal(encoding().maxBitrate, 64000);
+    p.rows = []; await h.tick(17000);
+    assert.equal(encoding().maxFramerate, 15); assert.equal(encoding().maxBitrate, 420000);
+    size = { width: 320, height: 180 }; await h.tick(2000);
+    assert.equal(encoding().scaleResolutionDownBy, 1); assert.equal(t.sender.track, raw);
+    h.link.dispose(); assert.equal(raw.readyState, 'live');
+});
+
+test('full screen preserves native text size up to orientation-aware 4K and budgets for the actual pixels', async () => {
+    const h = setup(true); const raw = picture();
+    let size = { width: 640, height: 360 };
+    raw.getSettings = () => size;
+    await h.link.setTrack(raw); h.link.setPeer('peer-a'); await turn();
+    const p = h.peers[0], t = p.transceivers[0], enc = () => t.sender.limits.encodings[0];
+    assert.equal(raw.contentHint, 'text');
+    assert.equal(t.sendEncodings[0].maxBitrate, 1400000);
+    h.receive({ kind: 'answer', sdp }); await turn(); p.state('connected'); await turn();
+    for (const [width, height, scale, bitrate] of [
+        [640, 360, 1, 1400000], [1280, 720, 1, 3000000], [1920, 1080, 1, 5500000],
+        [2560, 1440, 1, 8500000], [2880, 1800, 1, 14000000], [3840, 2160, 1, 14000000],
+        [1080, 1920, 1, 5500000], [2160, 3840, 1, 14000000],
+        [5120, 1440, 4 / 3, 14000000], [2880, 5120, 4 / 3, 14000000],
+    ]) {
+        size = { width, height }; await h.tick(2000);
+        assert.equal(enc().scaleResolutionDownBy, scale, width + ' x ' + height);
+        assert.equal(enc().maxBitrate, bitrate); assert.equal(enc().maxFramerate, 30);
+    }
+    // A temporarily overloaded encoder keeps text resolution and gives voice headroom.
+    p.rows = [{ type: 'outbound-rtp', kind: 'video', qualityLimitationReason: 'cpu' }];
+    await h.tick(2000); assert.equal(enc().maxFramerate, 6); assert.equal(enc().scaleResolutionDownBy, 4 / 3);
+    h.link.setAudioPressure(true); await turn(); assert.equal(enc().maxBitrate, 450000); assert.equal(enc().maxFramerate, 2);
+    p.rows = []; h.link.setAudioPressure(false); await h.tick(10000); assert.equal(enc().maxFramerate, 30);
+});
+
+test('preview applies rate to its own capture clone, releases it when docking changes and never throttles the original', async () => {
+    const h = setup(true, { profile: 'preview' });
+    const raw = picture(), owned = picture(), applied = [];
+    let released = 0;
+    raw.clone = () => owned;
+    raw.applyConstraints = () => assert.fail('the shared capture belongs to the screen owner');
+    owned.stop = () => { released++; };
+    owned.getConstraints = () => ({ width: { max: 640 } });
+    owned.applyConstraints = async c => { applied.push(c); };
+    await h.link.setTrack(raw); h.link.setPeer('peer-a'); await turn();
+    const sender = h.peers[0].transceivers[0].sender;
+    assert.equal(sender.track, owned); assert.equal(raw.contentHint, ''); assert.equal(owned.contentHint, 'detail');
+    assert.deepEqual(JSON.parse(JSON.stringify(applied)), [{ width: { max: 640 }, frameRate: { ideal: 15, max: 15 } }]);
+    h.link.setAudioPressure(true); await turn();
+    assert.equal(applied.at(-1).frameRate.max, 2);
+    h.link.setAudioPressure(false); await turn(); assert.equal(applied.at(-1).frameRate.max, 15);
+    await h.link.setTrack(null); assert.equal(sender.track, null); assert.equal(released, 1);
+    h.link.dispose(); assert.equal(released, 1);
+});
+
+test('without a canvas sampler, a browser ignoring both preview fps controls falls back once, while brief noise stays direct', async () => {
+    const h = setup(true, { profile: 'preview' });
+    const pc = await h.start();
+    let frames = 0;
+    async function sendAt(fps) {
+        frames += fps * 2;
+        pc.rows = [{ type: 'outbound-rtp', kind: 'video', id: 's', framesSent: frames }];
+        await h.tick(2000);
+    }
+    for (const fps of [15, 30, 30, 15, 15, 15]) await sendAt(fps);
+    assert.deepEqual(h.failures, []);
+    h.link.setAudioPressure(true); await turn();
+    for (const fps of [15, 15, 15, 15, 15]) await sendAt(fps);
+    assert.equal(h.failures.length, 1); assert.equal(h.failures[0][0], 'unsupported');
+    assert.equal(h.failures[0][1].badMs, 6000);
+});
+
+test('the preview sampler waits for a real first frame, protects audio and is released when the route closes', async () => {
+    let timerCleared = 0, sampledStopped = 0, paints = 0;
+    const video = { style: {}, setAttribute() {}, readyState: 0, play: async () => {}, pause() {}, remove() { this.removed = true; } };
+    const sampled = { ...picture(), getSettings: () => ({ width: 640, height: 360 }), stop() { sampledStopped++; } };
+    const canvas = { getContext: () => ({ drawImage() { paints++; } }), captureStream: () => ({ getVideoTracks: () => [sampled] }) };
+    const document = { createElement: tag => tag === 'video' ? video : canvas, body: { append() {} } };
+    const h = setup(true, { profile: 'preview', globals: { document, MediaStream: class { constructor(tracks) { this.tracks = tracks; } },
+        setTimeout: () => 1, clearTimeout: () => { timerCleared++; } } });
+    const pc = await h.start(), sender = pc.transceivers[0].sender, raw = sender.track;
+    for (let i = 1; i <= 5; i++) {
+        pc.rows = [{ type: 'outbound-rtp', kind: 'video', framesSent: i * 60 }];
+        await h.tick(2000);
+    }
+    assert.equal(sender.track, raw);
+    assert.equal(video.srcObject.tracks[0], raw);
+    Object.assign(video, { readyState: 2, videoWidth: 1920, videoHeight: 1080 });
+    await h.tick(1000);
+    assert.equal(sender.track, sampled); assert.ok(paints > 0); assert.ok(timerCleared > 0);
+    assert.equal(canvas.width, 640); assert.equal(canvas.height, 360);
+    assert.ok([...h.timers.values()].includes(67)); assert.equal(sender.limits.encodings[0].scaleResolutionDownBy, 1);
+    h.link.setAudioPressure(true); await turn(); assert.ok([...h.timers.values()].includes(500));
+    assert.deepEqual(h.failures, []); assert.equal(h.peers.length, 1); assert.equal(h.signals.filter(s => s.kind === 'offer').length, 1);
+    h.link.dispose(); assert.equal(sampledStopped, 1); assert.equal(video.removed, true);
+    assert.equal(video.srcObject, null); assert.equal(h.timers.size, 0);
 });
 
 test('screen fallback evidence is bounded, distinguishes capture and encoding, and never includes screen contents', async () => {

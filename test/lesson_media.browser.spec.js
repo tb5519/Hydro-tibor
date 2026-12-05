@@ -1106,9 +1106,12 @@ for (const { pair, late, screenDirect, failedPublisher } of screenCases) {
         const [teacher, student] = sessions.map(s => s.page);
         const screenAdapter = late && esbuild.buildSync({ entryPoints: [path.join(root, 'packages/ui-default/components/lesson/trtc.ts')],
             bundle: true, write: false, format: 'iife', globalName: 'LessonTencent' }).outputFiles[0].text;
+        const largeScreens = screenDirect && pair === 'chromium/chromium' && failedPublisher === 'student';
+        const teacherSize = largeScreens ? [2560, 1440] : [1920, 1080];
+        const learnerSize = largeScreens ? [2560, 1600] : [1920, 1080];
         async function setup(page, uid) {
             if (screenAdapter) await page.addScriptTag({ content: screenAdapter });
-            await page.evaluate(({ id, screenDirect }) => {
+            await page.evaluate(({ id, screenDirect, screenSize }) => {
                 media.dispose();
                 if (!window.documentPictureInPicture) {
                     Object.defineProperty(HTMLVideoElement.prototype, 'requestPictureInPicture', { configurable: true, value: undefined });
@@ -1119,7 +1122,7 @@ for (const { pair, late, screenDirect, failedPublisher } of screenCases) {
                 window.sent = []; window.picked = []; window.pub = []; window.peerReports = []; window.receivedPictures = 0;
                 function source(desktop) {
                     const canvas = document.createElement('canvas');
-                    canvas.width = desktop ? 1920 : 640; canvas.height = desktop ? 1080 : 360;
+                    canvas.width = desktop ? screenSize[0] : 640; canvas.height = desktop ? screenSize[1] : 360;
                     const ctx = canvas.getContext('2d');
                     const fill = () => {
                         ctx.fillStyle = desktop ? (id === 2 ? '#207bcb' : '#d45322') : '#78967a';
@@ -1255,13 +1258,14 @@ for (const { pair, late, screenDirect, failedPublisher } of screenCases) {
                         media.configureTransport('trtc', { sdkAppId: 1, userId: String(id), peerUserId: String(peer),
                             strRoomId: room._id, userSig: 'test', privateMapKey: 'test', expiresAt: Date.now() + 60000 },
                         window.LessonTencent || screenDirect ? { avTransport: 'direct', ownStreamId: 'lease-' + id, iceServers: [],
-                            screenDirect: !!screenDirect, peerScreenDirect: !!screenDirect, avDiagnostics: !!screenDirect } : undefined);
+                            screenDirect: !!screenDirect, peerScreenDirect: !!screenDirect, screenPreviewDirect: !!screenDirect,
+                            peerScreenPreviewDirect: !!screenDirect, avDiagnostics: !!screenDirect } : undefined);
                         media.setConnected(true);
                         media.receive({ type: 'peer', online: true, teacherScreen: true, screenModes: true, screenSnapshots: true,
-                            screenDirect: !!screenDirect, streamId: 'lease-' + peer });
+                            screenDirect: !!screenDirect, screenPreviewDirect: !!screenDirect, streamId: 'lease-' + peer });
                     })();
                 };
-            }, { id: uid, screenDirect });
+            }, { id: uid, screenDirect, screenSize: uid === 2 ? teacherSize : learnerSize });
             await page.locator('#join').click(); await page.evaluate(() => joined);
         }
         await Promise.all([setup(teacher, 2), setup(student, 5)]);
@@ -1348,6 +1352,7 @@ for (const { pair, late, screenDirect, failedPublisher } of screenCases) {
         if (screenDirect) {
             const requests = [];
             const handoffs = [];
+            const previewIds = new Set();
             let running = true;
             const pump = (async () => {
                 while (running) {
@@ -1357,11 +1362,12 @@ for (const { pair, late, screenDirect, failedPublisher } of screenCases) {
                         }));
                         for (const msg of packets) {
                             requests.push({ uid: msg.uid, type: msg.type, kind: msg.kind, publisher: msg.publisher, screenId: msg.screenId });
+                            if (msg.type === 'screen-view' && msg.mode === 'preview' && msg.screenId) previewIds.add(msg.screenId);
                             if (msg.type === 'screen-fallback') {
                                 handoffs.push(msg);
                                 for (const [peer, own, remote] of [[teacher, 2, 5], [student, 5, 2]]) await peer.evaluate(msg => media.receive(msg), {
                                     type: 'screen-transport', lessonId: msg.lessonId, publisher: msg.publisher,
-                                    screenId: msg.screenId, transport: 'trtc', reason: msg.reason,
+                                    screenId: msg.screenId, transport: previewIds.has(msg.screenId) ? 'snapshot' : 'trtc', reason: msg.reason,
                                     streamId: 'lease-' + remote, targetStreamId: 'lease-' + own,
                                 });
                             } else await to.evaluate(msg => {
@@ -1388,18 +1394,56 @@ for (const { pair, late, screenDirect, failedPublisher } of screenCases) {
                 assert.equal(await student.evaluate(() => picked.length), 0);
                 await desktop.locator('[data-lesson-screen-toggle]').click();
                 await student.locator('[data-lesson-screen-share]:visible').first().click();
-                await teacher.waitForFunction(() => document.querySelector('[data-lesson-screen-view=docked] img[src^="data:image/jpeg"]'));
-                assert.equal(requests.some(m => m.type === 'screen-signal' && m.publisher === 'student'), false,
-                    'thumbnail preview needs neither an HD peer connection nor Tencent');
+                const preview = '[data-lesson-screen-view=docked] video';
+                const waitForPreview = () => teacher.waitForFunction(selector => {
+                    const video = document.querySelector(selector);
+                    return video?.readyState >= 2 && video.videoWidth > 0 && video.videoWidth <= 640
+                        && video.videoHeight > 0 && video.videoHeight <= 400;
+                }, preview, { timeout: 15000 });
+                await waitForPreview();
+                const previewStarted = Date.now();
+                const initialSnapshots = await teacher.evaluate(() => receivedPictures);
+                assert.equal(previewIds.size, 1);
+                assert.equal(await student.evaluate(() => picked.length), 1);
+                if (failedPublisher === 'student') {
+                    const rate = await teacher.evaluate(async selector => {
+                        // Count the frames the viewer actually presented. Both engines can
+                        // attach a video before exposing their first inbound RTP stats.
+                        const video = document.querySelector(selector);
+                        let rate = 0;
+                        for (let attempt = 0; attempt < 6; attempt++) {
+                            const initial = video.getVideoPlaybackQuality().totalVideoFrames;
+                            const at = performance.now();
+                            await new Promise(done => setTimeout(done, 2500));
+                            rate = (video.getVideoPlaybackQuality().totalVideoFrames - initial) * 1000 / (performance.now() - at);
+                            if (rate >= 10 && rate <= 17) break;
+                        }
+                        return rate;
+                    }, preview);
+                    t.diagnostic('docked moving preview decoded ' + rate.toFixed(1) + ' fps');
+                    assert(rate >= 10 && rate <= 17, 'healthy moving preview stays near the 15 fps target: ' + rate);
+                }
+                if (largeScreens) {
+                    // Cross a full five-second snapshot interval with a moving source.
+                    await new Promise(done => setTimeout(done, Math.max(0, previewStarted + 5300 - Date.now())));
+                    assert.equal(await teacher.evaluate(() => receivedPictures), initialSnapshots, 'live preview sends no recurring server screenshots');
+                }
                 await noCloud();
                 await desktop.locator('[data-lesson-screen-float]').click();
                 await actualFrame(teacher, false);
                 await actualFrame(student, true);
                 await noCloud();
-                for (const [page, selector] of [[teacher, '[data-lesson-screen-view=expanded] video'], [student, '[data-lesson-teacher-desktop] video']]) {
-                    await page.waitForFunction(selector => {
-                        const v = document.querySelector(selector); return v?.videoWidth === 1920 && v.videoHeight === 1080;
-                    }, selector);
+                for (const [page, host, size] of [[teacher, '[data-lesson-screen-view=expanded]', learnerSize], [student, '[data-lesson-teacher-desktop]', teacherSize]]) {
+                    await page.waitForFunction(({host, size}) => {
+                        const video = document.querySelector(host + ' video');
+                        return video?.videoWidth === size[0] && video.videoHeight === size[1];
+                    }, {host, size});
+                    const originalSize = page.locator(host).getByText('原始大小', {exact:true});
+                    await originalSize.click();
+                    const rect = await page.locator(host + ' video').boundingBox();
+                    assert.equal(Math.round(rect.width), size[0], 'original-size view preserves received text pixels');
+                    assert.equal(Math.round(rect.height), size[1], 'original-size view preserves source aspect ratio');
+                    await page.locator(host).getByText('适应窗口', {exact:true}).click();
                     await page.waitForFunction(async () => (await receivedVoiceEnergy()) > 0.0001);
                 }
                 const energyBefore = await Promise.all(peers.map(p => p.evaluate(() => receivedVoiceEnergy())));
@@ -1408,7 +1452,9 @@ for (const { pair, late, screenDirect, failedPublisher } of screenCases) {
                 const failedTeacher = failedPublisher === 'teacher';
                 const [sender, receiver] = failedTeacher ? [teacher, student] : [student, teacher];
                 await sender.evaluate(() => {
-                    const outgoing = lessonPeers.find(p => p.getSenders().some(s => s.track?.getSettings().width >= 1280));
+                    const outgoing = lessonPeers.find(p => p.connectionState === 'connected'
+                        && !p.getTransceivers().some(t => t.receiver.track.kind === 'audio')
+                        && p.getSenders().some(s => s.track?.getSettings().width >= 1280));
                     if (!outgoing) throw new Error('Could not identify the outgoing direct desktop');
                     if (outgoing.getTransceivers().some(t => t.receiver.track.kind === 'audio')) throw new Error('Desktop shares the voice connection');
                     Object.defineProperty(outgoing, 'iceConnectionState', { configurable: true, get: () => 'failed' });
@@ -1430,12 +1476,25 @@ for (const { pair, late, screenDirect, failedPublisher } of screenCases) {
                 await actualFrame(teacher, false);
                 assert.equal(await teacher.evaluate(() => grant.readyState), 'ended');
                 assert.equal(await student.evaluate(() => grant.readyState), 'live');
-                const lastPictures = await teacher.evaluate(() => receivedPictures);
                 await desktop.locator('[data-lesson-screen-float]').click();
-                await teacher.waitForFunction(() => document.querySelector('[data-lesson-screen-view=docked] img[src^="data:image/jpeg"]'));
-                await student.waitForFunction(() => !sub.sender.track && !lessonPeers.some(peer => peer.connectionState !== 'closed'
-                    && peer.getSenders().some(sender => sender.track === grant)));
-                await teacher.waitForFunction(before => receivedPictures > before, lastPictures);
+                await waitForPreview();
+                assert.equal(previewIds.size, 2, 'redocking obtains a fresh preview route');
+                assert.equal(await student.evaluate(() => picked.length), 1, 'resizing reuses the learner’s permission');
+                await student.waitForFunction(() => !sub.sender.track);
+                const lastPictures = await teacher.evaluate(() => receivedPictures);
+                // Interrupt only the learner's new preview, after the previous HD route has retired.
+                await student.evaluate(() => {
+                    const outgoing = lessonPeers.find(p => p.connectionState === 'connected'
+                        && !p.getTransceivers().some(t => t.receiver.track.kind === 'audio')
+                        && p.getSenders().some(sender => sender.track?.kind === 'video'));
+                    if (!outgoing) throw new Error('No active direct preview');
+                    Object.defineProperty(outgoing, 'iceConnectionState', { configurable: true, get: () => 'failed' });
+                    outgoing.dispatchEvent(new Event('iceconnectionstatechange'));
+                });
+                await teacher.waitForFunction(before => receivedPictures > before, lastPictures, { timeout: 15000 });
+                await teacher.waitForFunction(() => document.querySelector('[data-lesson-screen-view=docked] img[src^="data:image/jpeg"]')?.naturalWidth > 0);
+                assert.equal(await student.evaluate(() => !!sub.sender.track), false, 'a docked preview never publishes to Tencent');
+                assert.deepEqual(await Promise.all(peers.map(p => p.evaluate(() => media.usage().directAv))), [true, true]);
                 await desktop.locator('[data-lesson-screen-toggle]').click();
                 await teacher.locator('[data-lesson-screen-dock]').waitFor({ state: 'hidden' });
                 assert.deepEqual(sessions.flatMap(s => s.errors), []);

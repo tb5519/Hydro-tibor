@@ -1445,6 +1445,8 @@ it('keeps an already active Tencent audio call independent of teacher desktop di
     assert.equal(screens[0].track, display); assert.equal(screens[0].peer, 'student-a');
     assert.ok(!cloud.calls.some(c => c[0] === 'setScreen' && c[1]));
     const notice = f.sent.filter(s => s.type === 'teacher-screen' && s.sharing).at(-1);
+    assert.equal(f.screenCaptures[0].video.width, undefined, 'the negotiated direct source retains the native monitor geometry');
+    assert.equal(f.screenCaptures[0].video.height, undefined);
     screens[0].opts.onFallback('video-loss', { lossPct: 30 });
     f.media.receive({ type: 'screen-transport', lessonId: lesson._id, streamId: 'student-a', targetStreamId: directSettings.ownStreamId,
         publisher: 'teacher', screenId: notice.screenId, transport: 'trtc' }); await tick();

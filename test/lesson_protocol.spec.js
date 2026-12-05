@@ -99,6 +99,17 @@ describe('lesson media protocol', () => {
         assert(!limiter.accept(frame.type, frame.data.length, 14000));
         assert(limiter.accept(frame.type, frame.data.length, 15000));
     });
+    it('negotiates direct previews separately and preserves a bounded snapshot fallback', () => {
+        const pulse = { type: 'pulse', screenDirect: true, screenPreviewDirect: true };
+        const view = { type: 'screen-view', watching: true, mode: 'preview', snapshots: true,
+            lessonId: 'lesson-12345', screenId: 'preview-12345' };
+        protocol.validateLessonMessage(pulse);
+        protocol.validateLessonMessage(view);
+        for (const invalid of [{ type: 'pulse', screenPreviewDirect: true }, { ...pulse, screenPreviewDirect: false },
+            { ...view, snapshots: false }, { ...view, mode: 'detail' }, { ...view, watching: false }, { ...view, screenId: 'short' }]) {
+            assert.throws(() => protocol.validateLessonMessage(invalid), code('INVALID_MESSAGE'));
+        }
+    });
     it('validates camera receive windows and JPEG tickets while accepting existing untagged frames', () => {
         const window = { type: 'camera-window', lessonId: 'lesson-testing', seq: 1, level: 0 };
         const frame = { type: 'video', lessonId: window.lessonId, seq: 0, data: jpeg() };

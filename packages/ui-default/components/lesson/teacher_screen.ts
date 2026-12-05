@@ -1,6 +1,8 @@
+import { restoreDirectDesktop } from './screen_capture';
+
 /** A classroom desktop broadcast. Only a local teacher gesture can acquire the source. */
 export function createTeacherScreen(doc: Document, changed: () => void, returnToPage: () => void,
-  retryPlayback: (userGesture: boolean) => void, endViewing?: () => void) {
+  retryPlayback: (userGesture: boolean) => void, endViewing?: () => void, canDirect?: () => boolean) {
   const button = doc.createElement('button');
   button.type = 'button'; button.dataset.lessonTeacherShare = '';
   const panel = doc.createElement('section'); panel.className = 'lesson-teacher-desktop'; panel.hidden = true;
@@ -106,14 +108,21 @@ export function createTeacherScreen(doc: Document, changed: () => void, returnTo
     selecting = true; error = ''; paint();
     let picked: MediaStream | null = null;
     try {
+      const native = canDirect?.() === true;
       picked = await devices.getDisplayMedia({ audio: false, video: { displaySurface: 'monitor',
-        width: { ideal: 1920, max: 1920 }, height: { ideal: 1080, max: 1080 }, frameRate: { ideal: 30, max: 30 } } });
+        ...(!native && { width: { ideal: 1920, max: 1920 }, height: { ideal: 1080, max: 1080 } }),
+        frameRate: { ideal: 30, max: 30 } } });
       if (epoch !== request || !allowed) return;
       const video = picked.getVideoTracks()[0]; const surface = video?.getSettings?.().displaySurface;
       if (!video || video.readyState === 'ended' || (surface && surface !== 'monitor')) {
         error = '请再点一次「分享整个屏幕」，并在选择器中选中整块屏幕。'; return;
       }
       if ('contentHint' in video) video.contentHint = 'detail';
+      if (native) {
+        // The sender also bounds the encoded size if the browser declines constraints.
+        try { await restoreDirectDesktop(video); } catch { /* Keep the authorized live source. */ }
+        if (epoch !== request || !allowed || video.readyState !== 'live') return;
+      }
       stream = picked; picked = null; video.addEventListener('ended', ended);
     } catch (cause) {
       if (epoch === request) {

@@ -97,3 +97,56 @@ test('Tencent screen fallback is acknowledged per direction while the other scre
     assert.equal(h.sent.length, 2);
     h.routes.protectAudio(); assert.equal(out.pressure, true); h.tick(10001); assert.equal(out.pressure, false);
 });
+
+test('preview requires both clients to support it and stays on snapshots without spending a Tencent grant', () => {
+    const h = fixture(true), { routes } = h;
+    assert.equal(routes.teacherAction('student', true, 'preview'), undefined);
+    routes.start('student', null); h.tick(20000);
+    assert.equal(routes.wantsCloud('student'), false); assert.equal(routes.wantsPreview('student'), false);
+    assert.equal(h.connections.length, 0); assert.equal(h.sent.length, 0);
+    routes.peer('peer', true, true);
+    const id = routes.teacherAction('student', true, 'preview'); assert.ok(id);
+    routes.start('student', null); const preview = h.connections[0];
+    assert.equal(preview.opts.profile, 'preview'); assert.equal(routes.wantsPreview('student'), true);
+    h.control(id, 'student', { type: 'screen-transport', transport: 'trtc' });
+    assert.equal(preview.closed, undefined); assert.equal(routes.wantsCloud('student'), false);
+    preview.opts.onReady(); assert.equal(routes.ready('student'), true);
+    preview.opts.onFallback('transport-failed'); assert.equal(preview.closed, true);
+    assert.equal(routes.wantsPreview('student'), false); assert.equal(routes.wantsCloud('student'), false);
+    assert.equal(routes.ready('student'), false); assert.equal(h.sent.length, 1);
+    h.tick(1600); assert.equal(h.sent.length, 2);
+    h.control(id, 'student', { type: 'screen-transport', transport: 'snapshot' }); h.tick(4000);
+    assert.equal(h.sent.length, 2);
+    routes.start('student', null); assert.equal(h.connections.length, 1);
+    assert.equal(routes.teacherAction('student', true, 'preview'), id);
+});
+
+test('expanding and docking use fresh student grants; stale packets cannot replace the new route', () => {
+    const h = fixture(true), { routes } = h;
+    routes.peer('peer', true, true);
+    const preview = routes.teacherAction('student', true, 'preview');
+    routes.start('student', null);
+    const detail = routes.teacherAction('student', true, 'detail');
+    assert.ok(h.connections[0].closed); assert.notEqual(preview, detail);
+    routes.start('student', null); const hd = h.connections[1];
+    h.control(preview, 'student', { type: 'screen-transport', transport: 'snapshot' });
+    assert.equal(hd.opts.profile, 'detail'); assert.equal(hd.closed, undefined);
+    const docked = routes.teacherAction('student', true, 'preview');
+    assert.ok(hd.closed); assert.notEqual(detail, docked); assert.notEqual(preview, docked);
+    routes.start('student', null);
+    const restored = h.connections[2];
+    h.control(detail, 'student', { type: 'screen-transport' });
+    assert.equal(restored.closed, undefined); assert.equal(restored.opts.profile, 'preview');
+    h.control(docked, 'student', { type: 'screen-transport', transport: 'snapshot' });
+    assert.equal(restored.closed, true); assert.equal(routes.wantsCloud('student'), false);
+});
+
+test('a legacy classroom restores Tencent detail after a snapshot-only preview', () => {
+    const { routes } = fixture(false);
+    routes.configure(false, '', []); routes.peer('legacy');
+    assert.equal(routes.teacherAction('student', true, 'preview'), undefined);
+    assert.equal(routes.wantsCloud('student'), false);
+    assert.equal(routes.teacherAction('student', true, 'detail'), undefined);
+    assert.equal(routes.wantsCloud('student'), true);
+    routes.teacherAction('student', true, 'preview'); assert.equal(routes.wantsCloud('student'), false);
+});

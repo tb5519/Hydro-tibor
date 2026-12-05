@@ -210,7 +210,7 @@ export function validateLessonMessage(value: any) {
     const invalid = () => { throw new LessonError('INVALID_MESSAGE', '课堂消息格式不正确。'); };
     if (!value || typeof value !== 'object' || Array.isArray(value)) invalid();
     const fields: Record<string, string[]> = {
-        join: ['type', 'lessonId', 'tabId', 'trtc', 'p2p'], pulse: ['type', 'display', 'usage', 'quality', 'screenDirect'],
+        join: ['type', 'lessonId', 'tabId', 'trtc', 'p2p'], pulse: ['type', 'display', 'usage', 'quality', 'screenDirect', 'screenPreviewDirect'],
         'av-signal': ['type', 'lessonId', 'targetStreamId', 'attempt', 'kind', 'sdp', 'candidate', 'audio', 'video', 'speaking', 'speechCheck'],
         'av-fallback': ['type', 'lessonId', 'targetStreamId', 'reason', 'evidence'],
         'screen-signal': ['type', 'lessonId', 'targetStreamId', 'publisher', 'screenId', 'attempt', 'kind', 'sdp', 'candidate', 'frames', 'stressed', ...progressFields],
@@ -227,8 +227,9 @@ export function validateLessonMessage(value: any) {
     };
     if (!Object.hasOwn(fields, value.type) || Object.keys(value).some((key) => !fields[value.type].includes(key))) invalid();
     if (value.screenDirect !== undefined && value.screenDirect !== true) invalid();
+    if (value.screenPreviewDirect !== undefined && (value.screenPreviewDirect !== true || value.screenDirect !== true)) invalid();
     if (value.screenId !== undefined && (!lessonId(value.screenId) || value.type === 'teacher-screen' && !value.sharing
-        || value.type === 'screen-view' && (!value.watching || value.mode !== 'detail'))) invalid();
+        || value.type === 'screen-view' && (!value.watching || !(value.mode === 'detail' || value.mode === 'preview' && value.snapshots === true)))) invalid();
     if (['screen-signal', 'screen-fallback'].includes(value.type)) {
         if (!lessonId(value.lessonId) || !lessonId(value.targetStreamId) || !lessonId(value.screenId)
             || !['teacher', 'student'].includes(value.publisher) || !validScreenDiagnostics(value)) invalid();

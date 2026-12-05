@@ -316,7 +316,7 @@ export class LessonConnectionHandler extends ConnectionHandler {
     private incomingScreenQueue = Promise.resolve();
     private screenSignalPending = 0;
     private checkingScreenRoutes = false;
-    private screenSessions: Partial<Record<ScreenPublisher, { id: string; legacy: boolean; reason?: ScreenFallbackReason; checkedAt: number }>> = {};
+    private screenSessions: Partial<Record<ScreenPublisher, { id: string; legacy: boolean; preview: boolean; reason?: ScreenFallbackReason; checkedAt: number }>> = {};
     private screenGrantRequest = 0;
     private ticketExpiresAt = 0;
     private closing = false;
@@ -497,8 +497,9 @@ export class LessonConnectionHandler extends ConnectionHandler {
                     await this.handleScreenTransport(payload, receivedAt);
                     return;
                 }
-                if (payload.screenDirect === true && this.mediaConfig.provider === 'trtc' && this.peer.p2p && !this.peer.screenDirect
-                    && await lesson.enableScreenDirect(this.peer)) {
+                if (payload.screenDirect === true && this.mediaConfig.provider === 'trtc' && this.peer.p2p
+                    && (!this.peer.screenDirect || payload.screenPreviewDirect === true && !this.peer.screenPreviewDirect)
+                    && await lesson.enableScreenDirect(this.peer, payload.screenPreviewDirect === true)) {
                     emitLesson({ uid: this.peer._id === this.room.teacherUid ? this.room.studentUid : this.room.teacherUid,
                         lessonId: this.room._id, message: { type: 'peer', online: true, streamId: this.connectionId } });
                 }
@@ -553,7 +554,7 @@ export class LessonConnectionHandler extends ConnectionHandler {
             await this.mediaMeter.sample(this.room, this.user._id, this.connectionId, this.other?.connectionId || '', receivedAt, {
                 directAv: !legacy && this.peer.p2p === true && this.other?.p2p === true && !this.cloudAv && !!usage?.directAv,
                 directTeacherScreen: !!usage?.directTeacherScreen && this.directScreenAllowed('teacher'),
-                directStudentScreen: !!usage?.directStudentScreen && this.directScreenAllowed('student'),
+                directStudentScreen: !!usage?.directStudentScreen && !this.screenSessions.student?.preview && this.directScreenAllowed('student'),
                 trtcAv, trtcScreen, trtcJoined: cloud,
                 trtcCameraPixels: trtcAv ? usage.trtcCameraPixels : 0, trtcScreenPixels: trtcScreen ? usage.trtcScreenPixels : 0,
                 legacyAv: legacy && !!this.other && receivedAt - this.lastLegacyMedia < 6500,
@@ -617,14 +618,20 @@ export class LessonConnectionHandler extends ConnectionHandler {
         return await lesson.currentAvPair(this.room, this.peer, remoteConnectionId) && !this.closing && !this.cloudAv;
     }
 
-    private setScreenSession(publisher: ScreenPublisher, active: boolean, screenId?: string) {
+    private setScreenSession(publisher: ScreenPublisher, active: boolean, screenId?: string, preview = false) {
         const old = this.screenSessions[publisher];
         if (!active || !screenId && this.user._id !== this.room.teacherUid) {
             delete this.screenSessions[publisher];
-        } else if (!old || (screenId ? old.id !== screenId : !old.legacy)) {
+        } else if (!old || old.preview !== preview || (screenId ? old.id !== screenId : !old.legacy)) {
             // Only the teacher socket assigns an audit ID for a pre-upgrade teacher.
-            this.screenSessions[publisher] = { id: screenId || lesson.opaqueLessonId(), legacy: !screenId, checkedAt: 0 };
+            this.screenSessions[publisher] = { id: screenId || lesson.opaqueLessonId(), legacy: !screenId, preview, checkedAt: 0 };
         }
+    }
+
+    private setLearnerViewSession(view: any) {
+        const preview = view.mode === 'preview';
+        const active = view.watching && (view.mode === 'detail' || (preview && view.screenId && view.snapshots));
+        this.setScreenSession('student', !!active, view.screenId, preview);
     }
 
     private screenAuthorized(publisher: ScreenPublisher, screenId: string) {
@@ -632,6 +639,12 @@ export class LessonConnectionHandler extends ConnectionHandler {
         if (!session || session.id !== screenId || this.closing || !this.other) return false;
         if (publisher === 'teacher') return true;
         const teacher = this.user._id === this.room.teacherUid;
+        if (session.preview) {
+            if (!this.peer.screenPreviewDirect || !this.other.screenPreviewDirect
+                || this.localSnapshotVersion === null || this.remoteSnapshotVersion === null) return false;
+            return teacher ? this.screenWatching && !this.detailVersion && this.otherScreenSharing && this.screenGrantRequest === this.screenRequestId
+                : this.otherScreenWatching && !this.otherScreenDetail && this.screenSharing && this.screenGrantRequest === this.otherScreenRequestId;
+        }
         return teacher ? this.screenWatching && !!this.detailVersion && this.otherScreenSharing
             && (session.legacy || !this.other.screenDirect || this.screenGrantRequest === this.screenRequestId)
             : this.otherScreenDetail && this.screenSharing && this.screenGrantRequest === this.otherScreenRequestId;
@@ -648,10 +661,11 @@ export class LessonConnectionHandler extends ConnectionHandler {
         return [this.room._id, ...pair, publisher, screenId].join(':');
     }
 
-    private announceScreenCloud(publisher: ScreenPublisher, screenId: string, reason: ScreenFallbackReason, otherId: string, notifyPeer: boolean) {
+    private announceScreenFallback(publisher: ScreenPublisher, screenId: string, reason: ScreenFallbackReason, otherId: string, notifyPeer: boolean) {
         if (this.other?.connectionId !== otherId || !this.screenAuthorized(publisher, screenId)) return;
         this.screenSessions[publisher].reason = reason;
-        const route = { type: 'screen-transport', lessonId: this.room._id, publisher, screenId, transport: 'trtc', reason };
+        const transport = this.screenSessions[publisher].preview ? 'snapshot' : 'trtc';
+        const route = { type: 'screen-transport', lessonId: this.room._id, publisher, screenId, transport, reason };
         if (this.peer.screenDirect) this.send({ ...route, streamId: otherId, targetStreamId: this.connectionId });
         if (notifyPeer && this.other.screenDirect) emitLesson({ uid: this.other._id, lessonId: this.room._id, connectionId: otherId, sentAt: Date.now(),
             message: { ...route, streamId: this.connectionId, targetStreamId: otherId } });
@@ -670,21 +684,26 @@ export class LessonConnectionHandler extends ConnectionHandler {
         const isPublisher = (this.user._id === this.room.teacherUid) === (publisher === 'teacher');
         if (!fallback && (!this.directScreenAllowed(publisher)
             || !isPublisher && ['offer', 'progress'].includes(payload.kind) || isPublisher && ['answer', 'pressure'].includes(payload.kind))) return;
+        const session = this.screenSessions[publisher];
         await this.checkLogin();
         if (fallback || Date.now() - this.lastAuthorization > 3000) await lesson.authorize(this.peer._id, this.domain._id, this.room._id);
         const paired = await lesson.currentMediaPair(this.room, this.peer, targetStreamId,
-            fallback && payload.reason === 'unsupported' ? 'compatibility' : 'screen');
-        if (!paired || this.other?.connectionId !== targetStreamId || !this.screenAuthorized(publisher, screenId)) return;
-        const session = this.screenSessions[publisher];
+            session.preview ? 'preview' : fallback && payload.reason === 'unsupported' ? 'compatibility' : 'screen');
+        if (!paired || this.other?.connectionId !== targetStreamId || this.screenSessions[publisher] !== session
+            || !this.screenAuthorized(publisher, screenId)) return;
         if (!fallback) {
-            if (!session.checkedAt) {
+            if (!session.preview && !session.checkedAt) {
                 const prev = await screenFallbacks.findOne({ _id: this.screenFallbackId(publisher, screenId, targetStreamId) });
-                if (prev) { this.announceScreenCloud(publisher, screenId, prev.reason, targetStreamId, true); return; }
+                if (prev) { this.announceScreenFallback(publisher, screenId, prev.reason, targetStreamId, true); return; }
                 session.checkedAt = at;
             }
             if (this.other?.connectionId !== targetStreamId || this.screenSessions[publisher] !== session || !this.directScreenAllowed(publisher)) return;
             emitLesson({ uid: this.other._id, lessonId: this.room._id, connectionId: targetStreamId, sentAt: at,
                 message: { ...payload, uid: this.peer._id, streamId: this.connectionId } });
+            return;
+        }
+        if (session.preview) {
+            this.announceScreenFallback(publisher, screenId, session.reason || payload.reason, targetStreamId, true);
             return;
         }
         const row = session.reason ? session : await recordScreenFallback({
@@ -693,20 +712,20 @@ export class LessonConnectionHandler extends ConnectionHandler {
             publisher, screenId, at: new Date(at), reason: payload.reason,
             ...screenFallbackDiagnostics(payload),
         });
-        if (row?.reason) this.announceScreenCloud(publisher, screenId, row.reason, targetStreamId, true);
+        if (row?.reason) this.announceScreenFallback(publisher, screenId, row.reason, targetStreamId, true);
     }
 
     private async refreshScreenRoutes(at: number, cloudObserved: boolean) {
         if (this.checkingScreenRoutes || !this.other || this.mediaConfig?.provider !== 'trtc') return;
         const otherId = this.other.connectionId;
-        const active = (['teacher', 'student'] as const).filter(p => this.screenAuthorized(p, this.screenSessions[p]?.id));
+        const active = (['teacher', 'student'] as const).filter(p => !this.screenSessions[p]?.preview && this.screenAuthorized(p, this.screenSessions[p]?.id));
         this.checkingScreenRoutes = true;
         try {
             for (const publisher of active) {
                 const session = this.screenSessions[publisher];
                 if (!session || this.other?.connectionId !== otherId || at - session.checkedAt < 4500) continue;
                 if (session.reason) {
-                    this.announceScreenCloud(publisher, session.id, session.reason, otherId, false);
+                    this.announceScreenFallback(publisher, session.id, session.reason, otherId, false);
                 } else if (session.legacy && active.length === 1 && cloudObserved && this.user._id === this.room.teacherUid) {
                     // The old meter has one cloud-screen flag. Attribute that observation
                     // only when a single authorized desktop could have produced it.
@@ -714,7 +733,7 @@ export class LessonConnectionHandler extends ConnectionHandler {
                         targetStreamId: otherId, reason: 'unsupported' }, at, true);
                 } else if (!session.legacy && this.peer.screenDirect) {
                     const row = await screenFallbacks.findOne({ _id: this.screenFallbackId(publisher, session.id, otherId) });
-                    if (row) this.announceScreenCloud(publisher, session.id, row.reason, otherId, false);
+                    if (row) this.announceScreenFallback(publisher, session.id, row.reason, otherId, false);
                 }
                 session.checkedAt = at;
             }
@@ -796,7 +815,7 @@ export class LessonConnectionHandler extends ConnectionHandler {
         // Leaving preview or revoking the grant starts a new epoch on re-entry.
         this.localSnapshotVersion = payload.snapshots ? this.localSnapshotVersion ?? (this.screenControlVersion + 1) : null;
         if (payload.type === 'screen-view') {
-            if (this.mediaConfig.provider === 'trtc') this.setScreenSession('student', payload.watching && payload.mode === 'detail', payload.screenId);
+            if (this.mediaConfig.provider === 'trtc') this.setLearnerViewSession(payload);
             if (payload.watching && !this.screenWatching) this.screenRequestId = this.screenControlVersion + 1;
             if (!payload.watching) this.screenRequestId = 0;
             this.detailVersion = payload.watching && payload.mode === 'detail' ? this.detailVersion || this.screenControlVersion + 1 : 0;
@@ -809,7 +828,11 @@ export class LessonConnectionHandler extends ConnectionHandler {
             this.screenGrantRequest = this.screenSharing ? payload.requestId || 0 : 0;
         }
         if (!this.other || this.other.serverId !== serverId) return;
+        // The normal view/grant heartbeat repairs a missed snapshot handoff without a database read.
+        const preview = this.screenSessions.student;
         emitLesson({ uid: this.other._id, lessonId: this.room._id, connectionId: this.other.connectionId,
+            ...(preview?.preview && preview.reason && this.screenAuthorized('student', preview.id)
+                && { previewFallback: { screenId: preview.id, reason: preview.reason } }),
             sentAt: Date.now(), message: { ...payload, uid: this.user._id, streamId: this.connectionId,
                 ...(teacher && this.screenRequestId && { requestId: this.screenRequestId }),
                 ...(teacher && this.detailVersion && { detailVersion: this.detailVersion }),
@@ -832,7 +855,8 @@ export class LessonConnectionHandler extends ConnectionHandler {
             // disconnecting the participant who has already recovered.
             if (other && other.serverId !== serverId) other = null;
             const changed = this.other?.connectionId !== other?.connectionId;
-            const screenCapabilityChanged = !!this.other?.screenDirect !== !!other?.screenDirect;
+            const screenCapabilityChanged = !!this.other?.screenDirect !== !!other?.screenDirect
+                || !!this.other?.screenPreviewDirect !== !!other?.screenPreviewDirect;
             if (changed) this.resetScreen();
             this.room = room; this.other = other; this.lastAuthorization = Date.now();
             if (this.mediaConfig.provider === 'trtc') {
@@ -850,14 +874,15 @@ export class LessonConnectionHandler extends ConnectionHandler {
             if (trtc) this.ticketExpiresAt = trtc.expiresAt;
             if (announce) {
                 this.send({ type: 'ready', mediaProvider: this.mediaConfig.provider, ...(trtc ? { trtc, screenSnapshots: true, teacherScreen: true,
-                    ...(this.peer.p2p && { screenDirect: true, peerScreenDirect: !!other?.screenDirect, avDiagnostics: true, avTransport: this.cloudAv ? 'trtc' : 'direct', ownStreamId: this.connectionId,
+                    ...(this.peer.p2p && { screenDirect: true, peerScreenDirect: !!other?.screenDirect,
+                        screenPreviewDirect: true, peerScreenPreviewDirect: !!other?.screenPreviewDirect, avDiagnostics: true, avTransport: this.cloudAv ? 'trtc' : 'direct', ownStreamId: this.connectionId,
                         iceServers: lessonIceServers(this.mediaConfig) }) } : { displayStats: true, cameraFlow: true, cameraVp8: true, screenFlow: true, screenTiles: true, screenVp8: true, screenSharp: true }),
                     screenModes: true, screenMarks: true, mediaUsage: true, lesson: snapshot, peerOnline: !!other, ...(other ? { peerStreamId: other.connectionId } : {}) });
                 this.announced = true;
             } else {
                 if (trtc) this.send({ type: 'trtc-ticket', lessonId: room._id, trtc });
                 if (changed || screenCapabilityChanged) this.send({ type: 'peer', online: !!other,
-                    ...(this.mediaConfig.provider === 'trtc' && this.peer.p2p && { screenDirect: !!other?.screenDirect }),
+                    ...(this.mediaConfig.provider === 'trtc' && this.peer.p2p && { screenDirect: !!other?.screenDirect, screenPreviewDirect: !!other?.screenPreviewDirect }),
                     ...(other ? { streamId: other.connectionId } : {}) });
             }
             if (other) {
@@ -888,11 +913,14 @@ export class LessonConnectionHandler extends ConnectionHandler {
                 || Date.now() - this.lastAuthorization > 6500 || Date.now() - this.lastLoginCheck > 6500
                 || !this.screenAuthorized(message.publisher, message.screenId)) return;
             if (message.type === 'screen-transport') {
-                this.screenSessions[message.publisher as ScreenPublisher].reason = message.reason;
+                const session = this.screenSessions[message.publisher as ScreenPublisher];
+                if (message.transport !== (session.preview ? 'snapshot' : 'trtc')) return;
+                session.reason = message.reason;
                 this.send(message);
             } else if (message.uid === this.other._id && this.directScreenAllowed(message.publisher)) {
                 this.incomingScreenQueue = this.incomingScreenQueue.then(async () => {
-                    const pair = await lesson.currentMediaPair(this.room, this.peer, message.streamId, 'screen');
+                    const pair = await lesson.currentMediaPair(this.room, this.peer, message.streamId,
+                        this.screenSessions[message.publisher as ScreenPublisher]?.preview ? 'preview' : 'screen');
                     if (pair && this.other?.connectionId === message.streamId && this.screenAuthorized(message.publisher, message.screenId)
                         && this.directScreenAllowed(message.publisher) && Date.now() - event.sentAt < 10000
                         && Date.now() - this.lastAuthorization <= 6500 && Date.now() - this.lastLoginCheck <= 6500) this.send(message);
@@ -960,7 +988,7 @@ export class LessonConnectionHandler extends ConnectionHandler {
                 this.otherScreenWatching = message.watching;
                 this.otherScreenRequestId = message.watching ? message.requestId || 0 : 0;
                 this.otherScreenDetail = message.watching && message.mode === 'detail';
-                if (this.mediaConfig.provider === 'trtc') this.setScreenSession('student', this.otherScreenDetail, message.screenId);
+                if (this.mediaConfig.provider === 'trtc') this.setLearnerViewSession(message);
                 this.otherDetailVersion = this.otherScreenDetail ? message.detailVersion || 0 : 0;
                 this.otherScreenTiles = this.otherScreenDetail && message.tiles === true;
                 if (!this.otherScreenTiles) this.remoteScreenVp8 = false;
@@ -974,7 +1002,12 @@ export class LessonConnectionHandler extends ConnectionHandler {
             this.remoteSharp = message.sharp === true;
             this.remoteSnapshotVersion = message.snapshots === true && Number.isSafeInteger(message.snapshotVersion)
                 && message.snapshotVersion > 0 && message.snapshotVersion <= message.controlVersion ? message.snapshotVersion : null;
-            this.send(message); return;
+            this.send(message);
+            const preview = this.screenSessions.student;
+            if (preview?.preview && !preview.reason && event.previewFallback?.screenId === preview.id) {
+                this.announceScreenFallback('student', preview.id, event.previewFallback.reason, message.streamId, false);
+            }
+            return;
         }
         if (['video', 'audio', 'screen', 'screen-snapshot', 'camera-window', 'screen-window'].includes(message.type)) {
             const snapshot = message.type === 'screen-snapshot';

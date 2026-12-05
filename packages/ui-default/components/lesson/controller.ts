@@ -846,11 +846,11 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
           socketReady = true; peerOnline = !!message.peerOnline; reconnectAttempt = 0;
           media.configureTransport?.(message.mediaProvider || 'legacy', message.trtc, {
             avTransport: message.avTransport || 'trtc', ownStreamId: message.ownStreamId, iceServers: message.iceServers,
-            avDiagnostics: message.avDiagnostics === true, screenDirect: message.screenDirect === true,
+            avDiagnostics: message.avDiagnostics === true, screenDirect: message.screenDirect === true, screenPreviewDirect: message.screenPreviewDirect === true,
           });
-          if (message.screenDirect === true) send({ type: 'pulse', screenDirect: true });
+          if (message.screenDirect === true) send({ type: 'pulse', screenDirect: true, ...(message.screenPreviewDirect === true && { screenPreviewDirect: true }) });
           media.setConnected(true); media.receive({ type: 'peer', online: peerOnline, streamId: message.peerStreamId, screenDirect: message.peerScreenDirect,
-            cameraFlow: message.cameraFlow === true, screenFlow: message.screenFlow === true, screenModes: message.screenModes === true,
+            screenPreviewDirect: message.peerScreenPreviewDirect, cameraFlow: message.cameraFlow === true, screenFlow: message.screenFlow === true, screenModes: message.screenModes === true,
             screenTiles: message.screenTiles === true, screenVp8: message.screenVp8 === true,
             screenSharp: message.screenSharp === true, screenSnapshots: message.screenSnapshots === true, screenMarks: message.screenMarks === true, teacherScreen: message.teacherScreen === true,
             cameraVp8: message.cameraVp8 === true });

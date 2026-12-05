@@ -1,7 +1,7 @@
 /* eslint-disable no-control-regex -- Reject control characters in lesson titles. */
 import { createHash, randomBytes } from 'crypto';
 import moment from 'moment-timezone';
-import { LessonError, lessonId, LESSON_JOIN_MS, LESSON_LEASE_MS, type LessonQualityEvidence } from '../lib/lesson';
+import { LessonError, lessonId, LESSON_JOIN_MS, LESSON_LEASE_MS, type LessonQualityEvidence, type ScreenFallbackReason } from '../lib/lesson';
 import { readLessonMediaConfig } from '../lib/lesson_trtc';
 import { trainingDay } from '../lib/training_time';
 import db from '../service/db';
@@ -36,6 +36,7 @@ export interface LessonMember {
     _id: number; lessonId: string; tabId: string; joinedAt: Date; expiresAt: Date;
     connectionId?: string; serverId?: string; connected?: boolean; ownerVersion?: number; p2p?: boolean;
     screenDirect?: boolean;
+    screenPreviewDirect?: boolean;
     signalSince?: Date; lastSignalAt?: Date;
     retiredPeers?: Record<string, AttendanceSignal>;
 }
@@ -48,6 +49,7 @@ interface BookingSlot { _id: string; lessonId: string; expiresAt: Date }
 export interface LessonEvent {
     uid: number; lessonId: string; connectionId?: string; sentAt?: number;
     snapshotAgreement?: { view: number; grant: number };
+    previewFallback?: { screenId: string; reason: ScreenFallbackReason };
     message: Record<string, any>;
 }
 declare module '../service/db' {
@@ -446,7 +448,7 @@ export async function bind(uid: number, domainId: string, id: string, tabId: str
     checkMedia?.(room);
     await checkpointAttendance(room, uid);
     const peer = await members.findOneAndUpdate({ _id: uid, lessonId: id, tabId, ownerVersion: intent.version, expiresAt: { $gt: new Date(now) } },
-        { $set: { connectionId, serverId, connected: true, p2p, screenDirect: false, signalSince: new Date(now), lastSignalAt: new Date(now),
+        { $set: { connectionId, serverId, connected: true, p2p, screenDirect: false, screenPreviewDirect: false, signalSince: new Date(now), lastSignalAt: new Date(now),
             expiresAt: new Date(now + LESSON_LEASE_MS) }, $unset: { retiredPeers: '' } }, { returnDocument: 'after' });
     if (!peer) throw new LessonError('JOIN_REQUIRED', '请先点击上课按钮进入课堂。');
     return { room, peer };
@@ -456,10 +458,11 @@ export async function currentAvPair(room: Lesson, peer: LessonMember, remoteConn
     return currentMediaPair(room, peer, remoteConnectionId, 'av');
 }
 
-export async function currentMediaPair(room: Lesson, peer: LessonMember, remoteConnectionId: string, feature: 'av' | 'screen' | 'compatibility') {
+export async function currentMediaPair(room: Lesson, peer: LessonMember, remoteConnectionId: string, feature: 'av' | 'screen' | 'preview' | 'compatibility') {
     const otherUid = peer._id === room.teacherUid ? room.studentUid : room.teacherUid;
     const count = await members.countDocuments({ lessonId: room._id, connected: true, serverId: peer.serverId,
-        ...(feature !== 'compatibility' && { p2p: true }), ...(feature === 'screen' && { screenDirect: true }),
+        ...(feature !== 'compatibility' && { p2p: true }), ...(['screen', 'preview'].includes(feature) && { screenDirect: true }),
+        ...(feature === 'preview' && { screenPreviewDirect: true }),
         expiresAt: { $gt: new Date() }, $or: [
             { _id: peer._id, connectionId: peer.connectionId, ownerVersion: peer.ownerVersion },
             { _id: otherUid, connectionId: remoteConnectionId },
@@ -467,10 +470,12 @@ export async function currentMediaPair(room: Lesson, peer: LessonMember, remoteC
     return count === 2;
 }
 
-export async function enableScreenDirect(peer: LessonMember) {
+export async function enableScreenDirect(peer: LessonMember, preview = false) {
     const result = await members.updateOne({ _id: peer._id, lessonId: peer.lessonId, connectionId: peer.connectionId,
-        ownerVersion: peer.ownerVersion, p2p: true, connected: true, expiresAt: { $gt: new Date() } }, { $set: { screenDirect: true } });
+        ownerVersion: peer.ownerVersion, p2p: true, connected: true, expiresAt: { $gt: new Date() } },
+    { $set: { screenDirect: true, ...(preview && { screenPreviewDirect: true }) } });
     peer.screenDirect = !!result.matchedCount;
+    if (preview) peer.screenPreviewDirect = !!result.matchedCount;
     return peer.screenDirect;
 }
 

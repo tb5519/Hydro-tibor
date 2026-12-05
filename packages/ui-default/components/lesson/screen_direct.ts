@@ -16,8 +16,10 @@ export type ScreenDirectSignal = ScreenPayload & { attempt: string, targetStream
 export type ScreenFallbackReason = 'unsupported' | 'connect-timeout' | 'disconnected' | 'negotiation-failed'
   | 'video-missing' | 'video-loss' | 'transport-failed';
 export interface ScreenEvidence extends ScreenSourceStats { lossPct?: number, jitterMs?: number, badMs?: number, fps?: number }
+export type ScreenProfile = 'detail' | 'preview';
 interface ScreenOptions {
   publisher: boolean;
+  profile?: ScreenProfile;
   iceServers: RTCIceServer[];
   send: (signal: ScreenDirectSignal) => boolean;
   onRemoteTrack: (track: MediaStreamTrack | null) => void;
@@ -33,6 +35,83 @@ const CANDIDATE_LIMIT = 64;
 const normal = { maxBitrate: 3600000, maxFramerate: 30 };
 const constrained = { maxBitrate: 1100000, maxFramerate: 12 };
 const voiceFirst = { maxBitrate: 450000, maxFramerate: 5 };
+export const SCREEN_PREVIEW = { width: 640, height: 400, fps: 15 } as const;
+export const DIRECT_SCREEN_BOUNDS = { width: 3840, height: 2160, fps: 30 } as const;
+const previewNormal = { maxBitrate: 420000, maxFramerate: SCREEN_PREVIEW.fps };
+const previewConstrained = { maxBitrate: 180000, maxFramerate: 7 };
+const previewVoiceFirst = { maxBitrate: 64000, maxFramerate: 2 };
+
+// These are ceilings, not bandwidth reservations. Preserve text at the source
+// size and send fewer updates on a pressured path, particularly for 4K screens.
+const directProfiles = [
+  { pixels: 640 * 480, normal: { maxBitrate: 1400000, maxFramerate: 30 }, constrained: { maxBitrate: 750000, maxFramerate: 12 }, voiceFirst },
+  { pixels: 1280 * 720, normal: { maxBitrate: 3000000, maxFramerate: 30 }, constrained: { maxBitrate: 1100000, maxFramerate: 12 }, voiceFirst },
+  { pixels: 1920 * 1080, normal: { maxBitrate: 5500000, maxFramerate: 30 }, constrained: { maxBitrate: 1800000, maxFramerate: 10 }, voiceFirst },
+  { pixels: 2560 * 1440, normal: { maxBitrate: 8500000, maxFramerate: 30 }, constrained: { maxBitrate: 2400000, maxFramerate: 8 },
+    voiceFirst: { maxBitrate: 450000, maxFramerate: 3 } },
+  { pixels: Infinity, normal: { maxBitrate: 14000000, maxFramerate: 30 }, constrained: { maxBitrate: 3000000, maxFramerate: 6 },
+    voiceFirst: { maxBitrate: 450000, maxFramerate: 2 } },
+];
+const unknownSourceProfile = { normal, constrained, voiceFirst };
+const previewProfile = { normal: previewNormal, constrained: previewConstrained, voiceFirst: previewVoiceFirst };
+
+export function directScreenSize(width: number, height: number) {
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width < 1 || height < 1) return { width: 0, height: 0, scale: 1 };
+  const scale = Math.max(1, Math.max(width, height) / DIRECT_SCREEN_BOUNDS.width, Math.min(width, height) / DIRECT_SCREEN_BOUNDS.height);
+  return { width: Math.floor(width / scale), height: Math.floor(height / scale), scale };
+}
+
+// Only used for browsers whose encoder and capture both ignore the requested
+// frame cap. Draw the authorized desktop into a small canvas at our own pace.
+// No image is serialized or relayed, and the upstream capture is never stopped.
+function createPreviewPacer(source: MediaStreamTrack, fps: number) {
+  const video = document.createElement('video');
+  video.muted = true; video.defaultMuted = true; video.playsInline = true;
+  video.setAttribute('aria-hidden', 'true');
+  video.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;pointer-events:none';
+  const canvas = document.createElement('canvas');
+  canvas.width = SCREEN_PREVIEW.width; canvas.height = SCREEN_PREVIEW.height;
+  const context = canvas.getContext('2d', { alpha: false });
+  if (!context || !canvas.captureStream) throw Error('Screen sampling unavailable');
+  const sampled = canvas.captureStream(SCREEN_PREVIEW.fps).getVideoTracks()[0];
+  if (!sampled) throw Error('Screen sampling unavailable');
+  let firstFrame: (ok: boolean) => void;
+  const ready = new Promise<boolean>((resolve) => { firstFrame = resolve; });
+  const timeout = setTimeout(() => firstFrame(false), 4000);
+  let interval: ReturnType<typeof setInterval>;
+  let rate = 0;
+  let closed = false;
+  function draw() {
+    if (closed || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
+    const scale = Math.min(1, SCREEN_PREVIEW.width / video.videoWidth, SCREEN_PREVIEW.height / video.videoHeight);
+    const width = Math.max(1, Math.floor(video.videoWidth * scale)), height = Math.max(1, Math.floor(video.videoHeight * scale));
+    if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
+    try {
+      context.drawImage(video, 0, 0, width, height);
+      clearTimeout(timeout);
+      firstFrame(true);
+    } catch { firstFrame(false); }
+  }
+  function setRate(next: number) {
+    if (closed || rate === next) return;
+    rate = next;
+    clearInterval(interval);
+    interval = setInterval(draw, Math.ceil(1000 / rate));
+  }
+  function dispose() {
+    closed = true;
+    clearTimeout(timeout); clearInterval(interval);
+    firstFrame(false); video.pause(); video.srcObject = null;
+    video.remove(); sampled.stop();
+  }
+  try {
+    video.srcObject = new MediaStream([source]);
+    document.body.append(video);
+    void video.play().catch(() => firstFrame(false));
+    setRate(fps);
+  } catch (err) { dispose(); throw err; }
+  return { ready, sampled, setRate, dispose, active: false };
+}
 
 function bounded(value: unknown, max: number, min = 0) {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < min) return undefined;
@@ -52,6 +131,7 @@ function sourceStats(source: ScreenSourceStats) {
 export function createDirectScreen(options: ScreenOptions) {
   let pc: RTCPeerConnection | null = null;
   let peerId: string | null = null;
+  let capture: MediaStreamTrack | null = null;
   let track: MediaStreamTrack | null = null;
   let remote: MediaStreamTrack | null = null;
   let sender: RTCRtpSender | null = null;
@@ -77,6 +157,11 @@ export function createDirectScreen(options: ScreenOptions) {
   let remotePressureUntil = 0;
   let pathPressureUntil = 0;
   let profile: typeof normal | null = null;
+  let appliedScale = 0;
+  let captureFps = 0;
+  let previewSample: { at: number, frames: number, cap: number } | null = null;
+  let overCapMs = 0;
+  let pacer: ReturnType<typeof createPreviewPacer> | null = null;
   let reportedFrames = 0;
   let lastProgress = -Infinity;
   let remoteFrames = 0;
@@ -120,12 +205,40 @@ export function createDirectScreen(options: ScreenOptions) {
       .catch(() => { if (pc === connection) fail('negotiation-failed'); });
     return jobs;
   }
+  function encoderSize() {
+    const size = (pacer?.active ? pacer.sampled : track)?.getSettings?.();
+    const width = size?.width || 0, height = size?.height || 0;
+    if (options.profile !== 'preview') return directScreenSize(width, height);
+    const scale = Math.max(1, width / SCREEN_PREVIEW.width, height / SCREEN_PREVIEW.height);
+    return { width: Math.floor(width / scale), height: Math.floor(height / scale), scale };
+  }
+  function desiredLimits(now: number, size: ReturnType<typeof encoderSize>) {
+    const pixels = size.width * size.height;
+    const levels = options.profile === 'preview' ? previewProfile : (pixels && directProfiles.find((p) => pixels <= p.pixels)) || unknownSourceProfile;
+    if (localPressure || now < remotePressureUntil) return levels.voiceFirst;
+    if (now < pathPressureUntil) return levels.constrained;
+    return levels.normal;
+  }
   async function applyLimits(connection: RTCPeerConnection) {
     const out = sender;
     if (!out || pc !== connection) return;
     const now = performance.now();
-    const desired = localPressure || now < remotePressureUntil ? voiceFirst : now < pathPressureUntil ? constrained : normal;
-    if (desired === profile) return;
+    const size = encoderSize();
+    const desired = desiredLimits(now, size);
+    const { scale } = size;
+    pacer?.setRate(desired.maxFramerate);
+    // Some WebKit senders acknowledge maxFramerate but emit at the source rate.
+    // Constrain our preview clone as well; the capture owner can still expand
+    // the original track to full quality without selecting a monitor again.
+    const clone = track;
+    if (clone && clone !== capture && captureFps !== desired.maxFramerate) {
+      captureFps = desired.maxFramerate;
+      try {
+        await clone.applyConstraints({ ...clone.getConstraints(), frameRate: { ideal: captureFps, max: captureFps } });
+      } catch { /* Native sender caps remain active when source constraints are unavailable. */ }
+      if (pc !== connection || track !== clone) return;
+    }
+    if (desired === profile && scale === appliedScale) return;
     // Refresh the transaction ID on retry. Older WebKit versions may reject optional priority/degradation fields.
     for (const enhanced of [true, false]) {
       try {
@@ -134,20 +247,51 @@ export function createDirectScreen(options: ScreenOptions) {
         if (enhanced) params.degradationPreference = 'maintain-resolution';
         for (const encoding of params.encodings) {
           Object.assign(encoding, desired);
+          encoding.scaleResolutionDownBy = scale;
           if (enhanced) {
             encoding.priority = 'low';
             encoding.networkPriority = 'low';
           }
         }
         await out.setParameters(params);
-        if (pc === connection) profile = desired;
+        if (pc === connection) { profile = desired; appliedScale = scale; }
         return;
       } catch { if (pc !== connection) return; }
     }
   }
+  function checkPreviewRate(connection: RTCPeerConnection, frames: number, now: number) {
+    if (options.profile !== 'preview' || !profile || !Number.isSafeInteger(frames)) return;
+    const cap = profile.maxFramerate;
+    const old = previewSample;
+    previewSample = { at: now, frames, cap };
+    const elapsed = old && now - old.at;
+    if (!old || old.cap !== cap || elapsed <= 0 || elapsed > 4500 || frames < old.frames) {
+      overCapMs = 0;
+      return;
+    }
+    overCapMs = frames - old.frames > cap * elapsed / 1000 * 1.35 + 1 ? overCapMs + elapsed : 0;
+    if (overCapMs < 6000) return;
+    const evidence = { badMs: overCapMs };
+    if (pacer) {
+      if (pacer.active) fail('unsupported', evidence);
+      return;
+    }
+    try {
+      const next = createPreviewPacer(track, cap);
+      pacer = next;
+      void next.ready.then((ok) => queue(connection, async () => {
+        if (pacer !== next || switching) return;
+        if (!ok) { fail('unsupported', evidence); return; }
+        next.active = true;
+        previewSample = null; overCapMs = 0; profile = null;
+        await bindTrack(connection);
+      }));
+    } catch { fail('unsupported', evidence); }
+  }
   async function bindTrack(connection: RTCPeerConnection) {
     if (!sender || pc !== connection) return;
-    if (sender.track !== track) await sender.replaceTrack(track);
+    const outgoing = pacer?.active ? pacer.sampled : track;
+    if (sender.track !== outgoing) await sender.replaceTrack(outgoing);
     if (pc === connection) await applyLimits(connection);
   }
   async function describe(connection: RTCPeerConnection, kind: 'offer' | 'answer') {
@@ -237,6 +381,8 @@ export function createDirectScreen(options: ScreenOptions) {
       });
       if (options.publisher) {
         source = sourceStats(outbound); sourceAt = now;
+        checkPreviewRate(connection, frames, now);
+        if (switching || connection !== pc) return;
         if (frames > 0) confirmFrame();
         if (Number.isSafeInteger(frames) && frames > reportedFrames && now - lastProgress >= 3000) {
           send({ kind: 'progress', frames, ...source });
@@ -314,6 +460,7 @@ export function createDirectScreen(options: ScreenOptions) {
   function close() {
     const old = pc;
     pc = null;
+    pacer?.dispose(); pacer = null;
     clearInterval(timer); timer = undefined;
     if (old) {
       old.ontrack = null; old.onicecandidate = null;
@@ -327,6 +474,8 @@ export function createDirectScreen(options: ScreenOptions) {
     }
     sender = null;
     profile = null;
+    previewSample = null;
+    overCapMs = 0;
     description = null;
     haveRemote = false;
     attempt = '';
@@ -385,15 +534,32 @@ export function createDirectScreen(options: ScreenOptions) {
       if (options.publisher) {
         const nonce = crypto.getRandomValues(new Uint32Array(4));
         attempt = Array.from(nonce, (n) => n.toString(16).padStart(8, '0')).join('');
-        sender = connection.addTransceiver('video', { direction: 'sendonly' }).sender;
+        // Bound video before the first packet, even while the sender cannot
+        // yet accept setParameters() during offer/answer negotiation.
+        const init: RTCRtpTransceiverInit = { direction: 'sendonly' };
+        const size = encoderSize();
+        init.sendEncodings = [{ ...desiredLimits(started, size), scaleResolutionDownBy: size.scale }];
+        sender = connection.addTransceiver('video', init).sender;
         void queue(connection, () => describe(connection, 'offer'));
       }
     } catch { fail('unsupported'); }
   }
   function setTrack(next: MediaStreamTrack | null) {
-    if (disposed || !options.publisher || next === track) return Promise.resolve();
+    if (disposed || !options.publisher || next === capture) return Promise.resolve();
+    pacer?.dispose(); pacer = null;
+    if (track && track !== capture) track.stop();
+    capture = next;
     track = next;
-    if (track && 'contentHint' in track) track.contentHint = 'detail';
+    captureFps = 0;
+    previewSample = null;
+    overCapMs = 0;
+    if (next && options.profile === 'preview' && typeof next.clone === 'function') {
+      try { track = next.clone(); } catch { /* Keep native RTP caps if the track cannot be cloned. */ }
+    }
+    if (track && 'contentHint' in track) {
+      if (options.profile !== 'preview') track.contentHint = 'text';
+      if (options.profile === 'preview' || track.contentHint !== 'text') track.contentHint = 'detail';
+    }
     const connection = pc;
     return connection ? queue(connection, () => bindTrack(connection)) : Promise.resolve();
   }
@@ -411,6 +577,8 @@ export function createDirectScreen(options: ScreenOptions) {
       if (disposed) return;
       disposed = true;
       peerId = null;
+      if (track && track !== capture) track.stop();
+      capture = null;
       track = null;
       close();
     },
