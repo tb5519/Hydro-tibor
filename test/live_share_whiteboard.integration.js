@@ -56,8 +56,9 @@ async function login(context, username) {
     assert.equal(result.status(), 302);
 }
 
-async function join(browser, username, onSocket) {
-    const context = await browser.newContext({ viewport: { width: 1340, height: 900 }, locale: 'zh-CN', serviceWorkers: 'block' });
+async function join(browser, username, onSocket, options = {}) {
+    const context = await browser.newContext({ viewport: { width: 1340, height: 900 }, locale: 'zh-CN', serviceWorkers: 'block', ...options.context });
+    if (options.init) await context.addInitScript(options.init, options.device);
     await context.route('**/*', route => {
         const url = new URL(route.request().url());
         if (url.origin === origin && preparedAssets && /^\/[\w.-]+\.(js|css)$/.test(url.pathname)) {
@@ -358,13 +359,21 @@ async function exercise(name) {
 }
 
 let started = false;
-const timer = setTimeout(() => { console.error('Local whiteboard integration timed out'); process.exit(2); }, 200000);
+const timer = setTimeout(() => { console.error('Local whiteboard integration timed out'); process.exit(2); }, 300000);
 process.send = message => {
     if (message === 'ready' && !started) {
         started = true;
         (async () => {
             await accounts();
-            for (const browser of (process.env.BOARD_TEST_BROWSERS || 'chromium,webkit').split(',')) await exercise(browser);
+            for (const name of (process.env.BOARD_TEST_BROWSERS || 'chromium,webkit').split(',')) {
+                if (process.env.BOARD_TEST_CASE !== 'ipad') await exercise(name);
+                if (process.env.BOARD_TEST_CASE === 'existing') continue;
+                const browser = await browserFor(name);
+                try {
+                    await require('./helpers/ipad_board_companion')({ name, browser, domain, join, startAssist,
+                        startFromLauncher, item, tool, draw, write, board });
+                } finally { await browser.close(); }
+            }
         })().then(() => { clearTimeout(timer); process.exit(0); }, error => { console.error(error.stack); process.exit(1); });
     }
     return true;

@@ -55,6 +55,7 @@ async function fixture(t) {
         setTimeout: window.setTimeout, clearTimeout: window.clearTimeout, setInterval: window.setInterval, clearInterval: window.clearInterval,
     };
     const dependencies = {
+        '../lesson/teacher_screen': { createTeacherScreen() { throw new Error('Unexpected desktop sharing'); } },
         './annotation_cache': { clearSessionAnnotations() {} },
         './broadcast_presence': { createBroadcastPresence: () => ({ active: () => false, start() {}, pause() {}, end() {}, dispose() {} }) },
         './share_controls': { createTeacherShareControls: () => ({ update: (state) => controls.push(state), dispose() {} }) },
@@ -66,6 +67,9 @@ async function fixture(t) {
         return module.exports;
     };
     dependencies['../ide/fontSize'] = evaluate(source('../ide/fontSize'));
+    dependencies['../private_teacher_tab'] = evaluate(source('../private_teacher_tab'));
+    dependencies['./whiteboard_session'] = evaluate(source('whiteboard_session'));
+    dependencies['./broadcast_desktop'] = evaluate(source('broadcast_desktop'));
     dependencies['./broadcast_controller'] = evaluate(broadcastCode);
     const cleanup = evaluate(controllerCode).installLiveShare({ enabled: true, canTeach: true, uid: 2,
         socketUrl: '/d/python/live-share/conn', pageGrant: 'page-grant' }, {

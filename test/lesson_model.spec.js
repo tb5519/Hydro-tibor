@@ -446,6 +446,19 @@ describe('durable classroom recovery', () => {
         assert.equal(absent.uid, 11); assert.equal(absent.lesson, null);
     });
 
+    it('a writing iPad preserves the computer media owner, while the original teacher tab can recover', async () => {
+        const room = await model.create(2, 'class-a', { studentUid: 10, tabId: tab(2) }, quiet);
+        const owner = await model.members.findOne({ _id: 2 });
+        for (const previousTeacherTab of ['', 'stale-teacher-tab']) {
+            const result = await runResumeHttp(resumeHttp(2, { tabId: 'tablet-teacher-tab', expectedUid: 2, previousTeacherTab }));
+            assert.equal(result.lesson, null);
+            assert.deepEqual(await model.members.findOne({ _id: 2 }), owner);
+        }
+        const restored = await runResumeHttp(resumeHttp(2, { tabId: 'refreshed-teacher-tab', expectedUid: 2, previousTeacherTab: tab(2) }));
+        assert.equal(restored.lesson._id, room._id);
+        assert.equal((await model.members.findOne({ _id: 2 })).tabId, 'refreshed-teacher-tab');
+    });
+
     it('never grants automatic recovery to an invited learner before their first explicit click', async () => {
         const room = await model.create(2, 'class-a', { studentUid: 10, tabId: tab(2) }, quiet);
         assert.equal(await model.resume(10, 'new-student-tab', quiet), null);

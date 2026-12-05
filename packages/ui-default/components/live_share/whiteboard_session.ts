@@ -5,7 +5,8 @@ interface Room { sessionId: string; connectionId?: string }
 interface Edit { requestId: string; id: string; base: number; item?: WhiteboardItem; imageData?: string }
 
 /** The board follows the logical connection. Its window, scroll position and launcher belong to this tab. */
-export function createShareWhiteboard(send: (message: any) => boolean, randomId: () => string) {
+export function createShareWhiteboard(send: (message: any) => boolean, randomId: () => string,
+  options: { companion?: boolean; onClose?: () => void } = {}) {
   const launch = document.createElement('button');
   launch.type = 'button'; launch.className = 'share-whiteboard-launch';
   launch.dataset.shareWhiteboardLaunch = ''; launch.dataset.liveSharePrivate = '';
@@ -16,6 +17,7 @@ export function createShareWhiteboard(send: (message: any) => boolean, randomId:
   let connection = '';
   let online = false;
   let opened = false;
+  let closingAfterSave = false;
   let disposed = false;
   let editor: Editor | null = null;
   let revision = -1;
@@ -45,7 +47,12 @@ export function createShareWhiteboard(send: (message: any) => boolean, randomId:
   }
   function status() {
     if (!editor || !opened) return;
-    editor.setEditable(!!room && online && revision >= 0 && !syncing);
+    if (closingAfterSave) {
+      editor.setEditable(false);
+      editor.setStatus(online ? '正在保存笔迹，再点退出可放弃未同步的修改' : '等待重连保存笔迹，再点退出可放弃未同步的修改');
+      return;
+    }
+    editor.setEditable(!!room && online && revision >= 0 && (!syncing || !!options.companion));
     editor.setStatus(!online ? '连接中断，正在重连…' : syncing || revision < 0 ? '正在同步演示板…' : notice);
   }
   function showItems() {
@@ -72,14 +79,18 @@ export function createShareWhiteboard(send: (message: any) => boolean, randomId:
   function pump() {
     if (syncing || revision < 0 || waitingEdit || !online) return;
     const change = pending[0];
-    if (!change) { nextImage(); return; }
+    if (!change) {
+      if (closingAfterSave) close();
+      else nextImage();
+      return;
+    }
     if (!sendBoard({ type: 'board:edit', requestId: change.requestId, base: change.base,
       ...(change.item ? { item: change.item } : { removeId: change.id }), ...(change.imageData && { imageData: change.imageData }) })) return;
     waitingEdit = change.requestId;
     editTimer = window.setTimeout(() => { waitingEdit = ''; sync(); }, 8000);
   }
   function changeItem(id: string, item?: WhiteboardItem, imageData?: string) {
-    if (!room || !online || syncing || revision < 0) throw new Error('演示板正在同步，请稍后再试。');
+    if (!room || !online || (syncing && !options.companion) || revision < 0) throw new Error('演示板正在同步，请稍后再试。');
     if (pending.length >= 64) throw new Error('正在保存之前的修改，请稍后再试。');
     const base = item?.version ?? (visibleItems().get(id)?.version || 0);
     if (imageData && item?.imageId) images.set(item.imageId, imageData);
@@ -87,10 +98,15 @@ export function createShareWhiteboard(send: (message: any) => boolean, randomId:
     notice = ''; showItems(); status(); pump();
   }
   function close() {
+    if (options.companion && pending.length && !closingAfterSave) {
+      closingAfterSave = true; editor?.open(); status(); return;
+    }
+    closingAfterSave = false;
     opened = false; importAttempt++; editor?.close();
-    launch.hidden = !room; launch.setAttribute('aria-expanded', 'false');
+    launch.hidden = !!options.companion || !room; launch.setAttribute('aria-expanded', 'false');
     if (!launch.hidden) { positionLauncher(); launch.focus({ preventScroll: true }); }
     if (!pending.length) { clearTimeout(takingSnapshot); syncing = false; }
+    options.onClose?.();
   }
   async function open() {
     if (!room || opened) return;
@@ -103,6 +119,10 @@ export function createShareWhiteboard(send: (message: any) => boolean, randomId:
         editor = mod.createWhiteboardEditor({
           onEdit: (item, imageData) => changeItem(item.id, item, imageData), onRemove: id => changeItem(id),
           imageUrl: id => images.get(id) || '', onClose: close,
+          companion: options.companion,
+          onPenPreview: options.companion ? (strokeId, color, points) => {
+            if (!syncing && revision >= 0) sendBoard({ type: 'board:preview', strokeId, color, points });
+          } : undefined,
         });
         document.body.append(editor.element);
       }
@@ -117,7 +137,7 @@ export function createShareWhiteboard(send: (message: any) => boolean, randomId:
     waitingEdit = ''; waitingImage = ''; syncing = false;
   }
   function reset() {
-    pauseWire(); importAttempt++; opened = false;
+    pauseWire(); importAttempt++; opened = false; closingAfterSave = false;
     editor?.destroy(); editor = null;
     pending = []; images.clear(); failedImages.clear(); saved.clear(); revision = -1;
     room = null; connection = ''; notice = ''; launch.hidden = true;
@@ -136,15 +156,19 @@ export function createShareWhiteboard(send: (message: any) => boolean, randomId:
       // The replacement transport can arrive after its predecessor has retired.
       return;
     }
-    if (!launch.isConnected) document.body.append(launch);
-    launch.hidden = opened && !!editor; positionLauncher();
+    if (!options.companion && !launch.isConnected) document.body.append(launch);
+    launch.hidden = !!options.companion || (opened && !!editor); positionLauncher();
     if (opened && editor) { if (!wasAttached) editor.open(); editor.element.hidden = false; }
     if (opened && !editor) { opened = false; void open(); }
     else { status(); sync(); }
   }
   function receive(message: any) {
     if (!room || message.sessionId !== room.sessionId || (message.connectionId && message.connectionId !== connection)) return;
-    if (message.type === 'board:state') {
+    if (message.type === 'board:preview') {
+      if (opened && !saved.has(message.strokeId) && !pending.some(edit => edit.id === message.strokeId)) {
+        editor?.setPenPreview(message.strokeId, message.color, message.points);
+      }
+    } else if (message.type === 'board:state') {
       if (!Number.isSafeInteger(message.revision) || message.revision < revision || !Array.isArray(message.items)) return;
       clearTimeout(takingSnapshot); syncing = false; revision = message.revision; saved.clear();
       for (const item of message.items) saved.set(item.id, item);
@@ -185,6 +209,14 @@ export function createShareWhiteboard(send: (message: any) => boolean, randomId:
         failedImages.add(waitingImage); waitingImage = ''; notice = message.message || '图片暂时无法加载'; status(); nextImage();
       } else if (message.operation === 'board:edit' && pending[0]?.requestId === message.requestId) {
         clearTimeout(editTimer); waitingEdit = '';
+        // A direction switch replaces the transport but retains this board and its edits.
+        // The next snapshot acknowledges or replays the pending stroke on the new transport.
+        if (message.code === 'STALE_SESSION') {
+          sync(); return;
+        }
+        if (message.code === 'UNAVAILABLE') {
+          syncing = true; status(); clearTimeout(takingSnapshot); takingSnapshot = window.setTimeout(sync, 1500); return;
+        }
         if (message.code === 'RATE_LIMIT' || message.code === 'BACKPRESSURE') {
           waitingEdit = message.requestId; editTimer = window.setTimeout(() => { waitingEdit = ''; pump(); }, 1500); return;
         }
@@ -193,6 +225,9 @@ export function createShareWhiteboard(send: (message: any) => boolean, randomId:
         if (!saved.has(id)) images.delete(id);
         notice = message.message || '未能保存这项修改'; showItems(); sync();
       } else if (message.operation === 'board:sync') {
+        if (options.companion && revision >= 0 && (message.code === 'STALE_SESSION' || message.code === 'UNAVAILABLE')) {
+          clearTimeout(takingSnapshot); syncing = true; status(); takingSnapshot = window.setTimeout(sync, 1500); return;
+        }
         clearTimeout(takingSnapshot); syncing = false; revision = -1;
         editor?.setEditable(false); editor?.setStatus(message.message || '演示板暂时无法同步');
         if (opened) takingSnapshot = window.setTimeout(sync, 6000);
@@ -229,7 +264,7 @@ export function createShareWhiteboard(send: (message: any) => boolean, randomId:
   window.addEventListener('resize', positionLauncher); window.visualViewport?.addEventListener('resize', positionLauncher);
   document.addEventListener('visibilitychange', refreshOnReturn);
   return {
-    bind, receive, end: (key: string) => { if (key === connection) reset(); },
+    bind, open, isOpen: () => opened, receive, end: (key: string) => { if (key === connection) reset(); },
     destroy() {
       disposed = true; reset(); launch.remove();
       window.removeEventListener('resize', positionLauncher);

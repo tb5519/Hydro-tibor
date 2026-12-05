@@ -132,6 +132,7 @@ async function fixture(t, options = {}) {
         setTimeout: window.setTimeout, clearTimeout: window.clearTimeout, setInterval: window.setInterval, clearInterval: window.clearInterval,
         require(name) {
             if (name === '../private_teacher_tab') return { isPrivateTeacherTab: () => !!options.privateTeacherTab };
+            if (name === '../live_share/ipad') return { isIPad: () => !!options.ipad };
             if (name === './media') return { mountLessonMedia() { throw Error('A media factory is required in this test'); } };
             throw Error(`Unexpected import ${name}`);
         },
@@ -226,6 +227,14 @@ it('a stored lesson hint cannot auto-join a learner who has never accepted the i
         savedHint: { lessonId: row._id, apiUrl: '/d/C0001/lesson', socketUrl: '/d/C0001/lesson/conn', mode: 'broadcast' } });
     assert.equal(f.mediaStarts, 0); assert.equal(f.desktopReservations.length, 0); assert.equal(f.sockets.length, 0);
     assert.equal(f.document.querySelector('.lesson-reminder').open, true);
+});
+
+it('a fresh writing iPad never auto-enters an existing teacher media call', async t => {
+    const row = makeLesson({ status: 'active', teacherJoined: true });
+    const page = await fixture(t, { ipad: true, lessons: [row], resumeLessonId: row._id });
+    const request = page.requests.find(item => item.url.endsWith('/resume'));
+    assert.equal(request.body.previousTeacherTab, '');
+    assert.equal(page.mediaStarts, 0); assert.equal(page.sockets.length, 0);
 });
 
 it('a connection recovers after more than six transient failures without reopening devices or clearing sharing', async t => {

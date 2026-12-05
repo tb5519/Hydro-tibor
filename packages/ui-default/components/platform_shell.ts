@@ -1,4 +1,5 @@
 import { installPersistentTeacherAssistant } from './teacher_assistant';
+import { startBoardCompanion } from './live_share/board_companion_entry';
 
 /** Keep future camera/RTC tracks here alongside voice, never in page loaders. */
 export async function installPlatformCommunications() {
@@ -12,6 +13,7 @@ export async function installPlatformCommunications() {
   };
   async function start(context: any) {
     if (!context || ended) return;
+    startBoardCompanion(context);
     const jobs: Promise<unknown>[] = [];
     const once = (name: string, load: () => Promise<unknown>) => {
       if (started.has(name) || !context[name]?.enabled) return;

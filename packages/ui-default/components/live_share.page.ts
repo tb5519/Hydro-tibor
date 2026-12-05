@@ -1,4 +1,5 @@
 import { AutoloadPage } from 'vj/misc/Page';
+import { startBoardCompanion } from './live_share/board_companion_entry';
 
 // Presence is light; recording, replay and collaborative editors load only for
 // the two participants of an active session.
@@ -16,6 +17,7 @@ export default new AutoloadPage('liveShare', null, () => {
     loadBroadcastAdapters: () => import(/* webpackChunkName: "teacher-broadcast" */ './live_share/broadcast_adapters'),
     loadDrawing: () => import(/* webpackChunkName: "live-share-drawing" */ './live_share/drawing'),
   };
+  startBoardCompanion(UiContext);
   if (!UiContext.liveShare?.enabled || window.top !== window) return;
   import(/* webpackChunkName: "live-share-controls" */ './live_share/controller').then(({ installLiveShare }) => installLiveShare(UiContext.liveShare))
     .catch((error) => console.warn('Unable to start classroom sharing', error));

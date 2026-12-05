@@ -150,7 +150,16 @@ export function installLiveShare(config: LiveShareConfig, options: {
   const whiteboard = createShareWhiteboard(send, randomId);
   function updateWhiteboard() {
     const room = broadcast?.currentRoom;
-    whiteboard.bind(viewing || source || (room?.mode === 'desktop' ? null : room) || null, ready);
+    const primary = viewing || source || (room?.mode === 'desktop' ? null : room) || null;
+    whiteboard.bind(primary, ready);
+    if (config.canTeach) {
+      const key = primary?.connectionId || primary?.sessionId || '';
+      if ((document.documentElement.dataset.primaryWhiteboard || '') !== key) {
+        if (key) document.documentElement.dataset.primaryWhiteboard = key;
+        else delete document.documentElement.dataset.primaryWhiteboard;
+        window.dispatchEvent(new Event('onebyone:primary-board-change'));
+      }
+    }
   }
   let bufferedBytes = 0;
   function on(target: EventTarget, event: string, callback: any, opts?: AddEventListenerOptions) {

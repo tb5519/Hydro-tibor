@@ -1,4 +1,5 @@
 import { isPrivateTeacherTab } from '../private_teacher_tab';
+import { isIPad } from '../live_share/ipad';
 import { mountLessonMedia, type LessonDesktopReservation } from './media';
 
 export interface Lesson {
@@ -261,7 +262,7 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
   }
   function rememberActive() {
     if (active && !readHint()?.pending) writeHint({ lessonId: active._id, apiUrl: config.apiUrl,
-      socketUrl: config.socketUrl, mode: currentMode });
+      socketUrl: config.socketUrl, mode: currentMode, tabId });
   }
   function errorCode(cause: any) { return typeof cause?.code === 'string' ? cause.code : ''; }
 
@@ -746,7 +747,10 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
       const resumeUrl = safeRoute(config.resumeUrl || `${config.apiUrl}/resume`, 'lesson/resume');
       if (!resumeUrl) throw new Error('课堂恢复地址无效。');
       const startedAt = now();
-      const result = await api({ expectedUid: config.uid, promptStudent: !active }, resumeUrl);
+      // A second iPad login must not claim the computer's media seat. The
+      // server verifies the previous owner before it makes any recovery writes.
+      const result = await api({ expectedUid: config.uid, promptStudent: !active,
+        ...(isIPad() && { previousTeacherTab: active ? tabId : hint?.tabId || '' }) }, resumeUrl);
       if (disposed || recoveryPaused || version !== generation) return;
       if (revision !== dataRevision) { recoveryQueued = true; return; }
       if (result.uid !== config.uid) { dispose(); return; }
@@ -762,7 +766,9 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
         || socketUrl !== `${apiUrl}/conn`) throw new Error('课堂恢复信息无效。');
       const serverNow = +new Date(result.serverNow);
       if (Number.isFinite(serverNow)) skew = serverNow - (startedAt + now()) / 2;
-      if (!active && lesson.studentUid === config.uid) {
+      // A fresh iPad can be this teacher's writing pad. Only recover teacher
+      // media automatically on the iPad that actually joined this lesson.
+      if (!active && (lesson.studentUid === config.uid || (isIPad() && hint?.lessonId !== lesson._id))) {
         replaceLesson({ ...lesson, apiUrl, socketUrl });
         return;
       }

@@ -35,7 +35,7 @@ const rooms = [
     { _id: 'system', workspaceId: 'tang', domainType: 'oj' },
 ];
 const ws = {
-    LEGACY_WORKSPACE_ID: 'tang', isPlatformAdmin: (uid) => uid === 99,
+    LEGACY_WORKSPACE_ID: 'tang', isEnabled: () => true, isLegacyOwner: () => false, isPlatformAdmin: (uid) => uid === 99,
     resolveDomainWorkspaceId: (domain) => domain.workspaceId || 'tang',
     get: async (id) => ({ _id: id, status: id === 'disabled' ? 'disabled' : 'active' }),
     getDomains: async (id) => rooms.filter((room) => room.workspaceId === id),
@@ -53,6 +53,9 @@ before(async () => {
     memberships = database.collection('domain.user'); accounts = database.collection('user');
     workspaceStudents = database.collection('workspace.student'); workspaceMembers = database.collection('workspace.member');
     ws.collStudent = workspaceStudents;
+    ws.collMember = workspaceMembers;
+    ws.coll = database.collection('workspace');
+    await ws.coll.insertMany(['a', 'b'].map(_id => ({ _id, status: 'active' })));
     const db = { collection: (name) => database.collection(name), ensureIndexes: (coll, ...indexes) => coll.createIndexes(indexes) };
     model = load('packages/hydrooj/src/model/live_share.ts', {
         '../lib/live_share': protocol, '../service/db': db, './builtin': { PERM, PRIV, BUILTIN_ROLES: { default: 1n, teacher: 3n } },
@@ -74,6 +77,7 @@ before(async () => {
     });
     const board = load('packages/hydrooj/src/model/share_board.ts', { './live_share': model, '../lib/live_share': protocol });
     handlerDependencies = {
+        '../model/domain': { collUser: memberships },
         '../lib/share_board': boardProtocol, '../model/share_board': board,
         '../lib/live_share': protocol, '../model/live_share': model, '../model/workspace': ws, '../model/builtin': { PERM, PRIV },
         '../lib/teacher_broadcast': broadcastProtocol, '../model/teacher_broadcast': broadcasts,
@@ -1971,6 +1975,114 @@ describe('shared lesson board', () => {
         const started = teacher.sent.find(m => m.type === (group ? 'broadcast:started' : 'started'));
         return { teacher, learner, peer, sessionId: started.sessionId };
     }
+
+    function tablet(uid) {
+        const sent = [], closed = [];
+        let tick;
+        const instance = Object.assign(new handlers.BoardCompanionConnectionHandler(), {
+            user: { _id: uid, hasPriv: priv => priv === PRIV.PRIV_USER_PROFILE }, domain: rooms[4], session: { _id: `login-${uid}` },
+            request: { host: 'school.test', headers: { origin: 'https://school.test' } },
+            ctx: { interval(fn) { tick = fn; } }, conn: { bufferedAmount: 0 },
+            checkPriv() {}, limitRate: async () => {}, send: message => sent.push(message), close: code => closed.push(code),
+        });
+        busListeners.push({ onShareEvent: event => instance.onBoardEvent(event), get outgoing() { return instance.queue; } });
+        return { instance, sent, closed, tick: async () => { tick(); await instance.queue; } };
+    }
+
+    it('exposes a per-login companion entry on an iPad landing outside the teacher’s active domain only for staff', async () => {
+        const page = uid => ({
+            user: { _id: uid, hasPriv: priv => priv === PRIV.PRIV_USER_PROFILE }, domain: rooms[4], session: { _id: `login-${uid}` },
+            UiContext: {}, request: { method: 'GET', originalPath: '/', headers: { 'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X)' } },
+            context: { request: { querystring: '' } }, response: { status: 200, template: 'domain_main.html' },
+            url: name => name === 'board_companion_conn' ? '/live-share/board-companion' : '/live-share/conn',
+        });
+        const teacher = page(2); await handlers.injectLiveShare(teacher);
+        assert.equal(teacher.UiContext.boardCompanionUrl, '/live-share/board-companion');
+        assert.match(teacher.UiContext.boardCompanionLogin, /^[0-9a-f]{20}$/);
+        const later = page(2); later.session._id += '-relogin'; await handlers.injectLiveShare(later);
+        assert.notEqual(later.UiContext.boardCompanionLogin, teacher.UiContext.boardCompanionLogin);
+        const student = page(10); await handlers.injectLiveShare(student);
+        assert.equal(student.UiContext.boardCompanionUrl, undefined);
+        const sudo = page(2); sudo.session.sudoUid = 3; await handlers.injectLiveShare(sudo);
+        assert.equal(sudo.UiContext.boardCompanionUrl, undefined);
+    });
+
+    it('offers only the signed-in teacher’s active board across domains and keeps an idle tablet separate from the class', async () => {
+        const pad = tablet(2); await pad.instance.prepare();
+        assert.equal(pad.sent.at(-1).room, null);
+        await assert.rejects(tablet(10).instance.prepare(), errorCode('FORBIDDEN'));
+        const { teacher, learner, sessionId } = await start();
+        await pad.tick();
+        assert.equal(pad.sent.at(-1).room.sessionId, sessionId);
+        assert.equal(pad.sent.at(-1).joined, false);
+        const other = tablet(3); await other.instance.prepare(); assert.equal(other.sent.at(-1).room, null);
+        const sync = { type: 'board:sync', sessionId };
+        await pad.instance.message(sync); assert.equal(pad.sent.at(-1).code, 'FORBIDDEN');
+        await other.instance.message({ type: 'companion:join', connectionId: sessionId });
+        assert.equal(other.sent.at(-1).joined, false);
+        await other.instance.message(sync); assert.equal(other.sent.at(-1).code, 'FORBIDDEN');
+        await pad.instance.message({ type: 'companion:join', connectionId: sessionId });
+        assert.equal(pad.sent.at(-1).joined, true);
+        assert.equal(await model.presence.countDocuments({ uid: 2 }), 1);
+        await pad.instance.message({ type: 'stop', sessionId }); assert.equal(pad.sent.at(-1).code, 'INVALID_BOARD');
+
+        const stroke = { type: 'board:preview', sessionId, strokeId: 'ipad-pencil-trace', color: '#111111', points: [[4, 7], [9, 20]] };
+        await teacher.instance.message(stroke); assert.equal(teacher.sent.at(-1).code, 'INVALID_BOARD');
+        await pad.instance.message({ ...stroke, points: Array(129).fill([0, 0]) }); assert.equal(pad.sent.at(-1).code, 'INVALID_BOARD');
+        await pad.instance.message(stroke); await settle();
+        assert.ok(learner.sent.some(m => m.type === 'board:preview' && m.strokeId === stroke.strokeId));
+        assert.ok(teacher.sent.some(m => m.type === 'board:preview' && m.strokeId === stroke.strokeId));
+        assert.equal(await model.boards.countDocuments({ _id: sessionId }), 0, 'Live pencil movement is transient');
+        await pad.instance.message({ type: 'board:edit', sessionId, requestId: 'ipad-edit-one', base: 0, item: item('from-the-ipad') });
+        await settle(); assert.equal(learner.sent.at(-1).item.id, 'from-the-ipad');
+        await learner.instance.message({ type: 'board:edit', sessionId, requestId: 'pupil-edit-one', base: 0, item: item('from-the-child') });
+        await settle(); assert.equal(pad.sent.at(-1).item.id, 'from-the-child');
+        assert.ok(!other.sent.some(m => m.item || m.type === 'board:preview'));
+        await teacher.instance.message({ type: 'switch', sessionId, mode: 'broadcast', requestId: 'ipad-switch-class' });
+        await settle(); // No periodic tablet discovery; the authoritative switch is pushed.
+        const switched = pad.sent.at(-1);
+        assert.equal(switched.joined, true); assert.equal(switched.room.connectionId, sessionId);
+        assert.notEqual(switched.room.sessionId, sessionId);
+        await pad.instance.message({ type: 'board:sync', sessionId: switched.room.sessionId });
+        assert.equal(pad.sent.at(-1).items.length, 2);
+        await teacher.instance.message({ type: 'broadcast:stop', sessionId: switched.room.sessionId }); await settle(); await pad.tick();
+        assert.equal(pad.sent.at(-1).room, null); assert.equal(pad.sent.at(-1).joined, false);
+    });
+
+    it('returns the replacement transport before rejecting an in-flight tablet edit after a mode switch', async () => {
+        const { teacher, sessionId } = await start();
+        const pad = tablet(2); await pad.instance.prepare();
+        await pad.instance.message({ type: 'companion:join', connectionId: sessionId });
+        // Simulate transport notifications lost across workers; the tablet still has its original binding.
+        busListeners.pop();
+        await teacher.instance.message({ type: 'switch', sessionId, mode: 'broadcast', requestId: 'race-with-tablet' });
+        await settle();
+        const edit = { type: 'board:edit', sessionId, requestId: 'racing-pencil-edit', base: 0, item: item('racing-tablet-item') };
+        await pad.instance.message(edit);
+        const [replacement, retry] = pad.sent.slice(-2);
+        assert.equal(replacement.type, 'companion:status'); assert.equal(replacement.joined, true);
+        assert.equal(replacement.room.connectionId, sessionId); assert.notEqual(replacement.room.sessionId, sessionId);
+        assert.equal(retry.code, 'STALE_SESSION');
+        await pad.instance.message({ ...edit, sessionId: replacement.room.sessionId });
+        await settle();
+        const updates = teacher.sent.filter(m => m.type === 'board:changed' && m.requestId === edit.requestId);
+        assert.equal(updates.length, 1); assert.equal(updates[0].item.id, edit.item.id);
+    });
+
+    it('rechecks a tablet login without ending or taking over the computer lesson', async () => {
+        const { teacher, sessionId } = await start();
+        const pad = tablet(2);
+        const login = 'independent-ipad-login';
+        logins.set(login, { ...logins.get('login-2') }); pad.instance.session._id = login;
+        await pad.instance.prepare();
+        await pad.instance.message({ type: 'companion:join', connectionId: sessionId });
+        logins.delete(login);
+        await pad.instance.message({ type: 'board:sync', sessionId });
+        assert.ok(pad.closed.includes(4003));
+        assert.equal((await model.sessions.findOne({ _id: sessionId })).active, true);
+        await teacher.instance.message({ type: 'board:sync', sessionId });
+        assert.equal(teacher.sent.at(-1).type, 'board:state');
+    });
 
     it('retains both writers across direction changes, serving pasted pixels only to active participants on demand', async () => {
         const { teacher, learner, peer, sessionId } = await start(true);

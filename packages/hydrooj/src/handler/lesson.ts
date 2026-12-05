@@ -1,7 +1,7 @@
 import { hostname } from 'os';
 import { BSON } from 'mongodb';
 import type { Context } from '../context';
-import { LessonError, LESSON_MAX_MESSAGE_BYTES, LESSON_MEDIA_MAX_AGE_MS, LESSON_NOTIFICATION_MAX_MESSAGE_BYTES,
+import { LessonError, lessonId, LESSON_MAX_MESSAGE_BYTES, LESSON_MEDIA_MAX_AGE_MS, LESSON_NOTIFICATION_MAX_MESSAGE_BYTES,
     type LessonAudioDiagnostics, type LessonEndpointReport, type LessonQualityEvidence,
     LessonRateLimit, screenFallbackDiagnostics, type ScreenFallbackReason, type ScreenPublisher, validateLessonMessage, validateLessonNotificationMessage } from '../lib/lesson';
 import { checkShareOrigin, LiveShareError } from '../lib/live_share';
@@ -143,7 +143,8 @@ export class LessonResumeHandler extends Handler {
     async post() {
         const body = this.request.body;
         if (!body || typeof body !== 'object' || Array.isArray(body)
-            || Object.keys(body).some((key) => !['tabId', 'expectedUid', 'promptStudent'].includes(key))) {
+            || Object.keys(body).some((key) => !['tabId', 'expectedUid', 'promptStudent', 'previousTeacherTab'].includes(key))
+            || (body.previousTeacherTab !== undefined && body.previousTeacherTab !== '' && !lessonId(body.previousTeacherTab))) {
             throw new LessonError('INVALID_MESSAGE', '课堂恢复请求格式不正确。');
         }
         const uid = this.user._id;
@@ -157,7 +158,7 @@ export class LessonResumeHandler extends Handler {
             try { allowed = login && login.uid === uid && !login.sudoUid && +login.expireAt > Date.now()
                 && (BigInt(login.scope ?? PERM.PERM_ALL) & permission) === permission; } catch { /* Fail closed. */ }
             if (!allowed) throw new LessonError('FORBIDDEN', '登录或课堂权限已失效，请重新登录。');
-        }, body.promptStudent === true);
+        }, body.promptStudent === true, body.previousTeacherTab);
         this.response.body = { uid, lesson: restored, ...(restored ? {
             apiUrl: this.url('lesson', { domainId: restored.domainId }),
             socketUrl: this.url('lesson_conn', { domainId: restored.domainId }),

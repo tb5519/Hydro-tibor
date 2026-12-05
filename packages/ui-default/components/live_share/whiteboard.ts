@@ -18,6 +18,8 @@ interface BoardActions {
   imageUrl(id: string): string;
   onClose?(): void;
   personal?: boolean;
+  companion?: boolean;
+  onPenPreview?(strokeId: string, color: string, points: Point[]): void;
 }
 type Point = [number, number];
 type Tool = 'select' | 'stroke' | 'rect' | 'ellipse' | 'text';
@@ -86,16 +88,19 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
     const b = make('button', 'obo-board__button'); b.type = 'button'; b.title = label; b.setAttribute('aria-label', label);
     b.append(icon(key)); b.addEventListener('click', fn); return b;
   };
-  const element = make('section', 'obo-board'); element.hidden = true;
+  const element = make('section', actions.companion ? 'obo-board obo-board--companion' : 'obo-board'); element.hidden = true;
   element.dataset.liveSharePrivate = ''; element.dataset.liveShareUi = ''; element.dataset.whiteboard = '';
   element.setAttribute('role', 'dialog'); element.setAttribute('aria-label', actions.personal ? '个人演示板' : '协作演示板');
   const header = make('div', 'obo-board__header');
-  const drag = make('div', 'obo-board__handle'); drag.tabIndex = 0; drag.dataset.boardDrag = '';
-  drag.setAttribute('aria-label', '移动演示板窗口'); drag.title = '拖动窗口，或使用方向键移动';
+  const drag = make('div', 'obo-board__handle');
+  if (!actions.companion) {
+    drag.tabIndex = 0; drag.dataset.boardDrag = '';
+    drag.setAttribute('aria-label', '移动演示板窗口'); drag.title = '拖动窗口，或使用方向键移动';
+  }
   const mark = make('span', 'obo-board__mark'); mark.append(icon('board'));
   drag.append(mark, make('strong', 'obo-board__title', actions.personal ? '个人演示板' : '演示板'));
   const status = make('span', 'obo-board__status'); status.setAttribute('role', 'status');
-  const closeButton = button('close', '收起演示板', () => { close(); actions.onClose?.(); });
+  const closeButton = button('close', actions.companion ? '退出手写板' : '收起演示板', () => { close(); actions.onClose?.(); });
   header.append(drag, status, closeButton);
   const toolbar = make('div', 'obo-board__toolbar'); toolbar.setAttribute('role', 'group'); toolbar.setAttribute('aria-label', '演示板工具');
   const tools = new Map<Tool, HTMLButtonElement>();
@@ -119,7 +124,7 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
   surface.setAttribute('aria-label', '演示板，上下滚动可延伸');
   const world = make('div', 'obo-board__world'); surface.append(world);
   const footer = make('div', 'obo-board__footer');
-  const help = make('span', 'obo-board__help', '上下滚动可延伸 · 可直接粘贴图片');
+  const help = make('span', 'obo-board__help', actions.companion ? '用笔书写 · 切到「选择」可上下拖动画布' : '上下滚动可延伸 · 可直接粘贴图片');
   const locate = button('focus', '定位最近内容', () => {
     const item = (lastEdited && items.get(lastEdited)) || activeItem();
     panTo(item ? item.y + item.height / 2 - surface.clientHeight / zoom / 2 : 0);
@@ -128,6 +133,7 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
   element.append(header, toolbar, surface, footer, fileInput);
   let items = new Map<string, WhiteboardItem>();
   const nodes = new Map<string, HTMLElement>();
+  const previews = new Map<string, { node: HTMLElement; timeout: number }>();
   let selected = ''; let lastEdited = ''; let zoom = 1; let top = 0; let editable = true; let destroyed = false;
   let typing: { node: HTMLTextAreaElement; item: WhiteboardItem } | null = null;
   let draft: HTMLElement | null = null; let previousFocus: HTMLElement | null = null;
@@ -136,6 +142,7 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
   type Gesture = { id: number; kind: 'pan' | 'move' | 'resize' | 'draw'; start: Point; screenY: number; originalTop: number;
     item?: WhiteboardItem; points: Point[]; last: Point; client: Point; moved: boolean };
   let gesture: Gesture | null = null; let frame = 0;
+  let usingPencil = false;
   const activeItem = () => selected ? items.get(selected) : undefined;
   const id = () => Array.from(crypto.getRandomValues(new Uint32Array(4)), x => x.toString(16).padStart(8, '0')).join('');
   const coord = (v: number) => Math.round(clamp(v, -yLimit, yLimit));
@@ -146,8 +153,10 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
   function layout() {
     if (destroyed || element.hidden) return;
     const v = win.visualViewport; const width = v?.width || win.innerWidth; const height = v?.height || win.innerHeight;
-    element.style.left = `${(v?.offsetLeft || 0) + 8 + leftRatio * Math.max(0, width - element.offsetWidth - 16)}px`;
-    element.style.top = `${(v?.offsetTop || 0) + 8 + topRatio * Math.max(0, height - element.offsetHeight - 16)}px`;
+    if (!actions.companion) {
+      element.style.left = `${(v?.offsetLeft || 0) + 8 + leftRatio * Math.max(0, width - element.offsetWidth - 16)}px`;
+      element.style.top = `${(v?.offsetTop || 0) + 8 + topRatio * Math.max(0, height - element.offsetHeight - 16)}px`;
+    }
     zoom = Math.max(0.1, surface.clientWidth / worldWidth); panTo(top);
   }
   function position(left: number, vertical: number) {
@@ -209,6 +218,26 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
     }
     return n;
   }
+  function clearPenPreview(key: string) {
+    const old = previews.get(key);
+    if (!old) return;
+    win.clearTimeout(old.timeout); old.node.remove(); previews.delete(key);
+  }
+  function strokeBox(points: Point[]) {
+    const xs = points.map(p => p[0]), ys = points.map(p => p[1]);
+    const x = Math.min(...xs), y = Math.min(...ys);
+    return { x, y, width: Math.max(1, Math.max(...xs) - x), height: Math.max(1, Math.max(...ys) - y),
+      points: points.map(([px, py]): Point => [px - x, py - y]) };
+  }
+  function setPenPreview(key: string, colorValue: string, points: Point[]) {
+    clearPenPreview(key);
+    if (destroyed || element.hidden || !points.length || items.has(key) || gesture?.item?.id === key) return;
+    const node = paint({ id: key, kind: 'stroke', ...strokeBox(points), color: colorValue });
+    delete node.dataset.boardItem;
+    node.dataset.boardPreview = key; node.classList.add('is-preview');
+    world.append(node);
+    previews.set(key, { node, timeout: win.setTimeout(() => clearPenPreview(key), 3500) });
+  }
   function setItems(next: WhiteboardItem[]) {
     if (destroyed) return;
     const seen = new Map(next.map(i => [i.id, i]));
@@ -216,6 +245,7 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
       if (!seen.has(key)) { n.remove(); nodes.delete(key); }
     }
     for (const i of next) {
+      clearPenPreview(i.id);
       const previous = items.get(i.id); const old = nodes.get(i.id);
       // Reconcile image placeholders when a separately requested bitmap arrives.
       const imageReady = i.kind === 'image' && old && !old.querySelector('img') && actions.imageUrl(i.imageId!);
@@ -283,11 +313,7 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
   };
   function drawBox(g: Gesture): WhiteboardItem {
     const item = g.item!;
-    if (item.kind === 'stroke') {
-      const xs = g.points.map(p => p[0]), ys = g.points.map(p => p[1]);
-      const x = Math.min(...xs), y = Math.min(...ys);
-      return { ...item, x, y, width: Math.max(1, Math.max(...xs) - x), height: Math.max(1, Math.max(...ys) - y), points: g.points.map(p => [p[0]-x, p[1]-y]) };
-    }
+    if (item.kind === 'stroke') return { ...item, ...strokeBox(g.points) };
     return { ...item, x: Math.min(g.start[0], g.last[0]), y: Math.min(g.start[1], g.last[1]),
       width: Math.max(1, Math.abs(g.start[0] - g.last[0])), height: Math.max(1, Math.abs(g.start[1] - g.last[1])) };
   }
@@ -297,6 +323,17 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
     if (draft && gesture.kind !== 'draw') { styleBox(draft, item); return; }
     const latest = paint(item); latest.classList.add('is-preview');
     if (draft) draft.replaceWith(latest); else world.append(latest); draft = latest;
+  }
+  let previewAt = -Infinity;
+  let previewStroke = '';
+  function publishPenPreview() {
+    const g = gesture;
+    if (!actions.onPenPreview || g?.kind !== 'draw' || g.item?.kind !== 'stroke' || !g.moved
+      || win.performance.now() - previewAt < 130) return;
+    previewAt = win.performance.now(); previewStroke = g.item.id;
+    const count = Math.min(g.points.length, 128);
+    const points = count < 128 ? g.points : Array.from({ length: count }, (_, i) => g.points[Math.round(i * (g.points.length - 1) / (count - 1))]);
+    actions.onPenPreview(g.item.id, g.item.color!, points);
   }
   function track(client: Point) {
     const g = gesture; if (!g) return;
@@ -318,14 +355,22 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
     const bounds = surface.getBoundingClientRect(); const y = g.client[1];
     const speed = y < bounds.top + 18 ? -Math.min(12, (bounds.top+18-y)/2) : y > bounds.bottom-18 ? Math.min(12, (y-bounds.bottom+18)/2) : 0;
     if (speed && g.moved) { panTo(top + speed / zoom); track(g.client); frame = win.requestAnimationFrame(nextFrame); }
-    preview();
+    preview(); publishPenPreview();
   }
-  function cancelGesture() {
+  function cancelGesture(clearPreview = true) {
     const g = gesture; gesture = null; win.cancelAnimationFrame(frame); frame = 0;
+    if (clearPreview && previewStroke && g?.item) actions.onPenPreview?.(previewStroke, g.item.color!, []);
+    previewStroke = '';
     draft?.remove(); draft = null; if (g?.item) nodes.get(g.item.id)?.removeAttribute('hidden');
     if (g && surface.hasPointerCapture(g.id)) surface.releasePointerCapture(g.id);
   }
   surface.addEventListener('pointerdown', ev => {
+    if (actions.companion && ev.pointerType === 'pen') {
+      // A palm can land before the Pencil. Only commit the pen's stroke.
+      if (!usingPencil && gesture) cancelGesture();
+      usingPencil = true;
+    }
+    if (actions.companion && usingPencil && ev.pointerType === 'touch' && tool === 'stroke') return;
     if (gesture || ev.button !== 0 || !ev.isPrimary || ev.target === typing?.node) return;
     const target = ev.target as Element; finishText(); surface.focus({ preventScroll: true });
     const p = worldPoint(ev.clientX, ev.clientY); const obj = target.closest<HTMLElement>('[data-board-item]');
@@ -346,6 +391,9 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
   });
   surface.addEventListener('pointermove', ev => {
     if (!gesture || gesture.id !== ev.pointerId) return;
+    if (ev.pointerType === 'pen' && gesture.kind === 'draw' && gesture.item?.kind === 'stroke') {
+      for (const sample of ev.getCoalescedEvents?.() || []) track([sample.clientX, sample.clientY]);
+    }
     track([ev.clientX, ev.clientY]);
     if (gesture.moved && gesture.item) nodes.get(gesture.item.id)?.setAttribute('hidden', '');
     if ((gesture.moved || gesture.kind === 'draw') && !frame) frame = win.requestAnimationFrame(nextFrame);
@@ -356,7 +404,7 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
     let result: WhiteboardItem | undefined;
     if (editable && g.kind === 'draw' && (g.moved || g.item?.kind === 'stroke')) result = drawBox(g);
     else if (editable && (g.kind === 'move' || g.kind === 'resize') && g.moved && items.has(g.item!.id)) result = selectedBox(g);
-    cancelGesture(); if (result) submit(() => actions.onEdit(result!));
+    cancelGesture(!result); if (result) submit(() => actions.onEdit(result!));
   });
   const pointerCancel = (ev: PointerEvent) => { if (gesture?.id === ev.pointerId) cancelGesture(); };
   surface.addEventListener('pointercancel', pointerCancel); surface.addEventListener('lostpointercapture', pointerCancel);
@@ -371,7 +419,7 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
     panTo(top + ev.deltaY * (ev.deltaMode === 1 ? 20 : ev.deltaMode === 2 ? surface.clientHeight : 1) / zoom);
   }, { passive: false });
   drag.addEventListener('pointerdown', ev => {
-    if (ev.button !== 0 || !ev.isPrimary) return;
+    if (actions.companion || ev.button !== 0 || !ev.isPrimary) return;
     const box = element.getBoundingClientRect(); positionDrag = { id: ev.pointerId, x: ev.clientX, y: ev.clientY, left: box.left, top: box.top };
     ev.preventDefault(); drag.setPointerCapture(ev.pointerId);
   });
@@ -425,19 +473,21 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
   function close() {
     if (element.hidden) return;
     finishText(); cancelGesture(); positionDrag = null; element.hidden = true;
+    for (const key of previews.keys()) clearPenPreview(key);
     if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true }); previousFocus = null;
   }
   win.addEventListener('resize', layout); win.visualViewport?.addEventListener('resize', layout); win.visualViewport?.addEventListener('scroll', layout);
-  choose('select'); element.dataset.drawingBoundary = 'whiteboard';
-  return { element, open, close, setItems, setStatus, setEditable, destroy() {
+  choose(actions.companion ? 'stroke' : 'select'); element.dataset.drawingBoundary = 'whiteboard';
+  return { element, open, close, setItems, setPenPreview, setStatus, setEditable, destroy() {
     destroyed = true; finishText(false); cancelGesture(); element.remove();
     win.removeEventListener('resize', layout); win.visualViewport?.removeEventListener('resize', layout); win.visualViewport?.removeEventListener('scroll', layout);
     items.clear(); nodes.clear();
+    for (const key of previews.keys()) clearPenPreview(key);
   } };
 }
 
 /** An assistant board lives in this teacher's tab, independently of any sharing connection. */
-export function createPersonalWhiteboard(doc: Document, teacherUid: string, onClose?: () => void) {
+export function createPersonalWhiteboard(doc: Document, teacherUid: string, onClose?: () => void, options: { companion?: boolean } = {}) {
   type Entry = { item: WhiteboardItem; order: number; imageData?: string };
   const view = doc.defaultView!;
   const prefix = `onebyone.personal-board.v1:${encodeURIComponent(teacherUid)}:`;
@@ -478,7 +528,7 @@ export function createPersonalWhiteboard(doc: Document, teacherUid: string, onCl
     editor.setStatus(storageNotice);
   }
   const editor = createWhiteboardEditor({
-    personal: true, onClose,
+    personal: true, companion: options.companion, onClose,
     imageUrl: id => entries.get(id)?.imageData || '',
     onRemove: id => update(id),
     onEdit(item, imageData) {

@@ -56,3 +56,14 @@ export function validateBoardMessage(m: any): asserts m is BoardMessage {
         if (!validImage(m.imageData)) invalid();
     } else if (m.imageData !== undefined) invalid();
 }
+
+/** An in-flight pen trace uses absolute board coordinates and is never persisted. */
+export function validateBoardPreview(m: any) {
+    if (!object(m) || m.type !== 'board:preview' || !shareId(m.sessionId) || !shareId(m.strokeId)
+        || !keys(m, ['type', 'sessionId', 'strokeId', 'color', 'points'])
+        || typeof m.color !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(m.color)
+        || !Array.isArray(m.points) || m.points.length > 128
+        || !m.points.every((p: any) => Array.isArray(p) && p.length === 2 && p.every(coordinate))) {
+        throw new LiveShareError('INVALID_BOARD', '演示板笔迹无效。');
+    }
+}

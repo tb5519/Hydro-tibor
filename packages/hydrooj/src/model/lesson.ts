@@ -330,7 +330,7 @@ export async function join(uid: number, domainId: string, id: unknown, tabId: un
 }
 
 export async function resume(uid: number, tabId: unknown, emit: Emit, now = Date.now(),
-    checkAccess?: (room: Lesson) => Promise<void>, promptStudent = false) {
+    checkAccess?: (room: Lesson) => Promise<void>, promptStudent = false, previousTeacherTab?: string) {
     if (!lessonId(tabId)) throw new LessonError('INVALID_MESSAGE', '课堂窗口身份无效，请刷新页面。');
     await apply();
     const intent = await resumptions.findOne({ _id: uid });
@@ -344,6 +344,7 @@ export async function resume(uid: number, tabId: unknown, emit: Emit, now = Date
         if (!previousRoom) return null;
         const room = await authorize(uid, previousRoom.domainId, previousRoom._id, now);
         await checkAccess?.(room);
+        if (uid === room.teacherUid && previousTeacherTab !== undefined && previousTeacherTab !== legacy.tabId) return null;
         if (promptStudent && uid === room.studentUid) return snapshot(room, now);
         return admit(uid, room, tabId, emit, now, undefined, legacy);
     }
@@ -360,6 +361,7 @@ export async function resume(uid: number, tabId: unknown, emit: Emit, now = Date
     // A narrower/expired login on this request must not erase another valid
     // browser's durable participation. It simply cannot recover this owner.
     await checkAccess?.(room);
+    if (uid === room.teacherUid && previousTeacherTab !== undefined && previousTeacherTab !== intent.tabId) return null;
     if (promptStudent && uid === room.studentUid) return snapshot(room, now);
     return admit(uid, room, tabId, emit, now, intent);
 }

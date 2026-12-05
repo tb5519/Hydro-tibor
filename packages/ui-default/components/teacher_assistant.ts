@@ -201,6 +201,8 @@ export function installTeacherAssistant(root: Document = document) {
     if (!button || !opened || loadingBoard) return;
     const uid = host.dataset.userId;
     if (!uid) return;
+    const companion = new CustomEvent('onebyone:open-personal-companion', { cancelable: true });
+    if (!view.dispatchEvent(companion)) { setOpen(false, true); return; }
     // The shell may replace the menu links while the editor is loading.
     const currentButton = () => installations.get(host) === dispose && host.isConnected && host.dataset.userId === uid
       ? host.querySelector<HTMLButtonElement>(selector) : null;
