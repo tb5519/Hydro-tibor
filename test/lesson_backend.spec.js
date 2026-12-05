@@ -815,20 +815,191 @@ describe('direct classroom audio and video', () => {
         await teacher.instance.message(control(replacement, true)); await settle();
         assert.equal(states(replacement).length, 1);
     });
+    it('routes the two authenticated desktop sessions independently and persists only the first fallback cause per session', async () => {
+        const { room, teacher, student } = await activePair('hybrid');
+        assert.equal(ready(student).screenDirect, true);
+        const send = (side, msg) => side.instance.message({ lessonId: room._id, ...msg });
+        const received = (side, type) => side.sent.filter(message => message.type === type);
+        for (const side of [teacher, student]) { await side.instance.message({ type: 'pulse', screenDirect: true }); await settle(); }
+        assert.equal(received(teacher, 'peer').at(-1).screenDirect, true);
+        assert.equal(received(student, 'peer').at(-1).screenDirect, true);
+        const base = (target, publisher, screenId) => ({ lessonId: room._id, targetStreamId: ready(target).ownStreamId, publisher, screenId });
+        const hdOffer = (target, publisher, id) => ({ ...base(target, publisher, id), type: 'screen-signal', attempt: 'try01',
+            kind: 'offer', sdp: 'v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\n' });
+        const teacherOffer = hdOffer(student, 'teacher', 'teacher-desktop-one');
+        const studentOffer = hdOffer(teacher, 'student', 'learner-desktop-one');
+        const teach = { type: 'teacher-screen', targetStreamId: ready(student).ownStreamId, sharing: true, screenId: teacherOffer.screenId };
+        const view = { type: 'screen-view', watching: true, mode: 'detail', screenId: studentOffer.screenId };
+        await send(teacher, teacherOffer);
+        await send(teacher, teach); await settle();
+        await send(teacher, teacherOffer); await send(student, { ...teacherOffer, targetStreamId: ready(teacher).ownStreamId });
+        await send(teacher, view); await settle();
+        await send(student, studentOffer);
+        assert.equal(received(teacher, 'screen-signal').length, 0, 'learner capture requires consent for this viewing request');
+        await send(student, { type: 'screen-state', state: 'sharing', requestId: received(student, 'screen-view').at(-1).requestId }); await settle();
+        await send(student, studentOffer); await settle();
+        assert.equal(received(teacher, 'screen-signal').length, 1);
+        assert.equal(received(student, 'screen-signal').length, 1);
+        const fallback = { type: 'screen-fallback', reason: 'video-loss', lossPct: 18, jitterMs: 27, badMs: 10000,
+            width: 1280, height: 720, captureWidth: 1920, captureHeight: 1080, rttMs: 300, limitation: 'bandwidth', fps: 2 };
+        await Promise.all([send(teacher, { ...base(student, 'teacher', teacherOffer.screenId), ...fallback }),
+            send(student, { ...base(teacher, 'teacher', teacherOffer.screenId), ...fallback, lossPct: 30 })]); await settle();
+        const coll = database.collection('lesson.screen.fallback');
+        const rows = await coll.find({ lessonId: room._id }).toArray(); assert.equal(rows.length, 1);
+        for (const side of [teacher, student]) {
+            const grant = received(side, 'screen-transport').at(-1);
+            assert.equal(grant.transport, 'trtc'); assert.equal(grant.publisher, 'teacher'); assert.equal(grant.screenId, teacherOffer.screenId);
+            assert.equal(grant.targetStreamId, ready(side).ownStreamId);
+        }
+        assert.equal(rows[0].reason, 'video-loss'); assert.equal(rows[0].at instanceof Date, true);
+        for (const key of ['width', 'height', 'captureWidth', 'captureHeight', 'rttMs', 'limitation', 'fps']) assert.equal(rows[0][key], fallback[key]);
+        assert.equal(rows[0].lossPct, rows[0].role === 'teacher' ? 18 : 30);
+        assert.equal((await model.rooms.findOne({ _id: room._id })).avTransport, 'direct');
+        await send(teacher, teacherOffer);
+        await send(student, studentOffer);
+        await send(teacher, { type: 'av-fallback', reason: 'timeout', targetStreamId: ready(student).ownStreamId }); await settle();
+        await send(student, studentOffer); await settle();
+        assert.equal(received(student, 'screen-signal').length, 1, 'teacher desktop stays on cloud');
+        assert.equal(received(teacher, 'screen-signal').length, 3, 'student desktop survives both other route changes');
+        await send(teacher, { type: 'screen-view', watching: true, mode: 'preview', snapshots: true }); await settle();
+        await send(student, studentOffer);
+        await send(teacher, { ...base(student, 'student', studentOffer.screenId), ...fallback });
+        await send(teacher, { ...teach, screenId: 'new-teacher-desktop' }); await settle();
+        await send(teacher, teacherOffer); await send(teacher, { ...teacherOffer, screenId: 'new-teacher-desktop' }); await settle();
+        assert.equal(received(teacher, 'screen-signal').length, 3);
+        assert.equal(received(student, 'screen-signal').length, 2);
+        assert.equal(await coll.countDocuments({ lessonId: room._id }), 1);
+        const replacement = connection(10); await connect(replacement, 10, room._id, tab(10), 'hybrid');
+        await send(teacher, { ...teacherOffer, screenId: 'new-teacher-desktop' });
+        assert.equal(received(replacement, 'screen-signal').length, 0);
+        assert.equal(received(teacher, 'peer').at(-1).screenDirect, false);
+    });
+    it('records an older teacher desktop as compatibility only after authorized cloud media and handshake grace', async t => {
+        const { room, teacher, student } = await activePair('hybrid');
+        const realNow = Date.now; let now = realNow(); Date.now = () => now; t.after(() => { Date.now = realNow; });
+        const coll = database.collection('lesson.screen.fallback');
+        const send = (side, msg) => side.instance.message({ lessonId: room._id, ...msg });
+        const idle = { directAv: true, trtcAv: false, trtcScreen: false, trtcJoined: false, trtcCameraPixels: 0, trtcScreenPixels: 0 };
+        await teacher.instance.message({ type: 'pulse', usage: { ...idle, trtcScreen: true, trtcJoined: true, trtcScreenPixels: 1280 * 720 } });
+        await send(teacher, { type: 'teacher-screen', sharing: true, targetStreamId: ready(student).ownStreamId });
+        assert.equal(await coll.countDocuments({ lessonId: room._id }), 0);
+        await teacher.instance.message({ type: 'pulse', usage: { ...idle, trtcScreen: true, trtcJoined: true, trtcScreenPixels: 1280 * 720 } });
+        assert.equal(await coll.countDocuments({ lessonId: room._id }), 0, 'a newly joined browser can still advertise direct screen');
+        now += 5000;
+        await teacher.instance.message({ type: 'pulse', usage: { ...idle, trtcScreen: true, trtcJoined: true, trtcScreenPixels: 1280 * 720 } });
+        await settle();
+        const row = await coll.findOne({ lessonId: room._id });
+        assert.equal(row.reason, 'unsupported'); assert.equal(row.publisher, 'teacher'); assert.equal(row.uid, 2);
+        assert.equal((await model.rooms.findOne({ _id: room._id })).avTransport, 'direct');
+    });
+    it('preserves an old learner’s cloud detail view and attributes its compatibility route once', async t => {
+        const { room, teacher } = await activePair('hybrid');
+        await teacher.instance.message({ type: 'pulse', screenDirect: true }); await settle();
+        const legacy = connection(10); await connect(legacy, 10, room._id, tab(10), true);
+        const realNow = Date.now; let now = realNow(); Date.now = () => now; t.after(() => { Date.now = realNow; });
+        const id = 'view-legacy-detail';
+        const send = (side, msg) => side.instance.message({ lessonId: room._id, ...msg });
+        await send(teacher, { type: 'screen-view', watching: true, mode: 'detail', screenId: id }); await settle();
+        assert(legacy.sent.some(m => m.type === 'screen-view' && m.mode === 'detail'));
+        const fallback = { type: 'screen-fallback', publisher: 'student', screenId: id, targetStreamId: legacy.instance.connectionId, reason: 'unsupported' };
+        await send(teacher, fallback);
+        const coll = database.collection('lesson.screen.fallback');
+        assert.equal(await coll.countDocuments({ lessonId: room._id }), 0);
+        await send(legacy, { type: 'screen-state', state: 'sharing' }); await settle();
+        now += 5000;
+        await send(teacher, fallback); await send(teacher, fallback); await settle();
+        const reports = await coll.find({ lessonId: room._id }).toArray();
+        assert.equal(reports.length, 1); assert.equal(reports[0].publisher, 'student');
+        assert.equal(reports[0].role, 'teacher'); assert.equal(reports[0].reason, 'unsupported');
+        assert(teacher.sent.some(m => m.type === 'screen-transport' && m.screenId === id));
+        assert(legacy.sent.every(m => m.type !== 'screen-signal' && m.type !== 'screen-transport'));
+    });
+    it('meters received direct desktop independently of voice and recovers a missed desktop route notification', async t => {
+        const { room, teacher, student } = await activePair('hybrid');
+        for (const side of [teacher, student]) { await side.instance.message({ type: 'pulse', screenDirect: true }); await settle(); }
+        const realNow = Date.now;
+        const start = realNow(); let at = start;
+        Date.now = () => at; t.after(() => { Date.now = realNow; });
+        const screenId = 'meter-teacher-screen';
+        await teacher.instance.message({ type: 'teacher-screen', lessonId: room._id, targetStreamId: ready(student).ownStreamId, sharing: true, screenId });
+        await settle();
+        const usage = { directAv: true, trtcAv: false, trtcScreen: false, trtcJoined: false, trtcCameraPixels: 0, trtcScreenPixels: 0,
+            directTeacherScreen: true, directStudentScreen: true }; // No grant for a student screen.
+        for (let n = 1; n <= 2; n++) { at = start + n * 5000; await student.instance.message({ type: 'pulse', usage }); }
+        const span = await database.collection('lesson.media.usage').findOne({ lessonId: room._id });
+        assert.deepEqual([span.uid, span.directTeacherScreen, span.directStudentScreen, span.trtcScreen, span.directAv, +span.endAt - +span.startAt],
+            [10, true, false, false, true, 5000]);
+        // Persisted by the peer process while IPC was unavailable. Only this screen should change on the next heartbeat.
+        const _id = [room._id, ready(teacher).ownStreamId, ready(student).ownStreamId, 'teacher', screenId].join(':');
+        await database.collection('lesson.screen.fallback').insertOne({ _id, lessonId: room._id, publisher: 'teacher', screenId, reason: 'disconnected' });
+        at += 5000;
+        for (const side of [teacher, student]) {
+            await side.instance.message({ type: 'pulse', usage });
+            await settle();
+            const transport = side.sent.filter(m => m.type === 'screen-transport').at(-1);
+            assert.equal(transport?.reason, 'disconnected'); assert.equal(transport?.screenId, screenId);
+            assert.equal(transport?.targetStreamId, ready(side).ownStreamId);
+        }
+        at += 5000; await student.instance.message({ type: 'pulse', usage });
+        at += 5000; await student.instance.message({ type: 'pulse', usage });
+        const last = await database.collection('lesson.media.usage').find({ lessonId: room._id, uid: 10 }).sort({ startAt: -1 }).limit(1).next();
+        assert.deepEqual([last.directTeacherScreen, last.trtcScreen, last.directAv], [false, false, true]);
+    });
     it('commits simultaneous fallback once for both roles, keeps it through reconnect, then starts the next class direct', async () => {
         const { room, teacher, student } = await activePair('hybrid');
-        const fallback = side => ({ type: 'av-fallback', lessonId: room._id, targetStreamId: ready(side).ownStreamId, reason: 'stalled' });
+        const fallback = side => ({ type: 'av-fallback', lessonId: room._id, targetStreamId: ready(side).ownStreamId,
+            reason: 'quality', evidence: { trigger: 'audio-intermittent', lossPct: side === student ? 15 : 28, badMs: 8000, windowMs: 22000 } });
         await Promise.all([teacher.instance.message(fallback(student)), student.instance.message(fallback(teacher))]); await settle();
-        assert.equal((await model.rooms.findOne({ _id: room._id })).avTransport, 'trtc');
+        const stored = await model.rooms.findOne({ _id: room._id });
+        assert.equal(stored.avTransport, 'trtc');
+        assert.equal(stored.avFallback.reason, 'quality');
+        assert(stored.avFallback.at instanceof Date);
+        assert([2, 10].includes(stored.avFallback.uid));
+        const teacherWon = stored.avFallback.uid === 2;
+        assert.equal(stored.avFallback.role, teacherWon ? 'teacher' : 'student');
+        assert.deepEqual(stored.avFallback.evidence, fallback(teacherWon ? student : teacher).evidence);
         assert.equal(busCalls.filter(call => call.event.message.type === 'av-transport').length, 2);
         for (const side of [teacher, student]) assert(side.sent.some(m => m.type === 'av-transport' && m.avTransport === 'trtc'));
         const replacement = connection(2); await connect(replacement, 2, room._id, tab(2), 'hybrid');
         assert.equal(ready(replacement).avTransport, 'trtc');
         await replacement.instance.message(offer(room, student)); await settle();
         assert.equal(signals(student).length, 0);
+        await replacement.instance.message({ ...fallback(student), reason: 'timeout', evidence: { trigger: 'disconnected' } });
+        assert.deepEqual((await model.rooms.findOne({ _id: room._id })).avFallback, stored.avFallback);
         await model.finish(2, 'class-a', room._id, 'ended', handlers.emitLesson);
         const next = await model.create(2, 'class-a', { studentUid: 10, tabId: tab(2) }, quiet);
         assert.equal((await model.rooms.findOne({ _id: next._id })).avTransport, 'direct');
+    });
+    it('records only authenticated receiver quality and keeps the worst sample in a bounded interval', async t => {
+        const { room, teacher, student } = await activePair('hybrid');
+        assert(ready(student).avDiagnostics);
+        const realNow = Date.now;
+        let now = Math.ceil(realNow() / 30000) * 30000;
+        Date.now = () => now;
+        t.after(() => { Date.now = realNow; });
+        const coll = database.collection('lesson.media.quality');
+        const targetStreamId = ready(teacher).ownStreamId;
+        const beat = async (source, percentage, target = targetStreamId) => {
+            await source.instance.message({ type: 'pulse', quality: { targetStreamId: target,
+                evidence: { trigger: 'sample', lossPct: percentage, windowMs: 2000 } } });
+            await settle();
+        };
+        await beat(connection(11), 91);
+        await beat(student, 55, 'retired-lease');
+        assert.equal(await coll.countDocuments({ lessonId: room._id }), 0);
+        await beat(student, 2);
+        now += 5000; await beat(student, 24);
+        now += 5000; await beat(student, 0);
+        const rows = await coll.find({ lessonId: room._id }).toArray();
+        assert.equal(rows.length, 1);
+        assert.deepEqual([rows[0].role, rows[0].uid, rows[0].evidence.lossPct], ['student', 10, 24]);
+        assert.equal(+rows[0].at, now - 5000);
+        assert.equal((await model.rooms.findOne({ _id: room._id })).avTransport, 'direct');
+        await student.instance.message({ type: 'av-fallback', lessonId: room._id, targetStreamId, reason: 'arbitrary old client string' });
+        assert.equal((await model.rooms.findOne({ _id: room._id })).avFallback.reason, 'unspecified');
+        await settle();
+        now += 5000; await beat(student, 99);
+        assert.equal((await coll.findOne({ lessonId: room._id })).evidence.lossPct, 24);
     });
     it('an older Tencent-only browser latches cloud and older active rooms retain their original provider', async () => {
         const room = await model.create(2, 'class-a', { studentUid: 10, tabId: tab(2) }, quiet);
@@ -838,6 +1009,8 @@ describe('direct classroom audio and video', () => {
         const student = connection(10); await connect(student, 10, room._id, tab(10), true);
         assert(ready(student).trtc);
         assert(teacher.sent.some(m => m.type === 'av-transport' && m.avTransport === 'trtc'));
+        const { avFallback } = await model.rooms.findOne({ _id: room._id });
+        assert.deepEqual([avFallback.role, avFallback.uid, avFallback.reason], ['student', 10, 'compatibility']);
         await model.rooms.updateOne({ _id: room._id }, { $unset: { avTransport: '' } }); // Pre-upgrade room.
         const fresh = connection(10); await connect(fresh, 10, room._id, tab(10), 'hybrid');
         assert.equal(ready(fresh).avTransport, 'trtc');
@@ -845,7 +1018,7 @@ describe('direct classroom audio and video', () => {
     it('reconciles a lost fallback announcement without restarting either browser', async () => {
         const { room, teacher, student } = await activePair('hybrid');
         const stored = await model.rooms.findOne({ _id: room._id });
-        await model.switchAvToTrtc(stored, quiet); // Simulate a missed cross-process notification.
+        await model.switchAvToTrtc(stored, quiet, room.teacherUid, 'timeout'); // Simulate a missed cross-process notification.
         assert(!teacher.sent.some(m => m.type === 'av-transport'));
         await Promise.all([teacher.instance.message({ type: 'pulse' }), student.instance.message({ type: 'pulse' })]);
         for (const side of [teacher, student]) assert(side.sent.some(m => m.type === 'av-transport' && m.avTransport === 'trtc'));

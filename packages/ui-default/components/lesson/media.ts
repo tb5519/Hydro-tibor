@@ -7,8 +7,10 @@ import { createLessonCameraCodec } from './camera_codec';
 import { mountLessonScreen, SCREEN_INTERVAL } from './screen';
 import { mountLessonScreenView } from './screen_view';
 import { createTeacherScreen } from './teacher_screen';
+import { createScreenRoutes } from './screen_routes';
+import type { createDirectScreen } from './screen_direct';
 import { createScreenConsent } from './screen_consent';
-import { createLessonDirect } from './direct';
+import { createLessonDirect, type DirectQualityEvidence } from './direct';
 import { createLessonTrtc, type TrtcTicket } from './trtc';
 
 export interface LessonMediaRoom {
@@ -29,6 +31,7 @@ interface MediaOptions {
   negotiateTransport?: boolean;
   trtcFactory?: typeof createLessonTrtc;
   directFactory?: typeof createLessonDirect;
+  screenDirectFactory?: typeof createDirectScreen;
 }
 type PictureInPictureWindow = Window & { document: Document };
 type DesktopWindow = Window & { documentPictureInPicture?: { requestWindow(options: { width: number; height: number; preferInitialWindowPlacement?: boolean }): Promise<PictureInPictureWindow> } };
@@ -242,9 +245,14 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
   let rtcTicket: TrtcTicket | undefined;
   let cloudRetiring: Promise<void> | null = null;
   let cloudScreenNeeded = false;
+  let cloudScreenAvailable = false;
+  let directScreenBlocked = false;
+  let screenRoutesEnabled = false;
   let cloudScreenTrack: MediaStreamTrack | null = null;
   let cloudLocked = false;
   let cloudCameraAvailable = false;
+  let cloudPrimaryReady = false;
+  let cloudAudioPlaying = false;
   let cloudAudioBlocked = false;
   let cloudCameraBlocked = false;
   let cloudScreenBlocked = false;
@@ -258,13 +266,16 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
       : directBlocked.audio || (avTransport === 'trtc' && cloudAudioBlocked);
     setPlaybackRetryVisible(!!current && !disposed && !separateCallActive && audible);
     cameraRetry.hidden = !(directBlocked.video || cloudCameraBlocked);
-    learnerScreenRetry.hidden = !cloudScreenBlocked || current?.teacherUid !== config.uid;
+    learnerScreenRetry.hidden = !(cloudScreenBlocked || directScreenBlocked) || current?.teacherUid !== config.uid;
   }
   let avTransport: 'direct' | 'trtc' = 'trtc';
   let direct: ReturnType<typeof createLessonDirect> | null = null;
   let directLease = '';
   let directState = '';
   let fallbackReason = '';
+  let fallbackEvidence: DirectQualityEvidence | undefined;
+  let diagnosticsEnabled = false;
+  let pendingQuality: { targetStreamId: string; evidence: DirectQualityEvidence } | undefined;
   let fallbackTimer = 0;
   let rtcState = '';
   let rtcFailure = '';
@@ -368,6 +379,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     closeDesktop(); win.focus(); teacherDesktop.button.focus();
   }, userGesture => {
     if (!current || config.uid !== current.studentUid || !teacherDesktop.receiving) return;
+    if (!screenRoutes.wantsCloud('teacher')) { screenRoutes.retry('teacher'); return; }
     if (userGesture && cloudScreenBlocked) { void restoreOutput(); return; }
     ensureCloud(true);
     const owner = rtc;
@@ -376,27 +388,68 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
   icon(teacherDesktop.button, 'M3 4h18v13H3zM8 21h8m-4-4v4m0-8V7m-3 3 3-3 3 3');
   tileControls.insertBefore(teacherDesktop.button, camera);
 
+  const screenRoutes = createScreenRoutes({
+    doc, factory: options.screenDirectFactory,
+    publishing: publisher => !!current && (publisher === 'teacher' ? config.uid === current.teacherUid : config.uid === current.studentUid),
+    host: publisher => publisher === 'teacher' ? teacherDesktop.host : screenView.trtcHost,
+    send: message => !!current && connected && options.send({ ...message, lessonId: current._id }),
+    change(publisher) {
+      if (!current || !connected) return;
+      if (publisher === 'teacher') syncTeacherDesktop(false);
+      else {
+        if (cloudScreenNeeded && (cloudScreenTrack || current.teacherUid === config.uid)) screenRoutes.start('student', cloudScreenTrack);
+        screen?.setTrtcRemote(screenRoutes.wantsCloud('student') ? cloudScreenAvailable : screenRoutes.ready('student'));
+        updateScreenRoom();
+        if (rtc && cloudScreenNeeded && cloudScreenTrack && screenRoutes.wantsCloud('student')) {
+          const owner = rtc;
+          void owner.setScreen(cloudScreenTrack).catch(error => rtcError(owner, error));
+        } else if (rtc && cloudScreenNeeded && config.uid === current.teacherUid && cloudScreenAvailable && screenRoutes.wantsCloud('student')) {
+          const owner = rtc;
+          void owner.setRemoteView('screen', screenView.trtcHost).catch(error => rtcError(owner, error));
+        }
+      }
+    },
+    blocked(publisher, blocked) {
+      if (publisher === 'teacher') teacherDesktop.blocked(blocked);
+      else { directScreenBlocked = blocked; showPlaybackRetry(); }
+    },
+  });
+  function recordCloudFrame(event: Event) {
+    const video = event.target as HTMLVideoElement;
+    if (video.tagName !== 'VIDEO' || video.dataset.lessonDirectScreen || video.readyState < 2) return;
+    screenRoutes.cloudFrame(event.currentTarget === teacherDesktop.host ? 'teacher' : 'student');
+  }
+  for (const host of [teacherDesktop.host, screenView.trtcHost]) host.addEventListener('playing', recordCloudFrame, true);
   function announceTeacherScreen() {
     if (!supportsTeacherScreen || !connected || !peerOnline || !authoritativePeer || config.uid !== current?.teacherUid) return;
-    if (options.send({ type: 'teacher-screen', lessonId: current._id, targetStreamId: authoritativePeer, sharing: !!teacherDesktop.track })) {
+    const screenId = screenRoutes.teacherAction('teacher', !!teacherDesktop.track);
+    if (options.send({ type: 'teacher-screen', lessonId: current._id, targetStreamId: authoritativePeer,
+      sharing: !!teacherDesktop.track, ...(screenId && { screenId }) })) {
       lastShareSignal = Date.now();
       if (!teacherDesktop.track && stopRetries) stopRetries--;
     }
   }
-  function needsCloudScreen() { return cloudScreenNeeded || !!teacherDesktop.track || teacherDesktop.receiving; }
+  function needsCloudScreen() {
+    if (!connected || !peerOnline || !authoritativePeer) return false;
+    return (cloudScreenNeeded && screenRoutes.wantsCloud('student'))
+      || ((!!teacherDesktop.track || teacherDesktop.receiving) && screenRoutes.wantsCloud('teacher'));
+  }
   function updateScreenRoom() {
     if (provider !== 'trtc' || avTransport !== 'direct') return;
     if (needsCloudScreen()) ensureCloud(); else closeCloud();
   }
   function bindTeacherDesktop(owner: NonNullable<typeof rtc>) {
     if (!current || !supportsTeacherScreen) return;
-    const action = config.uid === current.teacherUid ? owner.setScreen(teacherDesktop.track)
-      : owner.setRemoteView('screen', teacherDesktop.receiving ? teacherDesktop.host : null);
+    const activeCloud = connected && peerOnline && !!authoritativePeer && screenRoutes.wantsCloud('teacher');
+    const action = config.uid === current.teacherUid ? owner.setScreen(activeCloud ? teacherDesktop.track : null)
+      : owner.setRemoteView('screen', activeCloud && teacherDesktop.receiving ? teacherDesktop.host : null);
     void action.catch(error => rtcError(owner, error));
   }
-  function syncTeacherDesktop() {
+  function syncTeacherDesktop(announce = true) {
     if (!current || disposed || !supportsTeacherScreen) return;
-    if (config.uid === current.teacherUid) { stopRetries = teacherDesktop.track ? 0 : 3; announceTeacherScreen(); }
+    if (announce && config.uid === current.teacherUid) { stopRetries = teacherDesktop.track ? 0 : 3; announceTeacherScreen(); }
+    if (teacherDesktop.track || teacherDesktop.receiving) screenRoutes.start('teacher', teacherDesktop.track);
+    if (teacherDesktop.receiving) teacherDesktop.available(screenRoutes.wantsCloud('teacher') ? cloudScreenAvailable : screenRoutes.ready('teacher'));
     const existing = rtc;
     updateScreenRoom();
     if (rtc && existing === rtc) bindTeacherDesktop(rtc);
@@ -413,9 +466,16 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     onCloudRoomNeeded(needed) {
       if (cloudScreenNeeded === needed) return;
       cloudScreenNeeded = needed;
+      if (needed && config.uid === current?.teacherUid) screenRoutes.start('student', null);
       updateScreenRoom();
     },
-    send: options.send, canSendPicture: options.canSendScreen, onChange: () => { if (screen) render(); },
+    send(message) {
+      if (message.type === 'screen-view') {
+        const screenId = screenRoutes.teacherAction('student', message.watching && message.mode === 'detail');
+        if (screenId) return options.send({ ...message, screenId });
+      }
+      return options.send(message);
+    }, canSendPicture: options.canSendScreen, onChange: () => { if (screen) render(); },
     displayDetail(canvas) {
       if (detailCanvas === canvas) return;
       detailCanvas?.remove(); detailCanvas = canvas;
@@ -526,13 +586,28 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
   }
   function closeDirect() {
     const old = direct; direct = null;
+    clearDirectReport();
     old?.dispose();
     directAttempts.audio++; directAttempts.video++;
     directBlocked.audio = false; directBlocked.video = false; showPlaybackRetry();
     for (const element of [directVideo, directAudio]) if (element.srcObject) element.srcObject = null;
     directState = ''; directVideo.hidden = true;
-    win.clearTimeout(fallbackTimer); fallbackTimer = 0;
     if (old) remoteReady = cloudCameraAvailable;
+  }
+  function clearDirectReport() {
+    fallbackReason = ''; fallbackEvidence = undefined; pendingQuality = undefined;
+    win.clearTimeout(fallbackTimer); fallbackTimer = 0;
+  }
+  function finishCloudHandoff() {
+    if (!direct || avTransport !== 'trtc' || rtcState !== 'connected' || !cloudPrimaryReady) return;
+    const live = (element: HTMLMediaElement) => (element.srcObject as MediaStream | null)
+      ?.getTracks().some(track => track.readyState === 'live' && !track.muted);
+    if (peerOnline && directState !== 'disconnected') {
+      if (live(directAudio) && !separateCallActive && !cloudAudioPlaying) return;
+      if (live(directVideo) && !cloudCameraAvailable) return;
+    }
+    rtcFailure = '';
+    closeDirect(); render();
   }
   async function playDirect(kind: 'audio' | 'video') {
     const element = kind === 'audio' ? directAudio : directVideo;
@@ -554,13 +629,14 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
   function requestCloud() {
     win.clearTimeout(fallbackTimer); fallbackTimer = 0;
     if (!current || !fallbackReason || avTransport !== 'direct' || !connected || !peerOnline || !authoritativePeer) return;
-    options.send({ type: 'av-fallback', lessonId: current._id, targetStreamId: authoritativePeer, reason: fallbackReason });
+    options.send({ type: 'av-fallback', lessonId: current._id, targetStreamId: authoritativePeer, reason: fallbackReason,
+      ...(diagnosticsEnabled && fallbackEvidence && { evidence: fallbackEvidence }) });
     fallbackTimer = win.setTimeout(requestCloud, 2500);
   }
   function startDirect(iceServers: RTCIceServer[]) {
     if (!current || direct) return;
     const owner = (options.directFactory || createLessonDirect)({
-      teacher: config.uid === current.teacherUid, iceServers, isCameraVisible: visibleCamera,
+      teacher: config.uid === current.teacherUid, iceServers, diagnostics: diagnosticsEnabled, isCameraVisible: visibleCamera,
       send: signal => !!current && connected && options.send({ ...signal, type: 'av-signal', lessonId: current._id }),
       onRemoteTrack(kind, track) {
         if (direct !== owner) return;
@@ -570,14 +646,20 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
         element.srcObject = stream;
         directAttempts[kind]++; directBlocked[kind] = false; showPlaybackRetry();
         if (kind === 'video') remoteReady = !!track;
-        if (kind === 'audio') directAudio.muted = separateCallActive;
+        if (kind === 'audio') directAudio.muted = separateCallActive || (avTransport === 'trtc' && cloudAudioPlaying);
         render();
         if (stream) void playDirect(kind);
       },
       onConnection(state) { if (direct === owner) { directState = state; render(); } },
-      onFallback(reason) {
+      onQuality(evidence) {
+        if (direct === owner && diagnosticsEnabled && avTransport === 'direct' && connected && authoritativePeer) {
+          if (evidence.trigger === 'sample' || evidence.trigger.startsWith('audio-')) screenRoutes.protectAudio();
+          pendingQuality = { targetStreamId: authoritativePeer, evidence };
+        }
+      },
+      onFallback(reason, evidence) {
         if (direct !== owner || avTransport !== 'direct') return;
-        fallbackReason = reason; requestCloud(); render();
+        fallbackReason = reason; fallbackEvidence = evidence; requestCloud(); render();
       },
     });
     direct = owner; owner.setCamera(sentCamera); publishMicrophone();
@@ -591,15 +673,20 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
       cloudRetiring = done;
       void done.then(() => { if (cloudRetiring === done) cloudRetiring = null; });
     }
+    cloudPrimaryReady = false; cloudAudioPlaying = false;
+    if (direct) directAudio.muted = separateCallActive;
     cloudCameraAvailable = false; cloudAudioBlocked = false; cloudCameraBlocked = false; cloudScreenBlocked = false; showPlaybackRetry();
     if (!direct) remoteReady = false;
     rtcCameraHost.hidden = true; rtcState = ''; rtcFailure = '';
-    screen?.setTrtcRemote(false); teacherDesktop.available(false); teacherDesktop.blocked(false);
+    cloudScreenAvailable = false;
+    if (screenRoutes.wantsCloud('student')) screen?.setTrtcRemote(false);
+    if (screenRoutes.wantsCloud('teacher')) { teacherDesktop.available(false); teacherDesktop.blocked(false); }
   }
   function closeRtc() {
     win.clearTimeout(rtcGrace); rtcGrace = 0;
+    screenRoutes.configure(false, '', []); screenRoutesEnabled = false;
     supportsTeacherScreen = false; teacherShareVersion = 0; lastShareSignal = 0; stopRetries = 0; teacherDesktop.reset();
-    cloudScreenNeeded = false; cloudScreenTrack = null; cloudLocked = false; fallbackReason = ''; directLease = '';
+    cloudScreenNeeded = false; cloudScreenTrack = null; cloudLocked = false; diagnosticsEnabled = false; directLease = '';
     screen?.setTrtc(null); closeDirect(); closeCloud();
     beautyTrack?.stop(); beautyTrack = null; triedBeautyCapture = false; sentCamera = null;
   }
@@ -607,10 +694,13 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     setScreen(track: MediaStreamTrack | null) {
       if (config.uid !== current?.studentUid) return Promise.resolve();
       cloudScreenTrack = track;
+      if (track) screenRoutes.start('student', track); else screenRoutes.unpublish('student');
+      if (track && !screenRoutes.wantsCloud('student')) return Promise.resolve();
       return rtc?.setScreen(track) || Promise.resolve();
     },
     setRemoteView(kind: 'screen', host: HTMLElement | null) {
       if (config.uid !== current?.teacherUid) return Promise.resolve();
+      if (host && !screenRoutes.wantsCloud('student')) return Promise.resolve();
       return rtc?.setRemoteView(kind, host) || Promise.resolve();
     },
   };
@@ -635,19 +725,36 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
       onConnection(state) {
         if (rtc !== owner) return;
         rtcState = state;
-        if (state === 'connected') {
-          rtcFailure = '';
-          if (avTransport === 'trtc') closeDirect();
-        }
+        if (state === 'connected') rtcFailure = '';
         render();
+      },
+      onNetworkPressure() {
+        if (rtc === owner && avTransport === 'trtc') screenRoutes.protectAudio();
+      },
+      onPrimaryReady(ready) {
+        if (rtc !== owner) return;
+        cloudPrimaryReady = ready;
+        if (ready) void Promise.resolve().then(finishCloudHandoff);
+      },
+      onRemoteAudioReady(playing) {
+        if (rtc !== owner) return;
+        cloudAudioPlaying = playing;
+        if (direct && avTransport === 'trtc') {
+          directAudio.muted = separateCallActive || playing;
+          finishCloudHandoff();
+        }
       },
       onRemoteVideo(kind, available) {
         if (rtc !== owner) return;
         if (kind === 'screen') {
-          if (config.uid === current?.teacherUid) screen?.setTrtcRemote(available); else teacherDesktop.available(available);
+          cloudScreenAvailable = available;
+          if (config.uid === current?.teacherUid) {
+            if (screenRoutes.wantsCloud('student')) screen?.setTrtcRemote(available);
+          } else if (screenRoutes.wantsCloud('teacher')) teacherDesktop.available(available);
         }
         else {
           cloudCameraAvailable = available;
+          if (available) finishCloudHandoff();
           if (avTransport === 'trtc' && !direct) { remoteReady = available; render(); }
         }
       },
@@ -662,23 +769,19 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     });
     rtc = owner; rtcState = 'connecting';
     setupCloudMedia(owner); bindTeacherDesktop(owner);
-    if (cloudScreenNeeded && cloudScreenTrack?.readyState === 'live') {
+    if (cloudScreenNeeded && screenRoutes.wantsCloud('student') && cloudScreenTrack?.readyState === 'live') {
       void owner.setScreen(cloudScreenTrack).catch(error => rtcError(owner, error));
     }
     joinCloud(owner, rtcTicket);
   }
   function switchToCloud() {
     const upgrading = avTransport === 'direct';
-    avTransport = 'trtc'; cloudLocked = true; fallbackReason = '';
-    win.clearTimeout(fallbackTimer); fallbackTimer = 0;
-    if (upgrading && rtc) {
-      if (rtcState === 'connected') closeDirect();
-      setupCloudMedia(rtc);
-    }
+    avTransport = 'trtc'; cloudLocked = true; clearDirectReport();
+    if (upgrading && rtc) setupCloudMedia(rtc);
     ensureCloud(); render();
   }
   function configureTransport(next: 'legacy' | 'trtc', ticket?: TrtcTicket,
-    routing?: { avTransport: 'direct' | 'trtc'; ownStreamId?: string; iceServers?: RTCIceServer[] }) {
+    routing?: { avTransport: 'direct' | 'trtc'; ownStreamId?: string; iceServers?: RTCIceServer[]; avDiagnostics?: boolean; screenDirect?: boolean }) {
     if (!current || disposed) return;
     win.clearTimeout(rtcGrace); rtcGrace = 0;
     const changed = provider !== next;
@@ -689,6 +792,11 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     if (next === 'legacy') return;
     if (!ticket) { closeRtc(); rtcFailure = '课堂没有收到腾讯音视频凭证，请重新进入。'; render(); return; }
     const existing = rtc;
+    if (routing) {
+      diagnosticsEnabled = routing.avDiagnostics === true;
+      screenRoutesEnabled = routing.screenDirect === true;
+      screenRoutes.configure(screenRoutesEnabled, routing.ownStreamId || '', routing.iceServers || []);
+    }
     if (routing?.avTransport === 'direct' && !cloudLocked) {
       avTransport = 'direct';
       if (directLease !== routing.ownStreamId) { closeDirect(); directLease = routing.ownStreamId || ''; }
@@ -703,6 +811,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     if (provider === 'trtc') {
       // Execute all pending players inside the same click, including a cloud
       // screen alongside direct sound. Each player reports its own recovery.
+      if (directScreenBlocked) screenRoutes.retry('student');
       await Promise.allSettled([rtc?.resumePlayback(), playDirect('audio'), playDirect('video')]);
       return;
     }
@@ -721,7 +830,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     // Drop already scheduled speech so the two conversations cannot overlap.
     audio.resetReceive();
     audio.setTransmitting(provider === 'legacy' && !!current && connected && audio.ready && !active && !audioResuming);
-    directAudio.muted = active; publishMicrophone();
+    directAudio.muted = active || (avTransport === 'trtc' && cloudAudioPlaying); publishMicrophone();
     if (rtc) {
       const owner = rtc;
       void owner.setRemoteAudioMuted(active || avTransport === 'direct').catch(error => rtcError(owner, error));
@@ -1482,6 +1591,9 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     else remoteVideo.src = next.data;
   }
   const staleTimer = win.setInterval(() => {
+    if (screenRoutesEnabled && current && connected) screenRoutes.tick();
+    // Track mute/end and peer departure may arrive while the SDK is preparing the replacement.
+    if (direct && avTransport === 'trtc' && cloudPrimaryReady) finishCloudHandoff();
     if ((teacherDesktop.track || stopRetries) && Date.now() - lastShareSignal >= 4000) announceTeacherScreen();
     if (remoteAt && Date.now() - remoteAt > STALE_VIDEO_MS) {
       remoteReady = false; remoteVideo.removeAttribute('src'); remoteVideo.hidden = true; remotePlaceholder.hidden = false;
@@ -1496,9 +1608,16 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
 
   return {
     configureTransport,
+    takeDirectQuality() {
+      const report = pendingQuality; pendingQuality = undefined;
+      if (connected && diagnosticsEnabled && avTransport === 'direct' && report?.targetStreamId === authoritativePeer) return report;
+      return undefined;
+    },
     usage() {
       if (!current || !connected || provider === 'pending') return undefined;
       return { directAv: direct?.activeMedia?.() || false,
+        ...(screenRoutesEnabled && screenRoutes.ready('teacher') && { directTeacherScreen: true }),
+        ...(screenRoutesEnabled && screenRoutes.ready('student') && { directStudentScreen: true }),
         ...(rtc?.usage?.() || { trtcJoined: false, trtcAv: false, trtcScreen: false, trtcCameraPixels: 0, trtcScreenPixels: 0 }) };
     },
     takeDisplayStats() { return provider === 'legacy' && visibleCamera() && peerOnline ? displayStats.sample(win.performance.now()) : undefined; },
@@ -1531,25 +1650,38 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
       }
       if (message.type === 'peer') {
         peerOnline = !!message.online;
+        const nextPeer = peerOnline ? message.streamId || authoritativePeer : '';
+        const replaced = !peerOnline || nextPeer !== authoritativePeer;
+        authoritativePeer = nextPeer;
+        screenRoutes.peer(nextPeer, message.screenDirect);
         if (typeof message.teacherScreen === 'boolean') supportsTeacherScreen = provider === 'trtc' && message.teacherScreen;
-        if (!peerOnline || (message.streamId && authoritativePeer !== message.streamId)) {
-          teacherShareVersion = 0; teacherDesktop.receive(false);
+        if (replaced) {
+          clearDirectReport();
+          teacherShareVersion = 0; cloudScreenAvailable = false; teacherDesktop.receive(false);
         }
         if (typeof message.cameraFlow === 'boolean') negotiatedFlow = message.cameraFlow;
         if (typeof message.cameraVp8 === 'boolean') supportsNativeCamera = message.cameraVp8;
         screen?.setPeerOnline(peerOnline, message.streamId, message.screenFlow, message.screenModes, message.screenTiles, message.screenVp8, message.screenSharp, message.screenSnapshots, message.screenMarks);
-        if (provider !== 'trtc' && (!peerOnline || (message.streamId && authoritativePeer !== message.streamId))) clearRemote();
-        authoritativePeer = peerOnline ? message.streamId || authoritativePeer : '';
-        if (teacherDesktop.track || stopRetries) announceTeacherScreen();
+        if (provider !== 'trtc' && replaced) clearRemote();
+        if (teacherDesktop.track || stopRetries) syncTeacherDesktop();
         if (avTransport === 'direct') { direct?.setPeer(authoritativePeer || null); if (fallbackReason) requestCloud(); }
         render(); return;
       }
+      if (message.type === 'screen-transport' && connected && current._id === message.lessonId) { screenRoutes.receive(message); return; }
       const peerUid = config.uid === current.teacherUid ? current.studentUid : current.teacherUid;
       if (!connected || message.lessonId !== current._id || message.uid !== peerUid) return;
       if (message.type === 'teacher-screen' && supportsTeacherScreen && config.uid === current.studentUid && peerOnline
         && message.streamId === authoritativePeer && Number.isSafeInteger(message.version) && message.version > teacherShareVersion
         && typeof message.sharing === 'boolean') {
-        teacherShareVersion = message.version; teacherDesktop.receive(message.sharing); return;
+        teacherShareVersion = message.version;
+        screenRoutes.teacherNotice('teacher', message.sharing, message.screenId);
+        teacherDesktop.receive(message.sharing);
+        if (message.sharing && teacherDesktop.receiving) screenRoutes.start('teacher', null);
+        return;
+      }
+      if (message.type === 'screen-signal') { screenRoutes.receive(message); return; }
+      if (message.type === 'screen-view' && current.studentUid === config.uid && message.streamId === authoritativePeer) {
+        screenRoutes.teacherNotice('student', !!message.watching && message.mode === 'detail', message.screenId);
       }
       if (message.type === 'av-signal' && avTransport === 'direct' && message.streamId === authoritativePeer
         && message.targetStreamId === directLease) { direct?.receive(message); return; }
@@ -1611,6 +1743,10 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
       if (disposed) return;
       const wasConnected = connected;
       connected = value && !!current;
+      if (!connected && wasConnected) {
+        screenRoutes.reset();
+        if (rtc && supportsTeacherScreen) bindTeacherDesktop(rtc);
+      }
       screen?.setConnected(connected);
       if (provider === 'trtc') {
         win.clearTimeout(rtcGrace);

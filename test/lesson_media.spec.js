@@ -16,6 +16,7 @@ const jpeg = 'data:image/jpeg;base64,/9j/2Q==';
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
 const guideCode = buildSync({ entryPoints: [path.join(path.dirname(source), '../voice_call/permission_guide.ts')], bundle: true, write: false, format: 'cjs' }).outputFiles[0].text;
+const screenRouteCode = buildSync({ entryPoints: [path.join(path.dirname(source), 'screen_routes.ts')], bundle: true, write: false, format: 'cjs' }).outputFiles[0].text;
 const screenViewCode = buildSync({ entryPoints: [path.join(path.dirname(source), 'screen_view.ts')], bundle: true, write: false, format: 'cjs' }).outputFiles[0].text;
 const consentCode = buildSync({ entryPoints: [path.join(path.dirname(source), 'screen_consent.ts')], bundle: true, write: false, format: 'cjs' }).outputFiles[0].text;
 const teacherScreenCode = buildSync({ entryPoints: [path.join(path.dirname(source), 'teacher_screen.ts')], bundle: true, write: false, format: 'cjs' }).outputFiles[0].text;
@@ -162,6 +163,11 @@ function fixture(t, options = {}) {
             if (name === './screen_consent') { const child = { exports: {} }; vm.runInNewContext(consentCode, { module: child, exports: child.exports }); return child.exports; }
             if (name === './screen') return screenModule.exports;
             if (name === './screen_view') return screenViewModule.exports;
+            if (name === './screen_routes') {
+                const child = { exports: {} };
+                vm.runInNewContext(screenRouteCode, { module: child, exports: child.exports, Date: fixtureDate, MediaStream: window.MediaStream });
+                return child.exports;
+            }
             if (name === './direct') return { createLessonDirect: options.directFactory };
             if (name === './trtc') return { createLessonTrtc() { throw new Error('TRTC factory must be injected in a cloud classroom test'); } };
             throw new Error(`Unexpected import: ${name}`);
@@ -169,6 +175,7 @@ function fixture(t, options = {}) {
     });
     const media = module.exports.mountLessonMedia({ uid: options.uid || lesson.teacherUid }, {
         negotiateTransport: !!options.trtc,
+        screenDirectFactory: options.screenDirectFactory,
         trtcFactory(callbacks) {
             const calls = [];
             const instance = { callbacks, calls };
@@ -1015,13 +1022,37 @@ function fixtureWithDirect(t, uid) {
     return { f, peers };
 }
 const directSettings = { avTransport: 'direct', ownStreamId: 'local-tab', iceServers: [] };
-async function connectDirect(f) {
+async function connectDirect(f, routing = directSettings) {
     await f.media.start(lesson);
-    f.media.configureTransport('trtc', ticket, directSettings); f.media.setConnected(true);
+    f.media.configureTransport('trtc', ticket, routing); f.media.setConnected(true);
     const teacher = !!f.root.querySelector('[data-lesson-participant="teacher"] [data-lesson-local-video]');
     f.media.receive({ type: 'peer', online: true, streamId: teacher ? 'student-screen-tab' : 'teacher-screen-tab', screenModes: true, screenSnapshots: true });
     await tick();
 }
+
+it('sends diagnostics only when negotiated and scopes samples and fallback retries to the original peer', async t => {
+    const sample = { trigger: 'sample', lossPct: 20, badMs: 4000, windowMs: 6000 };
+    const evidence = { ...sample, trigger: 'audio-intermittent' };
+    for (const enabled of [false, true]) {
+        const { f, peers } = fixtureWithDirect(t, lesson.studentUid);
+        await connectDirect(f, { ...directSettings, avDiagnostics: enabled });
+        const { callbacks, id } = peers[0];
+        assert.equal(callbacks.diagnostics, enabled);
+        callbacks.onQuality(sample);
+        const report = f.media.takeDirectQuality();
+        assert.equal(report?.targetStreamId, enabled ? id : undefined);
+        assert.equal(report?.evidence, enabled ? sample : undefined);
+        assert.equal(f.media.takeDirectQuality(), undefined);
+        callbacks.onQuality(sample);
+        callbacks.onFallback('quality', evidence);
+        const request = f.sent.find(m => m.type === 'av-fallback');
+        assert.equal(request.targetStreamId, id); assert.equal(request.evidence, enabled ? evidence : undefined);
+        f.media.receive({ type: 'peer', online: true, streamId: 'replacement-teacher' });
+        assert.equal(f.media.takeDirectQuality(), undefined);
+        assert.equal(f.sent.filter(m => m.type === 'av-fallback').length, 1);
+        f.media.stop();
+    }
+});
 
 it('keeps a direct classroom out of Tencent until both endpoints have the cloud decision, then preserves the route on reconnect', async t => {
     const { f, peers } = fixtureWithDirect(t, lesson.teacherUid);
@@ -1038,11 +1069,31 @@ it('keeps a direct classroom out of Tencent until both endpoints have the cloud 
     f.media.receive(lock);
     const cloud = f.rtcInstances[0];
     assert.equal(cloud.last('setAudio')[1], peer.audio); assert.equal(cloud.last('setCamera')[1], peer.camera);
-    cloud.callbacks.onConnection('connected'); assert(peer.disposed);
+    cloud.callbacks.onConnection('connected'); assert.equal(peer.disposed, false);
+    cloud.callbacks.onPrimaryReady(true); await tick(); assert(peer.disposed);
     f.media.setConnected(false); f.media.configureTransport('trtc', ticket, directSettings); f.media.setConnected(true);
     f.media.receive(lock); assert.equal(peers.length, 1); assert.equal(f.rtcInstances.length, 1);
     f.media.stop(); await connectDirect(f);
     assert.equal(peers.length, 2); assert.equal(f.rtcInstances.length, 1);
+});
+
+it('keeps working direct sound until both Tencent publication and incoming playback are ready', async t => {
+    const { f, peers } = fixtureWithDirect(t, lesson.teacherUid); await connectDirect(f);
+    const peer = peers[0];
+    peer.callbacks.onRemoteTrack('audio', { kind: 'audio', readyState: 'live' });
+    const speaker = f.document.querySelector('[data-lesson-direct-audio]');
+    f.media.receive({ type: 'av-transport', avTransport: 'trtc', lessonId: lesson._id });
+    const { callbacks } = f.rtcInstances[0];
+    callbacks.onConnection('connected');
+    callbacks.onPrimaryReady(true); await tick();
+    assert.equal(peer.disposed, false); assert.equal(speaker.muted, false);
+    callbacks.onAutoplayBlocked(true, 'audio');
+    assert.equal(peer.disposed, false);
+    callbacks.onPrimaryReady(false); callbacks.onRemoteAudioReady(true);
+    assert.equal(speaker.muted, true); assert.equal(peer.disposed, false);
+    callbacks.onPrimaryReady(true); await tick();
+    assert.equal(peer.disposed, true);
+    assert.equal(speaker.srcObject, null);
 });
 
 it('requires a teacher gesture for monitor capture and keeps the opposite detail view during native stop', async t => {
@@ -1153,6 +1204,9 @@ it('direct speech prompts only for a current remote audio policy denial and clea
     emit('audio'); await tick(); assert.equal(prompt.hidden, false);
     f.media.receive({ type: 'av-transport', avTransport: 'trtc', lessonId: lesson._id });
     f.rtcInstances[0].callbacks.onConnection('connected');
+    f.rtcInstances[0].callbacks.onPrimaryReady(true);
+    f.rtcInstances[0].callbacks.onRemoteAudioReady(true);
+    f.rtcInstances[0].callbacks.onRemoteVideo('camera', true); await tick();
     assert.equal(prompt.hidden, true);
 });
 
@@ -1370,3 +1424,40 @@ for (const [browser, ua] of [['Safari', 'Version/18.4 Safari/605.1.15'], ['Chrom
         assert.equal(teacher.screenCaptures.length, 0);
     });
 }
+
+it('keeps an already active Tencent audio call independent of teacher desktop discovery, fallback and peer replacement', async t => {
+    const screens = [];
+    const f = fixture(t, { trtc: true, uid: lesson.teacherUid, manualClock: true, screenDirectFactory(opts) {
+        const c = { opts, async setTrack(track) { this.track = track; }, setPeer(peer) { this.peer = peer; },
+            setAudioPressure() {}, receive() {}, confirmFrame() {}, dispose() { this.closed = true; } };
+        screens.push(c); return c;
+    } });
+    await f.media.start(lesson);
+    f.media.configureTransport('trtc', ticket, { ...directSettings, avTransport: 'trtc', screenDirect: true });
+    f.media.setConnected(true);
+    const online = (streamId, screenDirect) => f.media.receive({ type: 'peer', online: true, streamId, screenDirect, teacherScreen: true });
+    online('student-a', true); await tick();
+    const cloud = f.rtcInstances[0];
+    const audioChanges = () => cloud.calls.filter(c => c[0] === 'setAudio').length;
+    const audioBeforeScreen = audioChanges();
+    f.root.querySelector('[data-lesson-teacher-share]').click(); await tick();
+    const display = f.screenStreams[0].track;
+    assert.equal(screens[0].track, display); assert.equal(screens[0].peer, 'student-a');
+    assert.ok(!cloud.calls.some(c => c[0] === 'setScreen' && c[1]));
+    const notice = f.sent.filter(s => s.type === 'teacher-screen' && s.sharing).at(-1);
+    screens[0].opts.onFallback('video-loss', { lossPct: 30 });
+    f.media.receive({ type: 'screen-transport', lessonId: lesson._id, streamId: 'student-a', targetStreamId: directSettings.ownStreamId,
+        publisher: 'teacher', screenId: notice.screenId, transport: 'trtc' }); await tick();
+    assert.equal(cloud.last('setScreen')[1], display); assert.equal(screens[0].closed, true);
+    assert.equal(f.rtcInstances.length, 1); assert.equal(audioChanges(), audioBeforeScreen);
+    f.media.receive({ type: 'peer', online: false });
+    assert.equal(cloud.last('setScreen')[1], null); assert.equal(display.stopped, 0);
+    online('student-b', false); await tick();
+    assert.equal(cloud.last('setScreen')[1], null); assert.equal(screens.length, 1);
+    f.advance(1500); online('student-b', true); await tick();
+    assert.equal(screens[1].track, display); assert.equal(screens[1].peer, 'student-b');
+    f.media.receive({ type: 'screen-transport', lessonId: lesson._id, streamId: 'student-a', targetStreamId: directSettings.ownStreamId,
+        publisher: 'teacher', screenId: notice.screenId, transport: 'trtc' }); await tick();
+    assert.ok(!screens[1].closed); assert.equal(cloud.last('setScreen')[1], null);
+    assert.equal(audioChanges(), audioBeforeScreen);
+});

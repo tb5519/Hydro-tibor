@@ -4,6 +4,7 @@ import { platformUsageRange } from '../lib/platform_lesson_usage';
 import { isPlatformOwnerAccount } from '../lib/platform_owner';
 import { startPlatformTrtcUsage } from '../lib/platform_trtc_usage';
 import { PERM } from '../model/builtin';
+import { platformLessonDiagnostics } from '../model/platform_lesson_diagnostics';
 import { platformLessonReport } from '../model/platform_lesson_report';
 import { Handler } from '../service/server';
 
@@ -18,7 +19,12 @@ class PlatformUsageHandler extends Handler {
         this.response.addHeader('Cache-Control', 'private, no-store');
         if (!isPlatformOwner(this)) throw new AccessDeniedError();
         const { dateFrom, dateTo } = this.request.query;
-        this.response.body = await platformLessonReport(platformUsageRange(dateFrom, dateTo));
+        const range = platformUsageRange(dateFrom, dateTo);
+        const [usage, diagnostics] = await Promise.all([
+            platformLessonReport(range),
+            platformLessonDiagnostics(range.start, range.end, this.request.query),
+        ]);
+        this.response.body = { ...usage, diagnostics };
         this.response.template = 'manage_platform_usage.html';
     }
 }

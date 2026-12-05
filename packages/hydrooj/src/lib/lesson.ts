@@ -135,13 +135,48 @@ function validTileImage(tile: any, image: { width: number; height: number }, sha
     return tile.extras === undefined && tile.x + image.width <= tile.width && tile.y + image.height <= tile.height;
 }
 
+const qualityTriggers = ['sample', 'audio-continuous', 'audio-intermittent', 'audio-stalled', 'video-continuous',
+    'video-missing', 'connect-timeout', 'disconnected', 'transport-failed', 'negotiation-failed', 'unsupported'] as const;
+const metricLimits = { lossPct: 100, concealPct: 100, jitterMs: 60000, bufferMs: 60000, badMs: 30000, windowMs: 30000 };
+const screenReasons = ['unsupported', 'connect-timeout', 'disconnected', 'negotiation-failed', 'video-missing', 'video-loss', 'transport-failed'] as const;
+export type ScreenPublisher = 'teacher' | 'student';
+export type ScreenFallbackReason = typeof screenReasons[number];
+const screenDimensionKeys = ['width', 'height', 'captureWidth', 'captureHeight'] as const;
+const screenMetricBounds = { width: 16384, height: 16384, captureWidth: 16384, captureHeight: 16384,
+    rttMs: 60000, fps: 240, lossPct: 100, jitterMs: 60000, badMs: 30000 };
+const screenLimitReasons = ['none', 'cpu', 'bandwidth', 'other'] as const;
+export type ScreenDiagnostics = Partial<Record<keyof typeof screenMetricBounds, number>> & { limitation?: typeof screenLimitReasons[number] };
+const progressFields = [...screenDimensionKeys, 'rttMs', 'limitation'];
+const fallbackFields = [...progressFields, 'fps', 'lossPct', 'jitterMs', 'badMs'];
+
+function validScreenDiagnostics(value: any) {
+    return Object.entries(screenMetricBounds).every(([key, maximum]) => value[key] === undefined
+        || Number.isSafeInteger(value[key]) && value[key] <= maximum && value[key] >= (screenDimensionKeys.some(k => k === key) ? 1 : 0))
+        && (value.limitation === undefined || screenLimitReasons.includes(value.limitation));
+}
+
+export function screenFallbackDiagnostics(value: ScreenDiagnostics): ScreenDiagnostics {
+    return Object.fromEntries(fallbackFields.filter(key => value[key] !== undefined).map(key => [key, value[key]]));
+}
+export type LessonQualityEvidence = { trigger: typeof qualityTriggers[number] } & Partial<Record<keyof typeof metricLimits, number>>;
+
+function validEvidence(value: any): value is LessonQualityEvidence {
+    return !!value && typeof value === 'object' && !Array.isArray(value) && qualityTriggers.includes(value.trigger)
+        && Object.keys(value).every(key => key === 'trigger' || (Object.hasOwn(metricLimits, key)
+            && Number.isSafeInteger(value[key]) && value[key] >= 0 && value[key] <= metricLimits[key as keyof typeof metricLimits]))
+        && !(value.badMs > value.windowMs);
+}
+
 function validAvSignal(value: any) {
     if (typeof value.attempt !== 'string' || !/^[a-zA-Z0-9_-]{1,96}$/.test(value.attempt)) return false;
+    if (value.kind !== 'media' && ('speaking' in value || 'speechCheck' in value)) return false;
     if (value.kind === 'offer' || value.kind === 'answer') {
         return typeof value.sdp === 'string' && /^v=0\r?\n/.test(value.sdp) && value.sdp.length <= 65536
             && !('candidate' in value || 'audio' in value || 'video' in value);
     }
     if (value.kind === 'media') return typeof value.audio === 'boolean' && typeof value.video === 'boolean'
+        && (value.speaking === undefined || typeof value.speaking === 'boolean')
+        && (value.speechCheck === undefined || value.speechCheck === true && value.speaking === undefined)
         && !('candidate' in value || 'sdp' in value);
     const c = value.candidate;
     return value.kind === 'ice' && !('sdp' in value || 'audio' in value || 'video' in value)
@@ -175,23 +210,51 @@ export function validateLessonMessage(value: any) {
     const invalid = () => { throw new LessonError('INVALID_MESSAGE', '课堂消息格式不正确。'); };
     if (!value || typeof value !== 'object' || Array.isArray(value)) invalid();
     const fields: Record<string, string[]> = {
-        join: ['type', 'lessonId', 'tabId', 'trtc', 'p2p'], pulse: ['type', 'display', 'usage'],
-        'av-signal': ['type', 'lessonId', 'targetStreamId', 'attempt', 'kind', 'sdp', 'candidate', 'audio', 'video'],
-        'av-fallback': ['type', 'lessonId', 'targetStreamId', 'reason'],
-        'teacher-screen': ['type', 'lessonId', 'targetStreamId', 'sharing'],
+        join: ['type', 'lessonId', 'tabId', 'trtc', 'p2p'], pulse: ['type', 'display', 'usage', 'quality', 'screenDirect'],
+        'av-signal': ['type', 'lessonId', 'targetStreamId', 'attempt', 'kind', 'sdp', 'candidate', 'audio', 'video', 'speaking', 'speechCheck'],
+        'av-fallback': ['type', 'lessonId', 'targetStreamId', 'reason', 'evidence'],
+        'screen-signal': ['type', 'lessonId', 'targetStreamId', 'publisher', 'screenId', 'attempt', 'kind', 'sdp', 'candidate', 'frames', 'stressed', ...progressFields],
+        'screen-fallback': ['type', 'lessonId', 'targetStreamId', 'publisher', 'screenId', 'reason', ...fallbackFields],
+        'teacher-screen': ['type', 'lessonId', 'targetStreamId', 'sharing', 'screenId'],
         video: ['type', 'lessonId', 'seq', 'data', 'ticket', 'codec', 'key', 'frame'],
         'camera-window': ['type', 'lessonId', 'seq', 'level', 'seen', 'codec', 'key'], audio: ['type', 'lessonId', 'seq', 'data', 'ticket'],
         'screen-window': ['type', 'lessonId', 'seq', 'level', 'seen', 'codec', 'key', 'repair'],
         screen: ['type', 'lessonId', 'seq', 'data', 'ticket', 'tile', 'codec', 'key', 'frame', 'sharp'],
         'screen-snapshot': ['type', 'lessonId', 'seq', 'data'],
         'screen-mark': ['type', 'lessonId', 'targetStreamId', 'requestId', 'mark'],
-        'screen-view': ['type', 'lessonId', 'watching', 'flow', 'mode', 'tiles', 'sharp', 'snapshots'],
+        'screen-view': ['type', 'lessonId', 'watching', 'flow', 'mode', 'tiles', 'sharp', 'snapshots', 'screenId'],
         'screen-state': ['type', 'lessonId', 'state', 'flow', 'sharp', 'snapshots', 'requestId'],
     };
     if (!Object.hasOwn(fields, value.type) || Object.keys(value).some((key) => !fields[value.type].includes(key))) invalid();
+    if (value.screenDirect !== undefined && value.screenDirect !== true) invalid();
+    if (value.screenId !== undefined && (!lessonId(value.screenId) || value.type === 'teacher-screen' && !value.sharing
+        || value.type === 'screen-view' && (!value.watching || value.mode !== 'detail'))) invalid();
+    if (['screen-signal', 'screen-fallback'].includes(value.type)) {
+        if (!lessonId(value.lessonId) || !lessonId(value.targetStreamId) || !lessonId(value.screenId)
+            || !['teacher', 'student'].includes(value.publisher) || !validScreenDiagnostics(value)) invalid();
+        if (value.type === 'screen-fallback') {
+            if (!screenReasons.includes(value.reason)) invalid();
+        } else if (value.kind !== 'progress' && progressFields.some(key => value[key] !== undefined)) {
+            invalid();
+        } else if (value.kind === 'progress' || value.kind === 'pressure') {
+            if (typeof value.attempt !== 'string' || !/^[a-zA-Z0-9_-]{1,96}$/.test(value.attempt) || 'sdp' in value || 'candidate' in value
+                || (value.kind === 'progress' ? !Number.isSafeInteger(value.frames) || value.frames < 0 || 'stressed' in value
+                    : typeof value.stressed !== 'boolean' || 'frames' in value)) invalid();
+        } else if (!['offer', 'answer', 'ice'].includes(value.kind) || !validAvSignal(value) || 'frames' in value || 'stressed' in value
+            || value.sdp && /^m=(?!video )/m.test(value.sdp)) invalid();
+    }
+    if (value.quality !== undefined) {
+        const q = value.quality;
+        if (!q || typeof q !== 'object' || Array.isArray(q) || Object.keys(q).length !== 2 || !lessonId(q.targetStreamId)
+            || !validEvidence(q.evidence) || q.evidence.trigger !== 'sample') invalid();
+    }
+    if (value.evidence !== undefined && (!validEvidence(value.evidence) || value.evidence.trigger === 'sample')) invalid();
     if (value.usage !== undefined) {
         const u = value.usage;
-        if (!u || typeof u !== 'object' || Array.isArray(u) || Object.keys(u).length !== 6
+        if (!u || typeof u !== 'object' || Array.isArray(u)
+            || Object.keys(u).some(k => !['directAv', 'trtcAv', 'trtcScreen', 'trtcJoined', 'trtcCameraPixels', 'trtcScreenPixels',
+                'directTeacherScreen', 'directStudentScreen'].includes(k))
+            || ['directTeacherScreen', 'directStudentScreen'].some(k => u[k] !== undefined && typeof u[k] !== 'boolean')
             || ![u.directAv, u.trtcAv, u.trtcScreen, u.trtcJoined].every((flag) => typeof flag === 'boolean')
             || ![u.trtcCameraPixels, u.trtcScreenPixels].every((pixels) => Number.isSafeInteger(pixels) && pixels >= -1 && pixels <= 134217728)
             || (!u.trtcJoined && (u.trtcAv || u.trtcScreen))
@@ -284,13 +347,15 @@ export class LessonRateLimit {
     private lastSnapshot = -Infinity;
     private ink = { tokens: 45, at: 0 };
     private controls: number[] = [];
-    private signals: { at: number; length: number }[] = [];
+    private signals: Record<string, { at: number; length: number }[]> = { 'av-signal': [], 'screen-signal': [] };
     accept(type: string, length = 0, now = Date.now(), detailedScreen = false) {
-        if (type === 'av-signal') {
-            this.signals = this.signals.filter(signal => now - signal.at < 10000);
+        if (type === 'av-signal' || type === 'screen-signal') {
+            const recent = this.signals[type].filter(signal => now - signal.at < 10000);
+            this.signals[type] = recent;
             // Trickle ICE delivers a burst of candidates on multihomed devices.
-            if (this.signals.length >= 96 || this.signals.reduce((sum, signal) => sum + signal.length, length) > 256 * 1024) return false;
-            this.signals.push({ at: now, length });
+            const lanes = type === 'screen-signal' ? 2 : 1;
+            if (recent.length >= 96 * lanes || recent.reduce((sum, signal) => sum + signal.length, length) > 256 * 1024 * lanes) return false;
+            recent.push({ at: now, length });
             return true;
         }
         if (type === 'screen-mark') {

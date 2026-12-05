@@ -1,0 +1,138 @@
+import moment from 'moment-timezone';
+import { ValidationError } from '../error';
+import type { LessonQualityEvidence, ScreenFallbackReason } from '../lib/lesson';
+import { REPORT_ZONE } from '../lib/platform_lesson_usage';
+import { type Lesson, type LessonAvFallback, rooms } from './lesson';
+import {
+    type LessonQualityCheckpoint, type LessonScreenFallback, mediaQuality, mediaUsage, screenFallbacks,
+} from './lesson_media_usage';
+
+const LESSONS_PER_PAGE = 8;
+const CHECKPOINTS_PER_PAGE = 20;
+type TraceRoom = Pick<Lesson, '_id' | 'title' | 'teacherName' | 'studentName' | 'teacherUid' | 'studentUid' | 'avFallback'>;
+
+function pageNumber(value: unknown) {
+    if (value === undefined) return 1;
+    if (typeof value !== 'string' || !/^[1-9]\d{0,5}$/.test(value)) throw new ValidationError('page');
+    return Number(value);
+}
+
+const reasons: Record<LessonAvFallback['reason'], string> = {
+    unsupported: '浏览器不支持课堂直连', timeout: '直连超时', failed: '直连建立或传输失败',
+    quality: '直连质量下降', compatibility: '参与端未启用直连', unspecified: '客户端未提供具体原因',
+};
+const triggers: Record<LessonQualityEvidence['trigger'], string> = {
+    sample: '接收端检测到声音异常', 'audio-continuous': '声音持续卡顿', 'audio-intermittent': '声音反复卡顿',
+    'audio-stalled': '对方讲话时未收到声音', 'video-continuous': '摄像头画面持续卡顿', 'video-missing': '未收到摄像头画面',
+    'connect-timeout': '首次直连超时', disconnected: '直连中断后未及时恢复', 'transport-failed': '直连传输失败',
+    'negotiation-failed': '双方未能协商建立直连', unsupported: '浏览器不支持课堂直连',
+};
+const screenReasons: Record<ScreenFallbackReason, string> = {
+    unsupported: '浏览器或课堂版本未启用屏幕直连', 'connect-timeout': '屏幕直连建立超时', disconnected: '屏幕直连中断',
+    'negotiation-failed': '未能建立屏幕直连', 'video-missing': '未收到新的屏幕画面', 'video-loss': '持续丢包影响屏幕画面',
+    'transport-failed': '屏幕直连传输失败',
+};
+const localTime = (date: Date) => moment(date).tz(REPORT_ZONE).format('MM-DD HH:mm:ss');
+
+function qualityDetails(role: 'teacher' | 'student', evidence?: LessonQualityEvidence) {
+    const receive = evidence && /^(?:audio-|video-|sample$)/.test(evidence.trigger);
+    const direction = receive ? (role === 'student' ? '老师 → 学员' : '学员 → 老师') : (role === 'student' ? '学员端' : '老师端');
+    const metrics: string[] = [];
+    if (evidence) {
+        if (evidence.badMs !== undefined && evidence.windowMs !== undefined) {
+            metrics.push(`最近 ${evidence.windowMs / 1000} 秒内异常 ${evidence.badMs / 1000} 秒`);
+        }
+        if (evidence.lossPct !== undefined) metrics.push(`丢包率峰值 ${evidence.lossPct}%`);
+        if (evidence.concealPct !== undefined) metrics.push(`声音补偿率峰值 ${evidence.concealPct}%`);
+        if (evidence.jitterMs !== undefined) metrics.push(`抖动峰值 ${evidence.jitterMs} 毫秒`);
+        if (evidence.bufferMs !== undefined) metrics.push(`缓冲延迟峰值 ${evidence.bufferMs} 毫秒`);
+    }
+    return { direction, metrics };
+}
+
+type TimelineEvent = { kind: 'audio-video', fallback: LessonAvFallback, at: Date }
+    | (LessonQualityCheckpoint & { kind: 'quality' }) | (LessonScreenFallback & { kind: 'screen' });
+
+function describeEvent(event: TimelineEvent) {
+    const at = localTime(event.at);
+    if (event.kind === 'quality') return { at, label: '音视频直连采样', ...qualityDetails(event.role, event.evidence) };
+    if (event.kind === 'audio-video') {
+        const { role, evidence, reason } = event.fallback;
+        return { at, label: '主音视频切换腾讯', reason: triggers[evidence?.trigger] || reasons[reason], ...qualityDetails(role, evidence) };
+    }
+    const metrics: string[] = [];
+    if (event.badMs !== undefined) metrics.push(`异常 ${event.badMs / 1000} 秒`);
+    if (event.lossPct !== undefined) metrics.push(`丢包率 ${event.lossPct}%`);
+    if (event.jitterMs !== undefined) metrics.push(`抖动 ${event.jitterMs} 毫秒`);
+    if (event.captureWidth && event.captureHeight) metrics.push(`发送端采集 ${event.captureWidth}×${event.captureHeight}`);
+    if (event.width && event.height) metrics.push(`发送端编码 ${event.width}×${event.height}`);
+    if (event.fps !== undefined) metrics.push(`接收端解码 ${event.fps} 帧/秒`);
+    if (event.rttMs !== undefined) metrics.push(`发送端往返延迟 ${event.rttMs} 毫秒`);
+    if (event.limitation) {
+        const limiting = { none: '未受限', cpu: '受设备处理速度限制', bandwidth: '受带宽限制', other: '受其他因素限制' };
+        metrics.push(`发送端报告编码${limiting[event.limitation]}`);
+    }
+    const teacherScreen = event.publisher === 'teacher';
+    return { at, label: teacherScreen ? '老师屏幕切换腾讯' : '学员屏幕切换腾讯', reason: screenReasons[event.reason],
+        direction: teacherScreen ? '老师 → 学员' : '学员 → 老师', reporter: event.role === 'teacher' ? '老师端上报' : '学员端上报', metrics };
+}
+
+export async function platformLessonDiagnostics(start: number, end: number,
+    query: { incidentPage?: unknown, traceLesson?: unknown, samplePage?: unknown } = {}) {
+    const page = pageNumber(query.incidentPage);
+    const samplePage = pageNumber(query.samplePage);
+    const range = { $gte: new Date(start), $lt: new Date(end) };
+    // Group before paginating so a reconnect or a noisy direction cannot duplicate a lesson.
+    // All three inputs are date-indexed; only one page of identifiers is returned to Hydro.
+    const heads = await rooms.aggregate<{ _id: string, at: Date, sampledAt: Date | null, teacherScreens: number, studentScreens: number }>([
+        { $match: { 'avFallback.at': range } }, { $project: { at: '$avFallback.at' } },
+        { $unionWith: { coll: mediaQuality.collectionName, pipeline: [
+            { $match: { at: range } }, { $project: { _id: '$lessonId', at: 1, sampledAt: '$at' } },
+        ] } },
+        { $unionWith: { coll: screenFallbacks.collectionName, pipeline: [
+            { $match: { at: range } }, { $project: { _id: '$lessonId', at: 1, publisher: 1 } },
+        ] } },
+        { $group: { _id: '$_id', at: { $max: '$at' }, sampledAt: { $max: '$sampledAt' },
+            teacherScreens: { $sum: { $cond: [{ $eq: ['$publisher', 'teacher'] }, 1, 0] } },
+            studentScreens: { $sum: { $cond: [{ $eq: ['$publisher', 'student'] }, 1, 0] } } } }, { $sort: { at: -1, _id: 1 } },
+        { $skip: (page - 1) * LESSONS_PER_PAGE }, { $limit: LESSONS_PER_PAGE + 1 },
+    ]).toArray();
+    const slice = heads.slice(0, LESSONS_PER_PAGE);
+    const ids = slice.map((r) => r._id);
+    const pageRooms = ids.length ? await rooms.find({ _id: { $in: ids } }).project<TraceRoom>({
+        title: 1, teacherName: 1, studentName: 1, teacherUid: 1, studentUid: 1, avFallback: 1,
+    }).toArray() : [];
+    const info = new Map(pageRooms.map((r) => [r._id, r]));
+    const entries = slice.map(({ _id: id, at, sampledAt, teacherScreens, studentScreens }) => {
+        const room = info.get(id);
+        const fallback = room?.avFallback;
+        const inRange = fallback && +fallback.at >= start && +fallback.at < end;
+        return { id, teacher: room?.teacherName, student: room?.studentName, title: room?.title, time: localTime(at),
+            sampledAt: sampledAt && localTime(sampledAt), teacherScreens, studentScreens,
+            fallback: inRange ? { at: localTime(fallback.at), ...qualityDetails(fallback.role, fallback.evidence),
+                reason: triggers[fallback.evidence?.trigger] || reasons[fallback.reason] } : null };
+    });
+    const selected = entries.find((r) => r.id === query.traceLesson);
+    const filter = { lessonId: selected?.id, at: range };
+    const checkpoints = selected ? await rooms.aggregate<TimelineEvent>([
+        { $match: { _id: selected.id, 'avFallback.at': range } },
+        { $project: { _id: 1, at: '$avFallback.at', fallback: '$avFallback', kind: { $literal: 'audio-video' } } },
+        { $unionWith: { coll: mediaQuality.collectionName, pipeline: [
+            { $match: filter }, { $set: { kind: 'quality' } },
+        ] } },
+        { $unionWith: { coll: screenFallbacks.collectionName, pipeline: [
+            { $match: filter }, { $set: { kind: 'screen' } },
+        ] } },
+        { $sort: { at: -1, kind: 1, _id: 1 } }, { $skip: (samplePage - 1) * CHECKPOINTS_PER_PAGE }, { $limit: CHECKPOINTS_PER_PAGE + 1 },
+    ]).toArray() : [];
+    let observation = '';
+    if (selected?.fallback) {
+        const room = info.get(selected.id);
+        const uids = await mediaUsage.distinct('uid', { lessonId: room._id, trtcAv: true, endAt: { $gt: room.avFallback.at } });
+        const peers = [uids.includes(room.teacherUid) && '老师端', uids.includes(room.studentUid) && '学员端'].filter(Boolean);
+        observation = peers.length ? `${peers.join('、')}已上报腾讯音视频通道` : '尚无腾讯音视频通道上报';
+    }
+    return { page, hasNext: heads.length > LESSONS_PER_PAGE, entries, selected: selected?.id,
+        samplePage, sampleHasNext: checkpoints.length > CHECKPOINTS_PER_PAGE, observation,
+        samples: checkpoints.slice(0, CHECKPOINTS_PER_PAGE).map(describeEvent) };
+}

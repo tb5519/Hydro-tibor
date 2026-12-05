@@ -24,7 +24,7 @@ async function check() {
     const system = require('../packages/hydrooj/src/model/system').default;
     const { classes } = require('../packages/hydrooj/src/model/class_time');
     const { rooms } = require('../packages/hydrooj/src/model/lesson');
-    const { mediaUsage } = require('../packages/hydrooj/src/model/lesson_media_usage');
+    const { mediaUsage, mediaQuality, screenFallbacks } = require('../packages/hydrooj/src/model/lesson_media_usage');
     await system.set('workspace.enabled', true);
     const password = randomBytes(24).toString('base64url');
     const account = (name, uid) => users.create(name + '@test.invalid', name, password, uid);
@@ -111,6 +111,69 @@ async function check() {
     assert.deepEqual(cells(idle), ['0', '0', '0', '0', '0', '0', '0']);
     assert.equal(rowFor(pupil), undefined);
 
+    const traceDay = new Date(Date.now() - 2 * 86400000).toISOString().slice(0, 10);
+    const traceTime = i => new Date(+new Date(traceDay + 'T02:00:00Z') + i * 60000);
+    const traceRange = { dateFrom: traceDay, dateTo: traceDay };
+    const traceRoom = { ...await rooms.findOne({ _id: lesson }), title: '练习讲解', startAt: traceTime(0), endAt: traceTime(60) };
+    const reason = { at: traceTime(40), uid: pupil, role: 'student', reason: 'quality',
+        evidence: { trigger: 'audio-intermittent', lossPct: 18, jitterMs: 110, badMs: 8000, windowMs: 24000 } };
+    await rooms.insertMany([{ ...traceRoom, _id: 'test-switched', avFallback: reason }, { ...traceRoom, _id: 'test-sampled' },
+        { ...traceRoom, _id: 'screens-only' },
+        { ...traceRoom, _id: 'old-client', avFallback: { at: traceTime(45), uid: teaching, role: 'teacher', reason: 'unspecified' } }]);
+    await mediaQuality.insertMany(Array.from({ length: 21 }, (_, i) => ({ _id: 'q' + i,
+        lessonId: 'test-switched', at: traceTime(i), uid: pupil, role: 'student', evidence: { trigger: 'sample', lossPct: i } })));
+    await mediaQuality.insertOne({ _id: 'teacher-issue', lessonId: 'test-sampled', at: traceTime(4), uid: teaching, role: 'teacher',
+        evidence: { trigger: 'sample', jitterMs: 88 } });
+    await mediaUsage.insertMany([teaching, pupil].map(uid => ({ _id: 'verified-' + uid, lessonId: 'test-switched',
+        uid, teacherUid: teaching, studentUid: pupil, startAt: traceTime(41), endAt: traceTime(44), trtcAv: true, trtcJoined: true,
+        trtcCameraPixels: 0, trtcScreenPixels: 0 })));
+    const screenEvent = { teacherUid: teaching, studentUid: pupil, uid: pupil, role: 'student', publisher: 'teacher',
+        reason: 'video-loss', badMs: 12000, jitterMs: 170, lossPct: 24, captureWidth: 1920, captureHeight: 1080,
+        width: 1280, height: 720, fps: 8, rttMs: 430, limitation: 'bandwidth' };
+    await screenFallbacks.insertMany([
+        { ...screenEvent, _id: 'screen-single', lessonId: 'test-switched', screenId: 'share-live', at: traceTime(39) },
+        { ...screenEvent, _id: 'screen-teacher', lessonId: 'screens-only', screenId: 'teacher-share', at: traceTime(32) },
+        { ...screenEvent, _id: 'screen-student', lessonId: 'screens-only', screenId: 'student-share', publisher: 'student',
+            role: 'teacher', uid: teaching, at: traceTime(32), reason: 'connect-timeout' },
+        { ...screenEvent, _id: 'screen-outside-day', lessonId: 'screens-only', screenId: 'later-share', at: traceTime(1500) },
+    ]);
+    const issues = pageDoc(status(await asOwner.get(target).query(traceRange), 200));
+    assert.equal(issues.querySelectorAll('.pu-lesson').length, 4);
+    assert.match(issues.querySelector('#pu-lesson-old-client').textContent, /切换腾讯 · 老师端 · 客户端未提供具体原因/);
+    const switched = issues.querySelector('#pu-lesson-test-switched');
+    assert.match(switched.textContent, /10:40:00 · 主音视频切换腾讯 · 老师 → 学员 · 声音反复卡顿/);
+    const follow = async (container, label) => {
+        const link = [...container.querySelectorAll('a')].find(a => a.textContent.trim() === label);
+        assert.ok(link, label);
+        return pageDoc(status(await asOwner.get(link.getAttribute('href').split('#')[0]), 200));
+    };
+    const detail = await follow(switched, '查看详情');
+    assert.match(detail.querySelector('.pu-evidence').textContent, /最近 24 秒内异常 8 秒 · 丢包率峰值 18% · 抖动峰值 110 毫秒/);
+    assert.match(detail.querySelector('.pu-evidence').textContent, /老师端、学员端已上报腾讯音视频通道/);
+    assert.equal(detail.querySelectorAll('.pu-checkpoints li').length, 20);
+    assert.match(detail.querySelector('.pu-checkpoints li').textContent, /主音视频切换腾讯/);
+    assert.match(detail.querySelectorAll('.pu-checkpoints li')[1].textContent, /老师屏幕切换腾讯/);
+    const next = await follow(detail, '下一页记录');
+    assert.equal(next.querySelectorAll('.pu-checkpoints li').length, 3);
+    assert.match([...next.querySelectorAll('.pu-checkpoints li')].at(-1).textContent, /老师 → 学员 · 丢包率峰值 0%/);
+    const screenRow = issues.querySelector('#pu-lesson-screens-only');
+    assert.match(screenRow.textContent, /老师屏幕 1 次 · 学员屏幕 1 次/);
+    assert.doesNotMatch(screenRow.textContent, /主音视频切换腾讯|音视频直连质量异常/);
+    const screenDetail = await follow(screenRow, '查看详情');
+    const screenList = screenDetail.querySelector('#pu-lesson-screens-only .pu-checkpoints');
+    assert.equal(screenList.children.length, 2);
+    assert.match(screenList.textContent, /10:32:00老师屏幕切换腾讯 · 老师 → 学员 · 持续丢包影响屏幕画面 · 学员端上报 · 异常 12 秒 · 丢包率 24% · 抖动 170 毫秒/);
+    assert.match(screenList.textContent, /发送端采集 1920×1080 · 发送端编码 1280×720 · 接收端解码 8 帧.秒 · 发送端往返延迟 430 毫秒 · 发送端报告编码受带宽限制/);
+    assert.match(screenList.textContent, /10:32:00学员屏幕切换腾讯 · 学员 → 老师 · 屏幕直连建立超时 · 老师端上报/);
+    const sampled = await follow(issues.querySelector('#pu-lesson-test-sampled'), '查看详情');
+    assert.match(sampled.querySelector('.pu-checkpoints li').textContent, /学员 → 老师 · 抖动峰值 88 毫秒/);
+    assert.ok(!sampled.querySelector('#pu-lesson-test-sampled').textContent.includes('切换腾讯'));
+    assert.equal(doc.querySelectorAll('.pu-lesson').length, 0);
+    for (const other of [asAdmin, asTeacher, asPupil]) {
+        const denial = status(await other.get(target).query({ ...traceRange, traceLesson: 'test-switched' }), 403);
+        assert.ok(!denial.text.includes('声音反复卡顿') && !denial.text.includes('丢包率峰值 18%') && !denial.text.includes('老师屏幕切换腾讯'));
+    }
+
     for (const agent of [asAdmin, asTeacher]) {
         assert.ok(!menuIds(pageDoc(status(await agent.get(panel), 200))).includes(menuKey));
     }
@@ -123,7 +186,7 @@ async function check() {
     const earlier = pageDoc(status(await asOwner.get(target).query({ dateFrom: '2024-01-11', dateTo: '2024-01-11' }), 200));
     assert.ok(![...earlier.querySelectorAll('.pu-id')].some(item => item.textContent === 'UID ' + former));
     assert.equal(earlier.querySelector('input[name=dateFrom]').value, '2024-01-11');
-    console.log('PASS genuine owner login, final sidebar link, route visibility for admin/teacher/pupil, history, media channels, resource weighting, zero and filtered usage');
+    console.log('PASS genuine owner login, final sidebar link, route visibility for admin/teacher/pupil, history, media channels, resource weighting, filtered usage, directional diagnostics, switch evidence and checkpoint pagination');
 }
 
 const timer = setTimeout(() => { console.error('Platform usage HTTP test timed out'); process.exit(1); }, 120000);

@@ -3,6 +3,9 @@
 {% macro amount(value, unit='', missing='未记录', partial=false) -%}
   {% if value is number %}{{ value|round(2) }}{% if unit %}<small>{{ unit }}</small>{% endif %}{% if partial %}<small class="pu-partial">部分可估</small>{% endif %}{% else %}<span class="pu-missing">{{ missing }}</span>{% endif %}
 {%- endmacro %}
+{% macro traceUrl(page, lesson='', sample=1) -%}
+{{ url('manage_platform_usage', query={dateFrom:dateFrom,dateTo:dateTo,incidentPage:page,traceLesson:lesson,samplePage:sample}, anchor=('pu-lesson-' + lesson) if lesson else 'pu-trace') }}
+{%- endmacro %}
 <style>
 .platform-usage { --pu-ink:#192e45; --pu-muted:#516477; --pu-line:#dce5ec; --pu-teal:#17686d; color:var(--pu-ink); font-variant-numeric:tabular-nums; }
 .platform-usage *, .platform-usage *::before { box-sizing:border-box; }
@@ -39,6 +42,23 @@
 .platform-usage .pu-notes { padding:13px 2px; color:var(--pu-muted); font-size:13px; line-height:1.65; }
 .platform-usage .pu-notes summary { cursor:pointer; font-weight:650; color:#395564; }
 .platform-usage .pu-notes p { margin:7px 0 0; }
+.platform-usage .pu-trace { margin:4px 0 20px; }
+.platform-usage .pu-lesson { padding:14px clamp(12px,2vw,20px); border-top:1px solid var(--pu-line); scroll-margin-top:64px; }
+.platform-usage .pu-lesson-head, .platform-usage .pu-pagination { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px 14px; }
+.platform-usage .pu-lesson-head h3 { margin:0; color:var(--pu-ink); font-size:15px; line-height:1.45; overflow-wrap:anywhere; }
+.platform-usage .pu-lesson-head h3 span { color:var(--pu-muted); font-size:13px; font-weight:450; }
+.platform-usage .pu-lesson p { margin:5px 0 0; line-height:1.55; font-size:13px; color:var(--pu-muted); overflow-wrap:anywhere; }
+.platform-usage .pu-lesson strong { color:#87430f; font-weight:650; }
+.platform-usage .pu-lesson a, .platform-usage .pu-pagination a { color:var(--pu-teal); font-size:13px; font-weight:650; }
+.platform-usage .pu-evidence { margin-top:12px; padding:12px; border:1px solid var(--pu-line); border-radius:8px; background:#f7fafb; }
+.platform-usage .pu-evidence h4 { margin:0 0 4px; font-size:13px; font-weight:700; }
+.platform-usage .pu-checkpoints { list-style:none; margin:8px 0; padding:0; }
+.platform-usage .pu-checkpoints li { padding:6px 0; border-top:1px solid var(--pu-line); color:var(--pu-muted); font-size:12px; }
+.platform-usage .pu-checkpoints time { margin-right:8px; font-weight:650; }
+.platform-usage .pu-pagination { padding:10px clamp(12px,2vw,20px); color:var(--pu-muted); font-size:12px; border-top:1px solid var(--pu-line); }
+.platform-usage .pu-evidence .pu-pagination { padding:8px 0 0; }
+.platform-usage .pu-footnote { color:var(--pu-muted); margin:0; padding:10px clamp(12px,2vw,20px); border-top:1px solid var(--pu-line); font-size:12px; line-height:1.6; }
+.platform-usage #pu-trace { scroll-margin-top:64px; }
 @media(max-width:720px) {
  .platform-usage .pu-filter label { flex:1 1 118px; }
  .platform-usage .pu-filter button { flex:1 1 auto; }
@@ -88,5 +108,56 @@
     <p>单独通过腾讯传输的屏幕共享也会计入腾讯额度。额度按补充包标准分钟折算。语音、标清、高清、超高清、2K、4K 的倍率分别为 1、2、4、9、16、36。记录不完整时会标为「部分可估」，实际扣量以腾讯云账单为准。</p>
     {% if cloudNote %}<p>{{ cloudNote }}</p>{% endif %}
   </details>
+  <section id="pu-trace" class="pu-report pu-trace" aria-labelledby="pu-trace-title">
+    <div class="pu-report-head"><h2 id="pu-trace-title">课堂问题追溯</h2><span>按最近异常时间排序</span></div>
+    {% for item in diagnostics.entries %}
+      <article class="pu-lesson" id="pu-lesson-{{ item.id }}">
+        <div class="pu-lesson-head">
+          <h3>{{ item.teacher or '老师' }} · {{ item.student or '学员' }} <span>{{ item.title }}</span></h3>
+          {% if diagnostics.selected == item.id %}<a href="{{ traceUrl(diagnostics.page) }}">收起详情</a>
+          {% else %}<a href="{{ traceUrl(diagnostics.page,item.id) }}">查看详情</a>{% endif %}
+        </div>
+        {% if item.fallback %}
+          <p><time>{{ item.fallback.at }}</time> · <strong>主音视频切换腾讯</strong> · {{ item.fallback.direction }} · {{ item.fallback.reason }}</p>
+        {% elif item.sampledAt %}
+          <p><time>{{ item.sampledAt }}</time> · <strong>音视频直连质量异常</strong></p>
+        {% endif %}
+        {% if item.teacherScreens or item.studentScreens %}
+          <p>高清屏幕切换腾讯 · {% if item.teacherScreens %}老师屏幕 {{ item.teacherScreens }} 次{% endif %}{% if item.teacherScreens and item.studentScreens %} · {% endif %}{% if item.studentScreens %}学员屏幕 {{ item.studentScreens }} 次{% endif %}</p>
+        {% endif %}
+        {% if diagnostics.selected == item.id %}
+          <div class="pu-evidence">
+            {% if item.fallback %}
+              {% if item.fallback.metrics|length %}<p>{{ item.fallback.metrics|join(' · ') }}</p>{% endif %}
+              <p>{{ diagnostics.observation }}</p>
+            {% endif %}
+            <h4>课堂通道时间线</h4>
+            {% if diagnostics.samples|length %}
+              <ol class="pu-checkpoints">{% for event in diagnostics.samples %}
+                <li><time>{{ event.at }}</time><strong>{{ event.label }}</strong> · {{ event.direction }}{% if event.reason %} · {{ event.reason }}{% endif %}{% if event.reporter %} · {{ event.reporter }}{% endif %}{% if event.metrics|length %} · {{ event.metrics|join(' · ') }}{% endif %}</li>
+              {% endfor %}</ol>
+            {% else %}<p>所选时段暂无可查看的通道记录。</p>{% endif %}
+            {% if diagnostics.samplePage > 1 or diagnostics.sampleHasNext %}
+              <nav class="pu-pagination" aria-label="课堂时间线翻页">
+                {% if diagnostics.samplePage > 1 %}<a href="{{ traceUrl(diagnostics.page,item.id,diagnostics.samplePage-1) }}">上一页记录</a>{% endif %}
+                <span>第 {{ diagnostics.samplePage }} 页</span>
+                {% if diagnostics.sampleHasNext %}<a href="{{ traceUrl(diagnostics.page,item.id,diagnostics.samplePage+1) }}">下一页记录</a>{% endif %}
+              </nav>
+            {% endif %}
+          </div>
+        {% endif %}
+      </article>
+    {% else %}
+      <p class="pu-empty">这段时间没有查到已记录的切换或直连异常。</p>
+    {% endfor %}
+    {% if diagnostics.page > 1 or diagnostics.hasNext %}
+      <nav class="pu-pagination" aria-label="问题课堂翻页">
+        {% if diagnostics.page > 1 %}<a href="{{ traceUrl(diagnostics.page-1) }}">上一页课堂</a>{% endif %}
+        <span>第 {{ diagnostics.page }} 页</span>
+        {% if diagnostics.hasNext %}<a href="{{ traceUrl(diagnostics.page+1) }}">下一页课堂</a>{% endif %}
+      </nav>
+    {% endif %}
+    <p class="pu-footnote">切换原因从启用诊断后开始记录。直连异常采样保留 90 天。</p>
+  </section>
 </div>
 {% endblock %}

@@ -31,10 +31,10 @@ async function startPeer(teacher) {
     const video = document.querySelector('video');
     window.diagnostics = { fallback: [], states: [], audio: null };
     window.engine = Direct.createLessonDirect({
-        teacher, iceServers: [],
+        teacher, iceServers: [], diagnostics: true,
         send(signal) { void window.deliver(signal); return true; },
         onConnection(state) { diagnostics.states.push(state); },
-        onFallback(reason) { diagnostics.fallback.push(reason); },
+        onFallback(reason, evidence) { diagnostics.fallback.push({ reason, trigger: evidence?.trigger }); },
         onRemoteTrack(kind, track) {
             if (kind === 'audio') diagnostics.audio = track;
             else {
@@ -55,20 +55,25 @@ async function startPeer(teacher) {
 
 // Route this isolated pair's two UDP candidates through one socket on the test host.
 // This drops actual encrypted media datagrams without changing either browser's stats.
-async function lossyPath(t) {
+async function lossyPath(t, mode) {
     const host = Object.values(os.networkInterfaces()).flat().find(ip => ip.family === 'IPv4' && !ip.internal)?.address || '127.0.0.1';
     const socket = dgram.createSocket('udp4');
     await new Promise(resolve => socket.bind(0, host, resolve));
     t.after(() => socket.close());
     const originalPorts = [];
-    let impairment = false;
+    let impairedSince;
     let received = 0;
     let dropped = 0;
     socket.on('message', (bytes, origin) => {
         const role = originalPorts.indexOf(origin.port);
         if (origin.address !== host || role < 0 || !originalPorts[1 - role]) return;
         received++;
-        if (impairment && (received * 73) % 100 < 72) { dropped++; return; }
+        if (impairedSince) {
+            const congested = (Date.now() - impairedSince) % 6000 < 4000;
+            const drop = mode === 'one-way' ? role === 0 && congested && (received * 73) % 100 < 35
+                : (received * 73) % 100 < 72;
+            if (drop) { dropped++; return; }
+        }
         socket.send(bytes, originalPorts[1 - role], host);
     });
     return {
@@ -86,13 +91,13 @@ async function lossyPath(t) {
             fields[4] = host; fields[5] = String(socket.address().port);
             return { ...message, candidate: { ...message.candidate, candidate: fields.join(' ') } };
         },
-        impair() { assert(received > 0, 'the test link must actually carry media'); impairment = true; },
+        impair() { assert(received > 0, 'the test link must actually carry media'); impairedSince = Date.now(); },
         get dropped() { return dropped; },
     };
 }
 
-async function paired(t, withWebKit, injectLoss = false) {
-    const link = injectLoss ? await lossyPath(t) : null;
+async function paired(t, withWebKit, lossMode) {
+    const link = lossMode ? await lossyPath(t, lossMode) : null;
     const server = http.createServer((req, res) => {
         if (req.url === '/direct.js') { res.writeHead(200, { 'Content-Type': 'text/javascript' }); res.end(script); }
         else {
@@ -140,9 +145,19 @@ async function paired(t, withWebKit, injectLoss = false) {
     assert(colors[1][0] > colors[1][2] + 50, 'student actually decoded the red teacher frames');
     if (link) {
         await Promise.all(pages.map(page => page.waitForFunction(() => diagnostics.states.includes('connected'))));
+        if (lossMode === 'one-way') {
+            await Promise.all(pages.map(page => page.evaluate(() => engine.setCamera(null))));
+            await Promise.all(pages.map(page => page.waitForFunction(() => !document.querySelector('video').srcObject)));
+        }
         link.impair();
-        await Promise.any(pages.map(page => page.waitForFunction(() => diagnostics.fallback.length, null, { timeout: 30000 })))
+        const affected = lossMode === 'one-way' ? [pages[1]] : pages;
+        await Promise.any(affected.map(page => page.waitForFunction(() => diagnostics.fallback.length, null, { timeout: 35000 })))
             .catch(async () => assert.fail(JSON.stringify({ dropped: link.dropped, peers: await peerState() })));
+        if (lossMode === 'one-way') {
+            const [teacher, student] = await peerState();
+            assert.deepEqual(teacher.fallback, []);
+            assert.match(student.fallback[0].trigger, /^audio-/);
+        }
         assert(link.dropped > 100, 'sustained real media loss must trigger the quality fallback');
         assert.deepEqual(errors, []);
         await Promise.all(pages.map(page => page.evaluate(() => engine.dispose())));
@@ -168,5 +183,6 @@ if (process.env.LESSON_MAC_BROWSERS === '1') {
 }
 
 if (process.env.LESSON_RTC_PACKET_LOSS === '1') {
-    it('sustained 72% datagram loss in an established browser call requests a room-wide fallback', t => paired(t, false, true));
+    it('sustained 72% datagram loss in an established browser call requests a room-wide fallback', t => paired(t, false, 'severe'));
+    it('one-way intermittent datagram loss in a browser voice lesson is reported by the affected learner', t => paired(t, false, 'one-way'));
 }

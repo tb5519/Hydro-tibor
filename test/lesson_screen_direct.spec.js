@@ -1,0 +1,201 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const vm = require('node:vm');
+const { webcrypto } = require('node:crypto');
+const esbuild = require('esbuild');
+
+const code = esbuild.buildSync({
+    entryPoints: [path.join(__dirname, '../packages/ui-default/components/lesson/screen_direct.ts')],
+    bundle: true, write: false, format: 'cjs', platform: 'browser',
+}).outputFiles[0].text;
+const turn = () => new Promise(resolve => setImmediate(resolve));
+const sdp = 'v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\n';
+const picture = () => ({ kind: 'video', readyState: 'live', enabled: true, contentHint: '', stop() { assert.fail('borrowed capture stopped'); } });
+const inbound = (framesDecoded, packetsReceived = 100, packetsLost = 0, extra = {}) => ({
+    type: 'inbound-rtp', kind: 'video', id: 'r', framesDecoded, packetsReceived, packetsLost, jitter: 0, ...extra,
+});
+
+function setup(publisher, { supported = true, rejectPriority = false } = {}) {
+    let now = 0, ready = 0;
+    const timers = new Set(), signals = [], peers = [], failures = [], tracks = [];
+    class Peer {
+        constructor(cfg) {
+            this.cfg = cfg;
+            this.connectionState = 'new'; this.iceConnectionState = 'new';
+            this.rows = []; this.transceivers = []; this.candidates = [];
+            peers.push(this);
+        }
+        addTransceiver(kind, init = {}) {
+            const sender = {
+                track: null, limits: null,
+                async replaceTrack(track) { this.track = track; },
+                getParameters() { return { encodings: [{}] }; },
+                async setParameters(params) {
+                    if (rejectPriority && params.degradationPreference) throw Error('optional field');
+                    this.limits = params;
+                },
+            };
+            const t = { sender, receiver: { track: picture() }, direction: init.direction };
+            assert.equal(kind, 'video'); this.transceivers.push(t); return t;
+        }
+        async createOffer() { return { type: 'offer', sdp }; }
+        async createAnswer() { return { type: 'answer', sdp }; }
+        async setLocalDescription(d) { this.localDescription = d; }
+        async setRemoteDescription(d) {
+            this.remoteDescription = d;
+            if (d.type === 'offer') this.ontrack({ track: this.addTransceiver('video').receiver.track });
+        }
+        async addIceCandidate(c) { assert.ok(this.remoteDescription); this.candidates.push(c); }
+        async getStats() { return this.rows; }
+        getTransceivers() { return this.transceivers; }
+        state(s) { this.connectionState = s; this.onconnectionstatechange?.(); }
+        close() { this.closed = true; }
+    }
+    const module = { exports: {} };
+    vm.runInNewContext(code, {
+        module, exports: module.exports, performance: { now: () => now }, crypto: webcrypto,
+        RTCPeerConnection: supported ? Peer : undefined,
+        setInterval(fn) { timers.add(fn); return fn; }, clearInterval(fn) { timers.delete(fn); },
+    });
+    const link = module.exports.createDirectScreen({
+        publisher, iceServers: [{ urls: ['stun:local.invalid', 'turn:relay.invalid'], username: 'never-transferred' }],
+        send(s) { signals.push(s); return true; }, onRemoteTrack(t) { tracks.push(t); },
+        onFallback(r, evidence) { failures.push([r, evidence]); }, onReady() { ready++; },
+    });
+    const receive = (m, attempt = signals.find(s => s.kind === 'offer')?.attempt || 'lease-a', streamId = 'peer-a') =>
+        link.receive({ streamId, attempt, targetStreamId: 'me', ...m });
+    const tick = async ms => { now += ms; timers.forEach(fn => fn()); await turn(); };
+    const start = async () => {
+        if (publisher) await link.setTrack(picture());
+        link.setPeer('peer-a'); await turn();
+        receive({ kind: publisher ? 'answer' : 'offer', sdp }); await turn();
+        peers[0].state('connected'); await turn();
+        return peers[0];
+    };
+    return { link, peers, signals, failures, tracks, get ready() { return ready; }, receive, tick, start };
+}
+
+test('screen sends only a video transceiver, preserves capture ownership and limits cross-lease/relay candidates', async () => {
+    const h = setup(true);
+    const screen = picture();
+    await h.link.setTrack(screen); h.link.setPeer('peer-a'); await turn();
+    const p = h.peers[0], t = p.transceivers[0];
+    assert.equal(t.direction, 'sendonly'); assert.equal(t.sender.track, screen);
+    assert.equal(screen.contentHint, 'detail'); assert.equal(t.sender.limits.degradationPreference, 'maintain-resolution');
+    assert.equal(t.sender.limits.encodings[0].maxFramerate, 30);
+    assert.deepEqual(JSON.parse(JSON.stringify(p.cfg.iceServers)), [{ urls: ['stun:local.invalid'] }]);
+    const host = { candidate: 'candidate:1 1 UDP 1 127.0.0.1 10 typ host', sdpMid: '0' };
+    const relay = { ...host, candidate: host.candidate.replace('typ host', 'typ relay') };
+    h.receive({ kind: 'answer', sdp }, 'wrong');
+    h.receive({ kind: 'ice', candidate: host }); h.receive({ kind: 'ice', candidate: host });
+    h.receive({ kind: 'ice', candidate: relay }); h.receive({ kind: 'answer', sdp: sdp + 'a=' + relay.candidate + '\r\n' });
+    await turn();
+    assert.equal(p.candidates.length, 1); assert.equal(p.remoteDescription.sdp, sdp);
+    h.link.dispose(); assert.equal(p.closed, true); assert.equal(screen.readyState, 'live');
+    h.receive({ kind: 'offer', sdp }); await h.tick(20000);
+    assert.equal(h.failures.length, 0);
+});
+
+test('retransmits unanswered offers, accepts duplicate offers without renegotiation and excludes audio m-lines', async () => {
+    const h = setup(true); h.link.setPeer('peer-a'); await turn();
+    await h.tick(2000); assert.equal(h.signals.filter(s => s.kind === 'offer').length, 2);
+    const r = setup(false);
+    r.link.setPeer('peer-a');
+    r.receive({ kind: 'offer', sdp: sdp + 'm=audio 9\r\n' }, 'wrong-attempt');
+    await turn(); assert.equal(r.signals.length, 0);
+    r.receive({ kind: 'offer', sdp }); r.receive({ kind: 'offer', sdp }); await turn();
+    assert.equal(r.peers[0].transceivers.length, 1);
+    assert.equal(r.peers[0].transceivers[0].direction, 'recvonly');
+    assert.equal(r.signals.filter(s => s.kind === 'answer').length, 2);
+});
+
+test('confirms incoming decoded picture then tolerates an indefinitely unchanged code page', async () => {
+    const h = setup(false); const p = await h.start();
+    assert.equal(h.ready, 0);
+    p.rows = [inbound(1)]; await h.tick(2000);
+    for (let i = 0; i < 400; i++) await h.tick(2000);
+    assert.equal(h.ready, 1); assert.equal(h.failures.length, 0);
+    h.link.confirmFrame(); assert.equal(h.ready, 1);
+});
+
+test('authorized receiver escalates a missing first frame or an actually frozen moving desktop once', async () => {
+    const empty = setup(false); await empty.start(); await empty.tick(12500); await empty.tick(20000);
+    assert.equal(empty.failures.length, 1); assert.equal(empty.failures[0][0], 'video-missing');
+    const h = setup(false); const p = await h.start();
+    p.rows = [inbound(3)]; await h.tick(2000);
+    for (let i = 1; i <= 8; i++) {
+        h.receive({ kind: 'progress', frames: i * 40 }); await turn(); await h.tick(2000);
+    }
+    assert.equal(h.failures.length, 1); assert.equal(h.failures[0][0], 'video-missing');
+    assert.ok(h.failures[0][1].badMs >= 10000);
+    assert.ok(!p.closed && h.tracks.at(-1), 'keeps direct picture until cloud can display');
+});
+
+test('loss without visible impairment stays direct; sustained loss with dropped frames records one fallback', async () => {
+    const h = setup(false); const p = await h.start();
+    for (let i = 1; i <= 8; i++) {
+        p.rows = [inbound(i * 30, i * 75, i * 25)]; await h.tick(2000);
+    }
+    assert.equal(h.failures.length, 0);
+    for (let i = 9; i <= 18; i++) {
+        p.rows = [inbound(i * 22, i * 75, i * 25, { framesDropped: i * 5, jitter: .18 })]; await h.tick(2000);
+    }
+    assert.equal(h.failures.length, 1);
+    assert.deepEqual(JSON.parse(JSON.stringify(h.failures[0])), ['video-loss', { fps: 11, lossPct: 25, jitterMs: 180, badMs: 10000 }]);
+});
+
+test('screen quality yields first to congestion and explicit pressure from either classroom endpoint', async () => {
+    const h = setup(true, { rejectPriority: true }); const p = await h.start(); const sender = p.transceivers[0].sender;
+    const speed = () => sender.limits.encodings[0].maxBitrate;
+    assert.equal(speed(), 3600000);
+    p.rows = [{ type: 'remote-inbound-rtp', roundTripTime: .55 }]; await h.tick(2000);
+    assert.equal(speed(), 1100000);
+    h.receive({ kind: 'pressure', stressed: true }); await turn();
+    assert.equal(speed(), 450000); assert.equal(sender.limits.encodings[0].maxFramerate, 5);
+    h.link.setAudioPressure(true); h.receive({ kind: 'pressure', stressed: false }); await turn();
+    assert.equal(speed(), 450000);
+    p.rows = []; h.link.setAudioPressure(false); await h.tick(10000); assert.equal(speed(), 3600000);
+    h.receive({ kind: 'pressure', stressed: true }); await turn(); await h.tick(17000);
+    assert.equal(speed(), 3600000, 'lost release signal expires');
+    const r = setup(false); await r.start();
+    r.link.setAudioPressure(true); r.link.setAudioPressure(false);
+    assert.deepEqual(r.signals.filter(s => s.kind === 'pressure').map(s => s.stressed), [true, false]);
+});
+
+test('short disconnection and a replaced lease do not assign an earlier failure to a new screen', async () => {
+    const h = setup(true); const p = await h.start();
+    p.state('disconnected'); await h.tick(3000); p.state('connected');
+    assert.equal(h.failures.length, 0);
+    p.state('disconnected'); await h.tick(6000); assert.equal(h.failures[0][0], 'disconnected');
+    const stale = p.onconnectionstatechange;
+    h.link.setPeer('peer-b'); await turn(); stale(); await h.tick(12001);
+    assert.equal(h.failures.length, 2); assert.equal(h.failures[1][0], 'connect-timeout');
+    const unsupported = setup(true, { supported: false });
+    unsupported.link.setPeer('peer-a'); assert.equal(unsupported.failures[0][0], 'unsupported');
+});
+
+test('screen fallback evidence is bounded, distinguishes capture and encoding, and never includes screen contents', async () => {
+    const h = setup(false); const p = await h.start();
+    p.rows = [inbound(10)]; await h.tick(2000);
+    const diagnostic = { captureWidth: 2560, captureHeight: 1440, width: 1920, height: 1080, rttMs: 123.45,
+        limitation: 'bandwidth', pixels: 'must never be saved' };
+    for (let i = 1; i <= 10; i++) {
+        h.receive({ kind: 'progress', frames: i * 33, ...diagnostic }); await turn(); await h.tick(1501.437);
+    }
+    assert.equal(h.failures[0][0], 'video-missing');
+    const e = JSON.parse(JSON.stringify(h.failures[0][1]));
+    assert.deepEqual(e, { captureWidth: 2560, captureHeight: 1440, width: 1920, height: 1080, fps: 0,
+        limitation: 'bandwidth', rttMs: 123, badMs: 10510 });
+    const waiting = setup(false); waiting.link.setPeer('peer-a'); await waiting.tick(45099.9);
+    assert.equal(waiting.failures[0][1].badMs, 30000);
+    const sender = setup(true); const peer = await sender.start();
+    const local = picture(); local.getSettings = () => ({ width: 1440, height: 900 });
+    await sender.link.setTrack(local);
+    peer.rows = [{ type: 'remote-inbound-rtp', roundTripTime: .109 }, { type: 'outbound-rtp', kind: 'video', framesEncoded: 40,
+        frameWidth: 1280, frameHeight: 800, qualityLimitationReason: 'cpu' }];
+    await sender.tick(2000);
+    const sent = sender.signals.find(event => event.kind === 'progress');
+    assert.equal(sent.captureWidth, 1440); assert.equal(sent.width, 1280);
+    assert.equal(sent.rttMs, 109); assert.equal(sent.limitation, 'cpu'); assert.equal(sent.fps, undefined);
+});

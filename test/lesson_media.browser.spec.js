@@ -1091,21 +1091,24 @@ for (const engine of process.env.LESSON_MAC_BROWSERS === '1' ? ['chromium', 'web
 // Replace the paid room with a local WebRTC pair. The classroom UI still owns
 // the capture, subscription and video elements, including the desktop PiP button.
 const screenPairs = ['chromium/chromium', ...(process.env.LESSON_MAC_BROWSERS === '1' ? ['chromium/webkit', 'webkit/chromium'] : [])];
-for (const { pair, late } of [...screenPairs.map(pair => ({ pair, late: false })), { pair: 'chromium/chromium', late: true }]) {
-    it(late ? 'direct classroom: late learner in PiP receives teacher desktop pixels after initial broadcast failures'
+const screenCases = [...screenPairs.map(pair => ({ pair })), { pair: 'chromium/chromium', late: true },
+    ...screenPairs.flatMap(pair => ['teacher', 'student'].map(failedPublisher => ({ pair, screenDirect: true, failedPublisher })))];
+for (const { pair, late, screenDirect, failedPublisher } of screenCases) {
+    it(screenDirect ? `${pair}: both HD desktops prefer peer-to-peer and a failed ${failedPublisher} screen leaves speech and the other desktop direct`
+        : late ? 'direct classroom: late learner in PiP receives teacher desktop pixels after initial broadcast failures'
         : `${pair}: the teacher shares the whole desktop in both-direction screen calls`, async t => {
         const engines = pair.split('/');
         const wk = engines.includes('webkit') ? await webkit.launch() : null;
         if (wk) t.after(() => wk.close());
         const sessions = await Promise.all(engines.map((engine, index) => fixture(t, {
-            uid: index ? 5 : 2, noDocumentPip: (late ? index === 0 : index === 1) || engine === 'webkit', browser: engine === 'webkit' ? wk : browser,
+            uid: index ? 5 : 2, noDocumentPip: screenDirect || (late ? index === 0 : index === 1) || engine === 'webkit', browser: engine === 'webkit' ? wk : browser,
         })));
         const [teacher, student] = sessions.map(s => s.page);
         const screenAdapter = late && esbuild.buildSync({ entryPoints: [path.join(root, 'packages/ui-default/components/lesson/trtc.ts')],
             bundle: true, write: false, format: 'iife', globalName: 'LessonTencent' }).outputFiles[0].text;
         async function setup(page, uid) {
             if (screenAdapter) await page.addScriptTag({ content: screenAdapter });
-            await page.evaluate(id => {
+            await page.evaluate(({ id, screenDirect }) => {
                 media.dispose();
                 if (!window.documentPictureInPicture) {
                     Object.defineProperty(HTMLVideoElement.prototype, 'requestPictureInPicture', { configurable: true, value: undefined });
@@ -1113,7 +1116,7 @@ for (const { pair, late } of [...screenPairs.map(pair => ({ pair, late: false })
                 }
                 const devices = navigator.mediaDevices;
                 const peer = id === 2 ? 5 : 2;
-                window.sent = []; window.picked = []; window.pub = []; window.peerReports = [];
+                window.sent = []; window.picked = []; window.pub = []; window.peerReports = []; window.receivedPictures = 0;
                 function source(desktop) {
                     const canvas = document.createElement('canvas');
                     canvas.width = desktop ? 1920 : 640; canvas.height = desktop ? 1080 : 360;
@@ -1130,7 +1133,7 @@ for (const { pair, late } of [...screenPairs.map(pair => ({ pair, late: false })
                         }
                     };
                     fill(); const stream = canvas.captureStream(30); const track = stream.getVideoTracks()[0];
-                    const timer = setInterval(() => { if (track.readyState === 'ended') clearInterval(timer); else fill(); }, 66);
+                    const timer = setInterval(() => { if (track.readyState === 'ended') clearInterval(timer); else fill(); }, screenDirect && desktop ? 33 : 66);
                     if (desktop) {
                         const settings = track.getSettings.bind(track);
                         track.getSettings = () => ({ ...settings(), displaySurface: 'monitor' });
@@ -1142,14 +1145,33 @@ for (const { pair, late } of [...screenPairs.map(pair => ({ pair, late: false })
                 Object.defineProperty(devices, 'getDisplayMedia', { configurable: true, value: args => pick(args, navigator.userActivation?.isActive) });
                 devices.getUserMedia = async c => {
                     if (c.video) return source(false);
-                    return new AudioContext().createMediaStreamDestination().stream;
+                    return window.fixtureVoice || new AudioContext().createMediaStreamDestination().stream;
                 };
                 window.pc = new RTCPeerConnection({ iceServers: [] });
+                if (screenDirect) {
+                    const BrowserPeer = window.RTCPeerConnection;
+                    window.lessonPeers = [];
+                    window.RTCPeerConnection = class extends BrowserPeer {
+                        constructor(...args) { super(...args); lessonPeers.push(this); }
+                    };
+                    window.receivedVoiceEnergy = async () => {
+                        let energy = 0;
+                        for (const peer of lessonPeers) if (peer.connectionState === 'connected') {
+                            (await peer.getStats()).forEach(row => {
+                                if (row.type === 'inbound-rtp' && row.kind === 'audio') energy += row.totalAudioEnergy || 0;
+                            });
+                        }
+                        return energy;
+                    };
+                }
                 window.sub = id === 2 ? pc.addTransceiver('video', { direction: 'sendrecv' }) : null;
                 let video = null; let host = null; let incoming = null;
                 function attach() {
                     if (host && incoming) {
-                        if (!video) { video = document.createElement('video'); video.muted = true; video.autoplay = true; video.playsInline = true; }
+                        if (!video) {
+                            video = document.createElement('video'); video.muted = true; video.autoplay = true; video.playsInline = true;
+                            video.dataset.fixtureCloud = '';
+                        }
                         if (video.parentNode !== host) host.append(video);
                         if (!video.srcObject) video.srcObject = new MediaStream([incoming]);
                         video.play().catch(() => {});
@@ -1208,7 +1230,12 @@ for (const { pair, late } of [...screenPairs.map(pair => ({ pair, late: false })
                             return LessonTencent.createLessonTrtc(callbacks, async () => sdk);
                         }
                         window.cloud = callbacks;
-                        return { join: async () => callbacks.onConnection('connected'), dispose: noop,
+                        return { join: async () => callbacks.onConnection('connected'),
+                            dispose: async () => {
+                                // Leaving the real Tencent room releases its local publication and remote view.
+                                if (sub?.sender.track) { await sub.sender.replaceTrack(null); peerReports.push(false); }
+                                host = null; attach();
+                            },
                             setAudio: noop, setCamera: noop, setRemoteAudioMuted: noop,
                             setScreen: async track => { pub.push(!!track); if (sub) await sub.sender.replaceTrack(track); peerReports.push(!!track); },
                             setRemoteView: async (kind, view) => { if (kind === 'screen') { host = view; attach(); } },
@@ -1216,21 +1243,29 @@ for (const { pair, late } of [...screenPairs.map(pair => ({ pair, late: false })
                     },
                 });
                 document.querySelector('#join').onclick = () => {
+                    if (screenDirect) {
+                        const context = new AudioContext(); void context.resume();
+                        const tone = context.createOscillator(); tone.frequency.value = id === 2 ? 440 : 730;
+                        const destination = context.createMediaStreamDestination(); tone.connect(destination); tone.start();
+                        window.fixtureVoice = destination.stream;
+                    }
                     const floating = media.prepareDesktop();
                     window.joined = (async () => {
                         await media.start(room, floating);
                         media.configureTransport('trtc', { sdkAppId: 1, userId: String(id), peerUserId: String(peer),
                             strRoomId: room._id, userSig: 'test', privateMapKey: 'test', expiresAt: Date.now() + 60000 },
-                        window.LessonTencent ? { avTransport: 'direct', ownStreamId: 'lease-' + id, iceServers: [] } : undefined);
+                        window.LessonTencent || screenDirect ? { avTransport: 'direct', ownStreamId: 'lease-' + id, iceServers: [],
+                            screenDirect: !!screenDirect, peerScreenDirect: !!screenDirect, avDiagnostics: !!screenDirect } : undefined);
                         media.setConnected(true);
-                        media.receive({ type: 'peer', online: true, teacherScreen: true, screenModes: true, screenSnapshots: true, streamId: 'lease-' + peer });
+                        media.receive({ type: 'peer', online: true, teacherScreen: true, screenModes: true, screenSnapshots: true,
+                            screenDirect: !!screenDirect, streamId: 'lease-' + peer });
                     })();
                 };
-            }, uid);
+            }, { id: uid, screenDirect });
             await page.locator('#join').click(); await page.evaluate(() => joined);
         }
         await Promise.all([setup(teacher, 2), setup(student, 5)]);
-        const desktop = engines[0] === 'chromium' && !late ? await (async () => {
+        const desktop = engines[0] === 'chromium' && !late && !screenDirect ? await (async () => {
             await teacher.waitForFunction(() => documentPictureInPicture.window?.document.querySelector('[data-lesson-teacher-share]'));
             await teacher.evaluate(() => {
                 const p = documentPictureInPicture.window;
@@ -1289,8 +1324,9 @@ for (const { pair, late } of [...screenPairs.map(pair => ({ pair, late: false })
                 }
             }, { packets, reports });
         }
-        async function actualFrame(page, teacherVideo) {
-            const selector = teacherVideo ? '[data-lesson-teacher-desktop] video' : '[data-lesson-screen-view=expanded] video';
+        async function actualFrame(page, teacherVideo, cloud = false) {
+            const host = teacherVideo ? '[data-lesson-teacher-desktop]' : '[data-lesson-screen-view=expanded]';
+            const selector = host + (cloud ? ' video[data-fixture-cloud]' : ' video');
             await page.waitForFunction(({ selector, blue }) => {
                 const v = document.querySelector(selector); if (!v?.videoWidth || v.readyState < 2) return false;
                 const canvas = document.createElement('canvas'); canvas.width = canvas.height = 1;
@@ -1309,6 +1345,108 @@ for (const { pair, late } of [...screenPairs.map(pair => ({ pair, late: false })
             });
         }
         const share = desktop.locator('[data-lesson-teacher-share]');
+        if (screenDirect) {
+            const requests = [];
+            const handoffs = [];
+            let running = true;
+            const pump = (async () => {
+                while (running) {
+                    for (const [from, to] of [[teacher, student], [student, teacher]]) {
+                        const { packets, reports } = await from.evaluate(() => ({
+                            packets: sent.splice(0), reports: peerReports.splice(0),
+                        }));
+                        for (const msg of packets) {
+                            requests.push({ uid: msg.uid, type: msg.type, kind: msg.kind, publisher: msg.publisher, screenId: msg.screenId });
+                            if (msg.type === 'screen-fallback') {
+                                handoffs.push(msg);
+                                for (const [peer, own, remote] of [[teacher, 2, 5], [student, 5, 2]]) await peer.evaluate(msg => media.receive(msg), {
+                                    type: 'screen-transport', lessonId: msg.lessonId, publisher: msg.publisher,
+                                    screenId: msg.screenId, transport: 'trtc', reason: msg.reason,
+                                    streamId: 'lease-' + remote, targetStreamId: 'lease-' + own,
+                                });
+                            } else await to.evaluate(msg => {
+                                media.receive(msg);
+                                if (msg.type === 'screen-snapshot') receivedPictures++;
+                            }, msg);
+                        }
+                        for (const flag of reports) await to.evaluate(flag => window.cloud?.onRemoteVideo('screen', flag), flag);
+                    }
+                    await new Promise(done => setTimeout(done, 50));
+                }
+            })();
+            // Let the original assertion report a setup or playback failure; finish all browser work before cleanup.
+            const finished = pump.then(() => null, error => error);
+            const peers = [teacher, student];
+            const noCloud = async () => assert.deepEqual(await Promise.all(peers.map(p => p.evaluate(() => !!window.cloud))), [false, false]);
+            try {
+                await Promise.all(peers.map(p => p.waitForFunction(() => media.usage().directAv)));
+                await noCloud();
+                assert.deepEqual(await Promise.all(peers.map(p => p.evaluate(() => picked.length))), [0, 0]);
+                await share.click();
+                await actualFrame(student, true);
+                await noCloud();
+                assert.equal(await student.evaluate(() => picked.length), 0);
+                await desktop.locator('[data-lesson-screen-toggle]').click();
+                await student.locator('[data-lesson-screen-share]:visible').first().click();
+                await teacher.waitForFunction(() => document.querySelector('[data-lesson-screen-view=docked] img[src^="data:image/jpeg"]'));
+                assert.equal(requests.some(m => m.type === 'screen-signal' && m.publisher === 'student'), false,
+                    'thumbnail preview needs neither an HD peer connection nor Tencent');
+                await noCloud();
+                await desktop.locator('[data-lesson-screen-float]').click();
+                await actualFrame(teacher, false);
+                await actualFrame(student, true);
+                await noCloud();
+                for (const [page, selector] of [[teacher, '[data-lesson-screen-view=expanded] video'], [student, '[data-lesson-teacher-desktop] video']]) {
+                    await page.waitForFunction(selector => {
+                        const v = document.querySelector(selector); return v?.videoWidth === 1920 && v.videoHeight === 1080;
+                    }, selector);
+                    await page.waitForFunction(async () => (await receivedVoiceEnergy()) > 0.0001);
+                }
+                const energyBefore = await Promise.all(peers.map(p => p.evaluate(() => receivedVoiceEnergy())));
+                for (const publisher of ['teacher', 'student']) assert(requests.some(m => m.type === 'screen-signal'
+                    && m.publisher === publisher && m.kind === 'offer'), 'separate direct ' + publisher + ' desktop');
+                const failedTeacher = failedPublisher === 'teacher';
+                const [sender, receiver] = failedTeacher ? [teacher, student] : [student, teacher];
+                await sender.evaluate(() => {
+                    const outgoing = lessonPeers.find(p => p.getSenders().some(s => s.track?.getSettings().width >= 1280));
+                    if (!outgoing) throw new Error('Could not identify the outgoing direct desktop');
+                    if (outgoing.getTransceivers().some(t => t.receiver.track.kind === 'audio')) throw new Error('Desktop shares the voice connection');
+                    Object.defineProperty(outgoing, 'iceConnectionState', { configurable: true, get: () => 'failed' });
+                    outgoing.dispatchEvent(new Event('iceconnectionstatechange'));
+                });
+                const receivingSelector = failedTeacher ? '[data-lesson-teacher-desktop]' : '[data-lesson-screen-view=expanded]';
+                const unaffectedSelector = failedTeacher ? '[data-lesson-screen-view=expanded]' : '[data-lesson-teacher-desktop]';
+                const cloudVideo = receiver.locator(receivingSelector + ' video[data-fixture-cloud]');
+                await cloudVideo.waitFor({ state: 'visible', timeout: 15000 });
+                await actualFrame(receiver, failedTeacher, true);
+                await actualFrame(sender, !failedTeacher);
+                assert.equal(await sender.locator(unaffectedSelector + ' video[data-fixture-cloud]').count(), 0);
+                assert(handoffs.length > 0 && handoffs.every(m => m.publisher === failedPublisher && m.screenId));
+                assert.equal(requests.some(m => m.type === 'av-fallback'), false);
+                assert.deepEqual(await Promise.all(peers.map(p => p.evaluate(() => media.usage().directAv))), [true, true]);
+                await Promise.all(peers.map((p, i) => p.waitForFunction(async before => (await receivedVoiceEnergy()) > before + 0.0001, energyBefore[i])));
+                await share.click();
+                await student.locator('[data-lesson-teacher-desktop]').waitFor({ state: 'hidden' });
+                await actualFrame(teacher, false);
+                assert.equal(await teacher.evaluate(() => grant.readyState), 'ended');
+                assert.equal(await student.evaluate(() => grant.readyState), 'live');
+                const lastPictures = await teacher.evaluate(() => receivedPictures);
+                await desktop.locator('[data-lesson-screen-float]').click();
+                await teacher.waitForFunction(() => document.querySelector('[data-lesson-screen-view=docked] img[src^="data:image/jpeg"]'));
+                await student.waitForFunction(() => !sub.sender.track && !lessonPeers.some(peer => peer.connectionState !== 'closed'
+                    && peer.getSenders().some(sender => sender.track === grant)));
+                await teacher.waitForFunction(before => receivedPictures > before, lastPictures);
+                await desktop.locator('[data-lesson-screen-toggle]').click();
+                await teacher.locator('[data-lesson-screen-dock]').waitFor({ state: 'hidden' });
+                assert.deepEqual(sessions.flatMap(s => s.errors), []);
+            } finally {
+                running = false;
+                const pumpError = await finished;
+                await Promise.all(peers.map(p => p.evaluate(() => { media.stop(); pc.close(); })));
+                if (pumpError) throw pumpError;
+            }
+            return;
+        }
         assert.equal(await share.getAttribute('aria-label'), '分享整个屏幕');
         const shareRect = await share.boundingBox();
         const cameraRect = await desktop.locator('[data-lesson-camera]').boundingBox();

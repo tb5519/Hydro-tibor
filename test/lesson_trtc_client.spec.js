@@ -323,6 +323,72 @@ test('teacher screen preserves native glyph pixels on a smaller monitor and shar
     assert.equal(retina.copy.constraints.height.ideal, 1080);
 });
 
+test('an upgraded screen-only room waits for real microphone publication and paired audio playback', async t => {
+    const { sdk, clients } = fakeSdk();
+    const primary = [], remote = [];
+    const rtc = createLessonTrtc({ onPrimaryReady: b => primary.push(b), onRemoteAudioReady: b => remote.push(b) }, async () => sdk);
+    t.after(() => rtc.dispose());
+    await rtc.setRemoteAudioMuted(true);
+    await rtc.setScreen(track()); await rtc.join(ticket);
+    const [client] = clients;
+    assert.deepEqual(primary, [true]); // Joined a screen-only room; no primary media requested.
+    const microphone = track();
+    const capture = rtc.setAudio(microphone);
+    assert.deepEqual(primary, [true, false], 'new microphone immediately invalidates earlier readiness');
+    await capture;
+    client.emit('CONNECTION_STATE_CHANGED', { state: 'CONNECTED' });
+    assert.equal(primary.at(-1), false, 'enterRoom and successful startLocalAudio are insufficient');
+    client.emit('PUBLISH_STATE_CHANGED', { mediaType: 'screen', state: 'started' });
+    assert.equal(primary.at(-1), false);
+    client.emit('PUBLISH_STATE_CHANGED', { mediaType: 'audio', state: 'started' });
+    assert.equal(primary.at(-1), true);
+    client.emit('REMOTE_AUDIO_AVAILABLE', { userId: 'student' }); await tick();
+    await rtc.setRemoteAudioMuted(false);
+    client.emit('AUDIO_PLAY_STATE_CHANGED', { userId: 'other', state: 'PLAYING' });
+    assert.deepEqual(remote, []);
+    client.emit('AUDIO_PLAY_STATE_CHANGED', { userId: 'student', state: 'PLAYING' });
+    assert.deepEqual(remote, [true]);
+    client.emit('AUTOPLAY_FAILED', { userId: 'student', mediaType: 'audio', resume: async () => {} });
+    assert.equal(remote.at(-1), false);
+    client.emit('AUDIO_PLAY_STATE_CHANGED', { userId: 'student', state: 'PLAYING' });
+    assert.equal(remote.at(-1), true);
+    client.emit('REMOTE_AUDIO_UNAVAILABLE', { userId: 'student' }); await tick();
+    assert.equal(remote.at(-1), false);
+    assert.equal(client.count('startScreenShare'), 1);
+    assert.equal(client.count('stopScreenShare'), 0);
+});
+
+test('transient microphone publication and peer unmute failures recover without a new room or a new grant', async t => {
+    const { sdk, clients } = fakeSdk();
+    const primary = [], remote = [];
+    const rtc = createLessonTrtc({ onPrimaryReady: b => primary.push(b), onRemoteAudioReady: b => remote.push(b) }, async () => sdk);
+    t.after(() => rtc.dispose());
+    await rtc.join(ticket); const [client] = clients;
+    let publications = 0, subscriptions = 0;
+    client.startLocalAudio = async () => {
+        if (++publications === 1) throw Error('temporary failure');
+        client.emit('PUBLISH_STATE_CHANGED', { mediaType: 'audio', state: 'started' });
+    };
+    client.muteRemoteAudio = async () => {
+        if (++subscriptions === 1) throw Error('temporary failure');
+        client.emit('AUDIO_PLAY_STATE_CHANGED', { userId: 'student', state: 'PLAYING' });
+    };
+    const microphone = track();
+    await assert.rejects(rtc.setAudio(microphone));
+    client.emit('REMOTE_AUDIO_AVAILABLE', { userId: 'student' });
+    await tick();
+    assert.deepEqual([primary.at(-1), remote.at(-1)], [false, undefined]);
+    await new Promise(resolve => setTimeout(resolve, 1250));
+    assert.deepEqual([publications, subscriptions], [2, 2]);
+    assert.deepEqual([primary.at(-1), remote.at(-1)], [true, true]);
+    assert.equal(client.count('enterRoom'), 1); assert.equal(microphone.readyState, 'live');
+    client.emit('PUBLISH_STATE_CHANGED', { mediaType: 'audio', state: 'stopped', reason: 'error' });
+    assert.equal(primary.at(-1), false);
+    await rtc.setAudio(null); await new Promise(resolve => setTimeout(resolve, 1200));
+    assert.equal(publications, 2, 'withdrawing a grant cancels a pending republish');
+    assert.equal(microphone.copy.readyState, 'ended');
+});
+
 test('a failed screen subscription recovers without a second availability notification', async t => {
     const { sdk, clients } = fakeSdk();
     const rtc = createLessonTrtc({}, async () => sdk);
@@ -394,4 +460,16 @@ test('usage reports joined-only, actual screen subscriptions, received pixels an
     assert.equal(snapshot(), null);
     await rtc.dispose();
     assert.equal(snapshot(), null);
+});
+
+test('poor Tencent uplink or downlink gives the independent direct desktop a chance to yield bandwidth', async () => {
+    const { clients, sdk } = fakeSdk();
+    let pressure = 0;
+    const rtc = createLessonTrtc({ onNetworkPressure: () => { pressure++; } }, async () => sdk);
+    await rtc.join(ticket);
+    for (const [uplinkNetworkQuality, downlinkNetworkQuality] of [[0, 1], [3, 2], [4, 1], [1, 5]]) {
+        clients[0].emit('NETWORK_QUALITY', { uplinkNetworkQuality, downlinkNetworkQuality });
+    }
+    assert.equal(pressure, 2);
+    await rtc.dispose();
 });

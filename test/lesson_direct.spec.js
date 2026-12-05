@@ -22,6 +22,8 @@ function endpoint(teacher = true, supported = true, options = {}) {
     const peers = [];
     const messages = [];
     const fallback = [];
+    const evidence = [];
+    const quality = [];
     const states = [];
     const tracks = [];
     const timers = new Set();
@@ -57,7 +59,7 @@ function endpoint(teacher = true, supported = true, options = {}) {
             assert.ok(this.remoteDescription, 'ICE before SDP');
             this.ice.push(candidate);
         }
-        async getStats() { return this.rows; }
+        async getStats() { return new Map(this.rows.map(item => [item.id, item])); }
         state(value) {
             this.iceConnectionState = value;
             this.connectionState = value;
@@ -71,7 +73,8 @@ function endpoint(teacher = true, supported = true, options = {}) {
         setInterval(callback) { timers.add(callback); return callback; }, clearInterval: (callback) => timers.delete(callback) });
     const endpoint = module.exports.createLessonDirect({ ...options, teacher, iceServers: [{ urls: ['stun:direct.test', 'turn:relay.test'],
         username: 'private' }, { urls: 'turns:relay.test' }], send: (message) => { messages.push(message); return true; },
-    onFallback: (why) => fallback.push(why), onConnection: (state) => states.push(state),
+    onFallback: (why, details) => { fallback.push(why); evidence.push(details); },
+    onQuality: sample => quality.push(sample), onConnection: (state) => states.push(state),
     onRemoteTrack: (kind, track) => tracks.push([kind, track]) });
     const receive = (message, streamId = 'p1', attempt = messages[0]?.attempt || 'first') => endpoint.receive({ streamId, attempt, ...message });
     const tick = async (ms) => {
@@ -87,7 +90,7 @@ function endpoint(teacher = true, supported = true, options = {}) {
         peers[0].state('connected'); await turn();
         return peers[0];
     };
-    return { endpoint, peers, tracks, fallback, states, messages, receive, tick, connected, document, timers };
+    return { endpoint, peers, tracks, fallback, evidence, quality, states, messages, receive, tick, connected, document, timers };
 }
 
 test('only teacher offers; student binds the offer transceivers, filters all relay paths, and handles ICE before SDP', async () => {
@@ -151,7 +154,10 @@ test('waiting for peer is free, short interruptions recover and prolonged loss r
     assert.deepEqual(h.fallback, []); assert.deepEqual(h.states.slice(-2), ['disconnected', 'connected']);
     p.state('disconnected'); await h.tick(5500); p.state('failed'); await h.tick(20000);
     assert.deepEqual(h.fallback, ['timeout']);
-    h.endpoint.setPeer('p2'); assert.equal(h.peers.length, 1);
+    h.endpoint.setPeer('p1'); assert.equal(h.peers.length, 1);
+    assert.equal(h.evidence[0].trigger, 'disconnected');
+    h.endpoint.setPeer('p2'); await turn(); assert.equal(h.peers.length, 2);
+    assert.equal(h.states.at(-1), 'connecting');
     h.endpoint.dispose();
 });
 
@@ -248,4 +254,112 @@ test('usage requires an established peer and an active media track', async () =>
     peer.state('disconnected');
     assert.equal(h.endpoint.activeMedia(), false);
     h.endpoint.dispose();
+});
+
+test('teacher-to-student intermittent and moderate losses accumulate while the healthy reverse direction stays direct', async () => {
+    for (const losses of [[20, 20, 0], [8]]) {
+        const student = endpoint(false, true, { diagnostics: true });
+        const teacher = endpoint(true, true, { diagnostics: true });
+        const receiver = await student.connected(true, false);
+        const reverse = await teacher.connected(true, false);
+        let lost = 0;
+        let received = 0;
+        for (let i = 0; i < 15; i++) {
+            const bad = i > 0 ? losses[(i - 1) % losses.length] : 0;
+            lost += bad;
+            received += 100 - bad;
+            receiver.rows = [row('audio', { packetsReceived: received, packetsLost: lost, jitter: 0.04 })];
+            reverse.rows = [row('audio', { packetsReceived: 100 * i, packetsLost: 0, jitter: 0.01 })];
+            await student.tick(2000);
+            await teacher.tick(2000);
+        }
+        assert.deepEqual(student.fallback, ['quality']);
+        const fault = student.evidence[0];
+        assert.equal(fault.trigger, 'audio-intermittent');
+        assert.equal(fault.lossPct, Math.max(...losses));
+        assert.equal(fault.jitterMs, 40);
+        assert.ok(fault.badMs >= 10000 && fault.badMs <= fault.windowMs && fault.windowMs <= 24000);
+        assert.ok(student.quality.length >= 1 && student.quality.length <= 2);
+        assert.deepEqual(teacher.fallback, []); assert.deepEqual(teacher.quality, []);
+        assert.equal(teacher.messages.some(m => m.speaking || m.speechCheck), false);
+        student.endpoint.dispose(); teacher.endpoint.dispose();
+    }
+});
+
+test('a 90-minute healthy class tolerates occasional weak samples, muted speech, and a Safari sleep interval', async () => {
+    const h = endpoint(false, true, { diagnostics: true });
+    const p = await h.connected(true, false);
+    let lost = 0;
+    for (let i = 1; i <= 2700; i++) {
+        if (i % 30 === 0) lost += 25;
+        p.rows = [row('audio', { packetsReceived: i * 80, packetsLost: lost, totalSamplesReceived: i * 96000,
+            silentConcealedSamples: i * 40000, concealedSamples: i * 40000 })];
+        await h.tick(2000);
+    }
+    await h.tick(45000);
+    h.receive({ kind: 'media', audio: false, video: false }); await turn();
+    for (let i = 0; i < 6; i++) await h.tick(2000);
+    assert.deepEqual(h.fallback, []);
+    assert.ok(h.quality.every(item => item.badMs <= 2000));
+    assert.equal(h.messages.some(m => m.speaking || m.speechCheck), false);
+    h.endpoint.dispose();
+});
+
+test('one-way missing RTP is checked against current sender speech, and a quiet or old peer never triggers a switch', async () => {
+    for (const mode of ['speaking', 'silence', 'old-server', 'no-receive-stats']) {
+        const diagnostics = mode !== 'old-server';
+        const s = endpoint(false, true, { diagnostics });
+        const t = endpoint(true, true, { diagnostics });
+        await t.endpoint.setAudio(microphone());
+        const student = await s.connected(true, false);
+        const teacher = await t.connected(false, false);
+        let sSent = s.messages.length;
+        let tSent = t.messages.length;
+        for (let i = 0; i < 28; i++) {
+            student.rows = mode === 'no-receive-stats' ? [] : [row('audio', { packetsReceived: 42, packetsLost: 0 })];
+            teacher.rows = [
+                { type: 'media-source', id: 'mic', kind: 'audio', totalAudioEnergy: mode === 'silence' ? 0 : i * 0.02,
+                    totalSamplesDuration: i * 2 },
+                { type: 'outbound-rtp', kind: 'audio', id: 'out', mediaSourceId: 'mic', packetsSent: 100 * i },
+            ];
+            await s.tick(2000);
+            for (const signal of s.messages.slice(sSent)) if (signal.speechCheck) t.receive({ ...signal, attempt: t.messages[0].attempt });
+            sSent = s.messages.length;
+            await turn(); await t.tick(2000);
+            for (const signal of t.messages.slice(tSent)) if (signal.speaking) s.receive({ ...signal, attempt: 'first' });
+            tSent = t.messages.length;
+            await turn();
+        }
+        if (mode === 'speaking') {
+            assert.deepEqual(s.fallback, ['quality']);
+            assert.equal(s.evidence[0].trigger, 'audio-stalled');
+            assert.ok(teacher.rows.length && !t.fallback.length);
+        } else {
+            assert.deepEqual(s.fallback, [], mode);
+            assert.equal(t.messages.some(m => m.speaking), false);
+            if (mode !== 'silence') assert.equal(s.messages.some(m => m.speechCheck), false);
+        }
+        assert.ok(s.messages.filter(m => m.speechCheck).length < 10);
+        s.endpoint.dispose(); t.endpoint.dispose();
+    }
+});
+
+test('microphone gets browser voice priority, unsupported setters leave publication and negotiation operational', async () => {
+    for (const rejects of [true, false]) {
+        const h = endpoint();
+        const p = await h.connected(false, false);
+        const [audio, camera] = p.transceivers.map(t => t.sender);
+        const applied = [];
+        for (const output of [audio, camera]) {
+            output.getParameters = () => ({ encodings: [{ priority: 'medium', networkPriority: 'medium' }] });
+            output.setParameters = async value => {
+                applied.push(value.encodings[0]);
+                if (rejects) throw new Error('Unsupported');
+            };
+        }
+        await h.endpoint.setAudio(microphone()); await h.endpoint.setCamera(microphone('video'));
+        assert.deepEqual(applied, [{ priority: 'high', networkPriority: 'high' }]);
+        assert.equal(h.messages.at(-1).audio, true);
+        assert.deepEqual(h.fallback, []); h.endpoint.dispose();
+    }
 });

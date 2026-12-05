@@ -1,8 +1,11 @@
 import db from '../service/db';
+import type { LessonQualityEvidence, ScreenDiagnostics, ScreenFallbackReason, ScreenPublisher } from '../lib/lesson';
 import type { Lesson } from './lesson';
 
 export interface LessonMediaState {
     directAv: boolean;
+    directTeacherScreen?: boolean;
+    directStudentScreen?: boolean;
     trtcAv: boolean;
     trtcScreen: boolean;
     trtcJoined: boolean;
@@ -24,11 +27,62 @@ interface MediaSpan extends LessonMediaState {
     endAt: Date;
 }
 
+export interface LessonQualityCheckpoint {
+    _id: string;
+    lessonId: string;
+    at: Date;
+    uid: number;
+    role: 'teacher' | 'student';
+    evidence: LessonQualityEvidence;
+    severity: number;
+}
+
+export interface LessonScreenFallback extends ScreenDiagnostics {
+    _id: string;
+    lessonId: string;
+    teacherUid: number;
+    studentUid: number;
+    uid: number;
+    role: ScreenPublisher;
+    publisher: ScreenPublisher;
+    screenId: string;
+    at: Date;
+    reason: ScreenFallbackReason;
+}
+
 declare module '../service/db' {
-    interface Collections { 'lesson.media.usage': MediaSpan }
+    interface Collections {
+        'lesson.media.usage': MediaSpan; 'lesson.media.quality': LessonQualityCheckpoint; 'lesson.screen.fallback': LessonScreenFallback;
+    }
 }
 
 export const mediaUsage = db.collection('lesson.media.usage');
+export const mediaQuality = db.collection('lesson.media.quality');
+export const screenFallbacks = db.collection('lesson.screen.fallback');
+
+export async function recordScreenFallback(row: LessonScreenFallback) {
+    // Racing reports from the viewer and presenter extend the same decision. Keep
+    // the first cause and timestamp even if the IPC notification needs a retry.
+    try {
+        return await screenFallbacks.findOneAndUpdate({ _id: row._id }, { $setOnInsert: row }, { upsert: true, returnDocument: 'after' });
+    } catch (error) {
+        if (error.code !== 11000) throw error;
+        return await screenFallbacks.findOne({ _id: row._id });
+    }
+}
+
+// Keep one representative report per direction per half minute, including across socket replacements.
+// Prioritize impaired duration, then the worse of loss/concealment, then latency.
+export async function recordQuality(room: Lesson, uid: number, at: number, evidence: LessonQualityEvidence) {
+    const severity = (evidence.badMs || 0) * 100000000 + Math.max(evidence.lossPct || 0, evidence.concealPct || 0) * 100000
+        + Math.max(evidence.jitterMs || 0, evidence.bufferMs || 0);
+    const _id = `${room._id}:${uid}:${Math.floor(at / 30000)}`;
+    const row: LessonQualityCheckpoint = { _id, lessonId: room._id, uid, role: uid === room.teacherUid ? 'teacher' : 'student',
+        at: new Date(at), evidence, severity };
+    await mediaQuality.updateOne({ _id }, [{ $replaceWith: {
+        $cond: [{ $gt: [severity, { $ifNull: ['$severity', -1] }] }, { $literal: row }, '$$ROOT'],
+    } }], { upsert: true });
+}
 
 // Regular heartbeats are five seconds apart. Do not extrapolate through a sleep,
 // lost socket or backend restart, even when the new report describes the same media.
@@ -57,9 +111,15 @@ export class LessonMediaMeter {
 }
 
 export function apply() {
-    return mediaUsage.createIndexes([
+    return Promise.all([mediaUsage.createIndexes([
         { key: { workspaceId: 1, teacherUid: 1, endAt: 1 }, name: 'lesson_media_workspace_teacher_time' },
         { key: { lessonId: 1, uid: 1, startAt: 1 }, name: 'lesson_media_participant' },
         { key: { endAt: 1 }, name: 'lesson_media_time' },
-    ]);
+    ]), mediaQuality.createIndexes([
+        { key: { lessonId: 1, at: -1 }, name: 'lesson_quality_timeline' },
+        { key: { at: -1 }, name: 'lesson_quality_recent', expireAfterSeconds: 90 * 86400 },
+    ]), screenFallbacks.createIndexes([
+        { key: { lessonId: 1, at: -1 }, name: 'lesson_screen_timeline' },
+        { key: { at: -1 }, name: 'lesson_screen_recent' },
+    ])]);
 }

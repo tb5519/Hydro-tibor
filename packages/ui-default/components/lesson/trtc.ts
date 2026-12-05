@@ -18,6 +18,9 @@ function temporaryEntryFailure(cause: { code?: number; extraCode?: number }) {
 interface TrtcOptions {
   screenPublisher?: 'teacher' | 'student';
   onConnection?: (state: Connection) => void;
+  onNetworkPressure?: () => void;
+  onPrimaryReady?: (ready: boolean) => void;
+  onRemoteAudioReady?: (ready: boolean) => void;
   onRemoteVideo?: (kind: VideoKind, available: boolean) => void;
   onAutoplayBlocked?: (blocked: boolean, kind: TrackKind) => void;
   onError?: (error: Error) => void;
@@ -70,17 +73,30 @@ export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
   const failed = (cause?) => options.onError?.(sdkError(cause));
   const streamType = (sdk, kind: VideoKind) => kind === 'camera' ? sdk.TYPE.STREAM_TYPE_MAIN : sdk.TYPE.STREAM_TYPE_SUB;
   type Published = { source: MediaStreamTrack; owned: MediaStreamTrack };
-  type ScreenDirection = 'publish' | 'subscribe';
-  type ScreenRetry = { delay: number; timer?: ReturnType<typeof setTimeout> };
+  type Operation = TrackKind | 'remote-screen' | 'remote-audio';
+  type OperationRetry = { delay: number; timer?: ReturnType<typeof setTimeout> };
   interface Room {
     sdk: any; client: any; ticket: TrtcTicket; joined: boolean; lost: boolean; reconnecting: boolean; kicked: boolean;
     published: Partial<Record<TrackKind, Published>>; available: Set<VideoKind>;
     playing: Partial<Record<VideoKind, HTMLElement>>; audioAvailable: boolean; audioMuted?: boolean;
     resumes: Map<TrackKind, () => Promise<void>>; copies: Map<MediaStreamTrack, TrackKind>;
-    screenRetries: Partial<Record<ScreenDirection, ScreenRetry>>;
+    retries: Partial<Record<Operation, OperationRetry>>;
+    sending: Set<TrackKind>; restartPublish: Set<TrackKind>; audioPlaying: boolean;
   }
   let room: Room | null = null;
   const active = (r: Room) => !disposed && r === room;
+  let primaryReady = false;
+  let remoteAudioReady = false;
+  function reportReadiness() {
+    const r = room;
+    const online = r && active(r) && r.joined && !r.lost && !r.reconnecting && !r.kicked;
+    const kind = tracks.audio?.readyState === 'live' ? 'audio' : tracks.camera?.readyState === 'live' ? 'camera' : null;
+    const localReady = !!online && (!kind || (r.sending.has(kind) && r.published[kind]?.source === tracks[kind]
+      && r.published[kind].owned.readyState === 'live'));
+    const audioReady = !!online && r.audioAvailable && r.audioPlaying && !muted && r.audioMuted === false;
+    if (primaryReady !== localReady) { primaryReady = localReady; options.onPrimaryReady?.(localReady); }
+    if (remoteAudioReady !== audioReady) { remoteAudioReady = audioReady; options.onRemoteAudioReady?.(audioReady); }
+  }
   const eventJob = (r: Room, job: () => Promise<void>) => {
     void enqueue(async () => { if (active(r) && r.joined && !r.lost) await job(); }).catch(failed);
   };
@@ -88,7 +104,8 @@ export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
   const publishTrack = async (r: Room, kind: TrackKind) => {
     const source = tracks[kind]?.readyState === 'live' ? tracks[kind] : null;
     let old = r.published[kind];
-    if (old && (!source || old.owned.readyState === 'ended')) {
+    if (old && (!source || old.owned.readyState === 'ended' || r.restartPublish.has(kind))) {
+      r.sending.delete(kind);
       if (kind === 'audio') await r.client.stopLocalAudio();
       if (kind === 'camera') await r.client.stopLocalVideo();
       if (kind === 'screen') await r.client.stopScreenShare();
@@ -97,6 +114,7 @@ export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
       if (source !== tracks[kind]) return;
       old = undefined;
     }
+    r.restartPublish.delete(kind);
     if (!source) return;
     if (old?.source === source) return;
     // The SDK may stop its capture on unpublish/exit. The classroom retains
@@ -152,41 +170,50 @@ export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
     if (r.playing[kind]) await r.client.updateRemoteVideo(config); else await r.client.startRemoteVideo(config);
     r.playing[kind] = view;
   };
-  function clearScreenRetry(r: Room, direction: ScreenDirection) {
-    clearTimeout(r.screenRetries[direction]?.timer);
-    delete r.screenRetries[direction];
+  function clearRetry(r: Room, key: Operation) {
+    clearTimeout(r.retries[key]?.timer);
+    delete r.retries[key];
   }
-  // The signaling heartbeat reports intent only. A rejected publish or subscribe
-  // may never generate another SDK event; retry just the affected operation.
-  async function syncScreen(r: Room, direction: ScreenDirection, reattach = false) {
+  function scheduleOperation(r: Room, key: Operation, job: () => Promise<void>) {
+    if (!active(r) || r.lost || r.kicked) return;
+    const retry = r.retries[key] ??= { delay: 1000 };
+    if (retry.timer) return;
+    retry.timer = setTimeout(() => {
+      retry.timer = undefined;
+      eventJob(r, async () => { if (r.retries[key] === retry) await job(); });
+    }, retry.delay);
+    retry.delay = Math.min(15000, retry.delay * 2);
+  }
+  // Transient publish/subscribe failures do not necessarily emit another available event.
+  async function syncTrack(r: Room, kind: TrackKind) {
     try {
-      if (direction === 'publish') await publishTrack(r, 'screen');
-      else await playView(r, 'screen', reattach);
-      clearScreenRetry(r, direction);
+      await publishTrack(r, kind);
+      // Primary publication is asynchronous even after startLocalAudio/Video resolves.
+      if (kind === 'screen' || !tracks[kind] || r.sending.has(kind)) clearRetry(r, kind);
     } catch (error) {
-      const wanted = direction === 'publish' ? tracks.screen?.readyState === 'live' : !!views.screen;
-      if (active(r) && !r.lost && !r.kicked && wanted) {
-        const retry = r.screenRetries[direction] ??= { delay: 1000 };
-        if (!retry.timer) {
-          retry.timer = setTimeout(() => {
-            retry.timer = undefined;
-            eventJob(r, async () => {
-              if (r.screenRetries[direction] === retry) await syncScreen(r, direction, reattach);
-            });
-          }, retry.delay);
-          retry.delay = Math.min(15000, retry.delay * 2);
-        }
-      }
+      if (tracks[kind]?.readyState === 'live') scheduleOperation(r, kind, () => syncTrack(r, kind));
+      throw error;
+    } finally { reportReadiness(); }
+  }
+  async function syncView(r: Room, kind: VideoKind, reattach = false) {
+    try {
+      await playView(r, kind, reattach);
+      if (kind === 'screen') clearRetry(r, 'remote-screen');
+    } catch (error) {
+      if (kind === 'screen' && views.screen) scheduleOperation(r, 'remote-screen', () => syncView(r, kind, reattach));
       throw error;
     }
   }
-  const syncTrack = (r: Room, kind: TrackKind) => kind === 'screen' ? syncScreen(r, 'publish') : publishTrack(r, kind);
-  const syncView = (r: Room, kind: VideoKind) => kind === 'screen' ? syncScreen(r, 'subscribe') : playView(r, kind);
   const syncAudio = async (r: Room) => {
     if (!r.audioAvailable || r.audioMuted === muted) return;
     const next = muted;
-    await r.client.muteRemoteAudio(r.ticket.peerUserId, next);
-    r.audioMuted = next;
+    try {
+      await r.client.muteRemoteAudio(r.ticket.peerUserId, next);
+      r.audioMuted = next; clearRetry(r, 'remote-audio');
+    } catch (error) {
+      if (r.audioAvailable) scheduleOperation(r, 'remote-audio', () => syncAudio(r));
+      throw error;
+    } finally { reportReadiness(); }
   };
   const reconcile = async (r: Room) => {
     // Audio, cameras, the local desktop and the peer's desktop are independent.
@@ -201,12 +228,13 @@ export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
   };
   const resetRemote = (r: Room) => {
     for (const kind of r.available) options.onRemoteVideo?.(kind, false);
-    r.available.clear(); r.playing = {}; r.audioAvailable = false; r.audioMuted = undefined;
+    r.available.clear(); r.playing = {}; r.audioAvailable = false; r.audioPlaying = false; r.audioMuted = undefined;
+    clearRetry(r, 'remote-audio'); reportReadiness();
     for (const kind of r.resumes.keys()) clearBlocked(r, kind);
   };
   const close = async (r: Room) => {
     r.client.off('*'); resetRemote(r);
-    clearScreenRetry(r, 'publish'); clearScreenRetry(r, 'subscribe');
+    for (const key of Object.keys(r.retries) as Operation[]) clearRetry(r, key);
     for (const track of r.copies.keys()) track.stop();
     r.copies.clear();
     try { if (r.joined) await r.client.exitRoom(); }
@@ -225,6 +253,9 @@ export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
     const { client, sdk } = r;
     const on = (event: string, handler) => client.on(sdk.EVENT[event], (...args) => { if (active(r)) handler(...args); });
     const peer = (userId: string) => userId === r.ticket.peerUserId;
+    on('NETWORK_QUALITY', ({ uplinkNetworkQuality, downlinkNetworkQuality }) => {
+      if (uplinkNetworkQuality >= 4 || downlinkNetworkQuality >= 4) options.onNetworkPressure?.();
+    });
     for (const available of [true, false]) {
       on(available ? 'REMOTE_VIDEO_AVAILABLE' : 'REMOTE_VIDEO_UNAVAILABLE', ({ userId, streamType: type }) => {
         if (!peer(userId) || ![sdk.TYPE.STREAM_TYPE_MAIN, sdk.TYPE.STREAM_TYPE_SUB].includes(type)) return;
@@ -234,8 +265,8 @@ export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
       });
       on(available ? 'REMOTE_AUDIO_AVAILABLE' : 'REMOTE_AUDIO_UNAVAILABLE', ({ userId }) => {
         if (!peer(userId)) return;
-        if (!available) clearBlocked(r, 'audio');
-        r.audioAvailable = available; r.audioMuted = undefined; eventJob(r, () => syncAudio(r));
+        if (!available) { clearBlocked(r, 'audio'); clearRetry(r, 'remote-audio'); r.audioPlaying = false; }
+        r.audioAvailable = available; r.audioMuted = undefined; reportReadiness(); eventJob(r, () => syncAudio(r));
       });
     }
     on('REMOTE_USER_EXIT', ({ userId }) => { if (peer(userId)) resetRemote(r); });
@@ -243,19 +274,36 @@ export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
       // 5502 is the SDK's terminal reconnect failure after a long outage.
       // Its internal re-entry may have used the original ten-minute ticket.
       if (cause?.extraCode === 5502 && !r.kicked) {
-        r.lost = true; options.onConnection?.('disconnected'); scheduleRetry();
+        r.lost = true; reportReadiness(); options.onConnection?.('disconnected'); scheduleRetry();
       } else failed(cause);
     });
     on('AUTOPLAY_FAILED', ({ userId, mediaType, resume }) => {
       if (!peer(userId) || typeof resume !== 'function') return;
       const kind: TrackKind = mediaType === 'video' ? 'camera' : mediaType;
       if (kind === 'audio' ? muted || !r.audioAvailable : !views[kind]) return;
+      if (kind === 'audio') { r.audioPlaying = false; reportReadiness(); }
       r.resumes.set(kind, resume); options.onAutoplayBlocked?.(true, kind);
     });
     // SDK 5.21 can resolve resume() even if its HTMLMediaElement.play() was
     // rejected. The player's PLAYING event confirms actual recovery.
     on('AUDIO_PLAY_STATE_CHANGED', ({ userId, state }) => {
-      if (peer(userId) && state === 'PLAYING') clearBlocked(r, 'audio');
+      if (!peer(userId)) return;
+      r.audioPlaying = state === 'PLAYING' && !muted;
+      if (r.audioPlaying) clearBlocked(r, 'audio');
+      reportReadiness();
+    });
+    on('PUBLISH_STATE_CHANGED', ({ mediaType, state, reason, error }) => {
+      if (mediaType !== 'audio' && mediaType !== 'video') return;
+      const kind = mediaType === 'audio' ? 'audio' : 'camera';
+      if (state === 'started') { r.sending.add(kind); r.restartPublish.delete(kind); clearRetry(r, kind); }
+      else {
+        r.sending.delete(kind);
+        if (state === 'stopped' && reason === 'error' && tracks[kind]?.readyState === 'live') {
+          r.restartPublish.add(kind); scheduleOperation(r, kind, () => syncTrack(r, kind)); failed(error);
+        }
+        // On 'timeout' the SDK itself retries. Keep the working direct path until 'started'.
+      }
+      reportReadiness();
     });
     on('VIDEO_PLAY_STATE_CHANGED', ({ userId, state, streamType: type }) => {
       if (peer(userId) && state === 'PLAYING') clearBlocked(r, type === sdk.TYPE.STREAM_TYPE_SUB ? 'screen' : 'camera');
@@ -263,13 +311,13 @@ export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
     on('CONNECTION_STATE_CHANGED', ({ state, isReconnecting }) => {
       if (state === 'CONNECTED' || state === 'RECONNECTED') {
         const recovered = r.lost || r.reconnecting;
-        r.lost = false; r.reconnecting = false; options.onConnection?.('connected');
+        r.lost = false; r.reconnecting = false; reportReadiness(); options.onConnection?.('connected');
         if (recovered) eventJob(r, () => reconcile(r));
       } else if (state === 'CONNECTING' || state === 'RECONNECTING' || isReconnecting) {
-        r.reconnecting = r.joined; options.onConnection?.('connecting');
+        r.reconnecting = r.joined; reportReadiness(); options.onConnection?.('connecting');
       }
       else if (state === 'DISCONNECTED' && r.joined) {
-        r.lost = true; options.onConnection?.('disconnected'); scheduleRetry();
+        r.lost = true; reportReadiness(); options.onConnection?.('disconnected'); scheduleRetry();
       }
     });
     on('KICKED_OUT', () => {
@@ -296,7 +344,8 @@ export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
     }
     if (disposed || ticket !== next) return;
     const r: Room = { sdk, client: sdk.create({ enableAutoPlayDialog: false }), ticket: next,
-      joined: false, lost: false, reconnecting: false, kicked: false, published: {}, available: new Set(), playing: {}, audioAvailable: false, resumes: new Map(), copies: new Map(), screenRetries: {} };
+      joined: false, lost: false, reconnecting: false, kicked: false, published: {}, available: new Set(), playing: {}, audioAvailable: false, resumes: new Map(), copies: new Map(), retries: {},
+      sending: new Set(), restartPublish: new Set(), audioPlaying: false };
     room = r; listen(r); options.onConnection?.('connecting');
     try {
       await r.client.enterRoom({ sdkAppId: next.sdkAppId, userId: next.userId, userSig: next.userSig, strRoomId: next.strRoomId,
@@ -310,7 +359,7 @@ export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
     }
     if (!active(r)) return;
     clearTimeout(retry); retry = undefined; retryDelay = 1000;
-    options.onConnection?.('connected');
+    options.onConnection?.('connected'); reportReadiness();
     await reconcile(r);
   }
   const update = (job: (r: Room) => Promise<void>) => enqueue(async () => {
@@ -319,7 +368,9 @@ export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
     }
   });
   const setTrack = (kind: TrackKind, value: MediaStreamTrack | null) => {
+    if (room && tracks[kind] !== value) clearRetry(room, kind);
     tracks[kind] = value;
+    reportReadiness();
     // A congested SDK operation may be ahead of this request in the queue.
     // Stop both published and in-flight clones at the moment consent is withdrawn.
     if (!value && room) for (const [copy, media] of room.copies) {
@@ -361,11 +412,12 @@ export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
       return update((r) => syncView(r, kind));
     },
     retryRemoteScreen() {
-      return update(async (r) => { if (views.screen) await syncScreen(r, 'subscribe', true); });
+      return update(async (r) => { if (views.screen) await syncView(r, 'screen', true); });
     },
     setRemoteAudioMuted(value: boolean) {
       muted = value;
-      if (value && room) clearBlocked(room, 'audio');
+      if (value && room) { room.audioPlaying = false; clearBlocked(room, 'audio'); }
+      reportReadiness();
       return update(syncAudio);
     },
     async resumePlayback() {
@@ -375,7 +427,7 @@ export function createLessonTrtc(options: TrtcOptions, getSdk = loadSdk) {
       await Promise.allSettled([...r.resumes.values()].map(async resume => resume()));
     },
     dispose() {
-      disposed = true; clearTimeout(retry); ticket = null;
+      disposed = true; clearTimeout(retry); ticket = null; reportReadiness();
       // Permission revocation / leaving must also stop clones waiting for an
       // in-flight publish. Room cleanup can await the SDK on a slow network.
       if (room) for (const track of room.copies.keys()) track.stop();

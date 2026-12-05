@@ -26,6 +26,27 @@ function jpeg(width = 320, height = 240, padding = 0) {
 }
 const tab = (uid) => `lesson-tab-${uid}-testing`;
 describe('lesson media protocol', () => {
+    it('only admits bounded numeric quality summaries and boolean speech signals', () => {
+        const targetStreamId = 'other-socket';
+        const signal = { type: 'av-signal', lessonId: 'lesson-testing', targetStreamId, attempt: 'ice1', kind: 'media', audio: true, video: false };
+        for (const extension of [{ speaking: true }, { speaking: false }, { speechCheck: true }]) {
+            protocol.validateLessonMessage({ ...signal, ...extension });
+        }
+        for (const extension of [{ speaking: 'yes' }, { speechCheck: false }, { speechCheck: true, speaking: false }]) {
+            assert.throws(() => protocol.validateLessonMessage({ ...signal, ...extension }), code('INVALID_MESSAGE'));
+        }
+        const evidence = { trigger: 'sample', badMs: 10000, windowMs: 30000, lossPct: 0, jitterMs: 50 };
+        const pulse = (change) => ({ type: 'pulse', quality: { targetStreamId, evidence: { ...evidence, ...change } } });
+        protocol.validateLessonMessage(pulse({}));
+        for (const extra of [{ trigger: 'private text' }, { at: 100 }, { address: 'private' }, { lossPct: 101 },
+            { windowMs: 9000 }, { jitterMs: -1 }, { concealPct: Infinity }, { bufferMs: 1.5 }]) {
+            assert.throws(() => protocol.validateLessonMessage(pulse(extra)), code('INVALID_MESSAGE'));
+        }
+        assert.throws(() => protocol.validateLessonMessage({ ...pulse({}), uid: 42 }), code('INVALID_MESSAGE'));
+        const fallback = { type: 'av-fallback', lessonId: signal.lessonId, targetStreamId, reason: 'quality' };
+        protocol.validateLessonMessage({ ...fallback, evidence: { ...evidence, trigger: 'audio-intermittent' } });
+        assert.throws(() => protocol.validateLessonMessage({ ...fallback, evidence }), code('INVALID_MESSAGE'));
+    });
     it('accepts only bounded desktop coordinates and plain text in screen marks', () => {
         const packet = { strokeId: 'stroke-teacher-1', phase: 'start', sequence: 0, points: [[4, 5]] };
         const mark = { width: 1280, height: 720, packet };
@@ -240,6 +261,34 @@ describe('lesson media protocol', () => {
             { duration: 100 }, { frames: 50000 }, { frames: 0.5 }]) {
             assert.throws(() => protocol.validateLessonMessage({ type: 'pulse', display: { ...display, ...change } }), code('INVALID_MESSAGE'));
         }
+    });
+    it('bounds desktop-only signaling and ties every report to one display identity', () => {
+        const base = { type: 'screen-signal', lessonId: 'lesson-12345', targetStreamId: 'peer-12345',
+            screenId: 'display-12345', publisher: 'student', attempt: 'first' };
+        for (const msg of [{ kind: 'offer', sdp: 'v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\n' },
+            { kind: 'progress', frames: 124, width: 1280, height: 720, captureWidth: 1920, captureHeight: 1080,
+                limitation: 'bandwidth', rttMs: 420 }, { kind: 'pressure', stressed: false }]) protocol.validateLessonMessage({ ...base, ...msg });
+        for (const msg of [{ kind: 'progress', frames: -1 }, { kind: 'pressure', stressed: 1 }, { kind: 'pressure', stressed: true, frames: 0 },
+            { kind: 'media', audio: true, video: true }, { kind: 'answer', sdp: 'v=0\n' + 'm=audio 9 UDP/TLS/RTP/SAVPF 0\n' },
+            { kind: 'pressure', stressed: true, limitation: 'cpu' }, { kind: 'progress', frames: 1, fps: 20 },
+            { kind: 'progress', frames: 1, screenId: 'short' }, { kind: 'progress', frames: 1, publisher: 'admin' }]) {
+            assert.throws(() => protocol.validateLessonMessage({ ...base, ...msg }), code('INVALID_MESSAGE'));
+        }
+        const { attempt, ...fields } = base;
+        const fallback = { ...fields, type: 'screen-fallback', reason: 'video-loss', jitterMs: 210, lossPct: 21, badMs: 9800 };
+        protocol.validateLessonMessage(fallback);
+        for (const bad of [{ reason: 'arbitrary message' }, { lossPct: 101 }, { badMs: -1 }, { jitterMs: Infinity }, { at: 5 },
+            { fps: 241 }, { height: 0 }, { captureWidth: 16385 }, { limitation: 'arbitrary' }, { rttMs: -20 }]) {
+            assert.throws(() => protocol.validateLessonMessage({ ...fallback, ...bad }), code('INVALID_MESSAGE'));
+        }
+        for (const msg of [{ type: 'screen-view', watching: true, mode: 'preview' }, { type: 'screen-view', watching: false },
+            { type: 'teacher-screen', targetStreamId: 'peer-12345', sharing: false }]) {
+            assert.throws(() => protocol.validateLessonMessage({ ...msg, lessonId: base.lessonId, screenId: base.screenId }), code('INVALID_MESSAGE'));
+        }
+        const limits = new protocol.LessonRateLimit();
+        for (let n = 0; n < 192; n++) assert(limits.accept('screen-signal', 512, 10000));
+        assert.equal(limits.accept('screen-signal', 512, 10000), false);
+        assert(limits.accept('av-signal', 512, 10000)); assert(limits.accept('pulse', 0, 10000));
     });
     it('bounds screen frame and byte bursts independently of camera, microphone and control budgets', () => {
         const frameLimiter = new protocol.LessonRateLimit();

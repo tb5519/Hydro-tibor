@@ -1,7 +1,7 @@
 /* eslint-disable no-control-regex -- Reject control characters in lesson titles. */
 import { createHash, randomBytes } from 'crypto';
 import moment from 'moment-timezone';
-import { LessonError, lessonId, LESSON_JOIN_MS, LESSON_LEASE_MS } from '../lib/lesson';
+import { LessonError, lessonId, LESSON_JOIN_MS, LESSON_LEASE_MS, type LessonQualityEvidence } from '../lib/lesson';
 import { readLessonMediaConfig } from '../lib/lesson_trtc';
 import { trainingDay } from '../lib/training_time';
 import db from '../service/db';
@@ -9,6 +9,15 @@ import { BUILTIN_ROLES, PERM } from './builtin';
 import type { ClassTime } from './class_time';
 import domain from './domain';
 import * as share from './live_share';
+
+type AvFallbackReason = 'unsupported' | 'timeout' | 'failed' | 'quality' | 'compatibility' | 'unspecified';
+export interface LessonAvFallback {
+    at: Date;
+    uid: number;
+    role: 'teacher' | 'student';
+    reason: AvFallbackReason;
+    evidence?: LessonQualityEvidence;
+}
 
 export interface Lesson {
     _id: string; participantUids: number[]; domainId: string; workspaceId: string;
@@ -20,11 +29,13 @@ export interface Lesson {
     // Only rooms activated with hybrid support start direct. Existing active
     // Tencent rooms stay on their original transport across a rolling update.
     avTransport?: 'direct' | 'trtc';
+    avFallback?: LessonAvFallback;
     expiryCleanupPending?: boolean;
 }
 export interface LessonMember {
     _id: number; lessonId: string; tabId: string; joinedAt: Date; expiresAt: Date;
     connectionId?: string; serverId?: string; connected?: boolean; ownerVersion?: number; p2p?: boolean;
+    screenDirect?: boolean;
     signalSince?: Date; lastSignalAt?: Date;
     retiredPeers?: Record<string, AttendanceSignal>;
 }
@@ -435,15 +446,20 @@ export async function bind(uid: number, domainId: string, id: string, tabId: str
     checkMedia?.(room);
     await checkpointAttendance(room, uid);
     const peer = await members.findOneAndUpdate({ _id: uid, lessonId: id, tabId, ownerVersion: intent.version, expiresAt: { $gt: new Date(now) } },
-        { $set: { connectionId, serverId, connected: true, p2p, signalSince: new Date(now), lastSignalAt: new Date(now),
+        { $set: { connectionId, serverId, connected: true, p2p, screenDirect: false, signalSince: new Date(now), lastSignalAt: new Date(now),
             expiresAt: new Date(now + LESSON_LEASE_MS) }, $unset: { retiredPeers: '' } }, { returnDocument: 'after' });
     if (!peer) throw new LessonError('JOIN_REQUIRED', '请先点击上课按钮进入课堂。');
     return { room, peer };
 }
 
 export async function currentAvPair(room: Lesson, peer: LessonMember, remoteConnectionId: string) {
+    return currentMediaPair(room, peer, remoteConnectionId, 'av');
+}
+
+export async function currentMediaPair(room: Lesson, peer: LessonMember, remoteConnectionId: string, feature: 'av' | 'screen' | 'compatibility') {
     const otherUid = peer._id === room.teacherUid ? room.studentUid : room.teacherUid;
-    const count = await members.countDocuments({ lessonId: room._id, connected: true, p2p: true, serverId: peer.serverId,
+    const count = await members.countDocuments({ lessonId: room._id, connected: true, serverId: peer.serverId,
+        ...(feature !== 'compatibility' && { p2p: true }), ...(feature === 'screen' && { screenDirect: true }),
         expiresAt: { $gt: new Date() }, $or: [
             { _id: peer._id, connectionId: peer.connectionId, ownerVersion: peer.ownerVersion },
             { _id: otherUid, connectionId: remoteConnectionId },
@@ -451,11 +467,22 @@ export async function currentAvPair(room: Lesson, peer: LessonMember, remoteConn
     return count === 2;
 }
 
+export async function enableScreenDirect(peer: LessonMember) {
+    const result = await members.updateOne({ _id: peer._id, lessonId: peer.lessonId, connectionId: peer.connectionId,
+        ownerVersion: peer.ownerVersion, p2p: true, connected: true, expiresAt: { $gt: new Date() } }, { $set: { screenDirect: true } });
+    peer.screenDirect = !!result.matchedCount;
+    return peer.screenDirect;
+}
+
 /** This compare-and-set is the only route transition in a lesson. Reconnects
  * read the durable room field even if both processes missed the notification. */
-export async function switchAvToTrtc(room: Lesson, emit: Emit) {
+export async function switchAvToTrtc(room: Lesson, emit: Emit, uid: number, reason: AvFallbackReason, evidence?: LessonQualityEvidence) {
+    if (uid !== room.teacherUid && uid !== room.studentUid) throw new LessonError('FORBIDDEN', '课堂身份无效。');
+    const avFallback: LessonAvFallback = {
+        at: new Date(), uid, role: uid === room.teacherUid ? 'teacher' : 'student', reason, ...(evidence && { evidence }),
+    };
     const result = await rooms.updateOne({ _id: room._id, domainId: room.domainId, workspaceId: room.workspaceId,
-        status: 'active', mediaProvider: 'trtc', avTransport: 'direct' }, { $set: { avTransport: 'trtc' } });
+        status: 'active', mediaProvider: 'trtc', avTransport: 'direct' }, { $set: { avTransport: 'trtc', avFallback } });
     if (result.modifiedCount) {
         for (const uid of room.participantUids) emit({ uid, lessonId: room._id,
             message: { type: 'av-transport', lessonId: room._id, avTransport: 'trtc' } });
@@ -584,6 +611,7 @@ let indexesReady: Promise<any>;
 export function apply() {
     indexesReady ||= Promise.all([
         rooms.createIndexes([{ key: { participantUids: 1, domainId: 1, startAt: 1 }, name: 'lesson_participants_schedule' },
+            { key: { 'avFallback.at': -1 }, name: 'lesson_av_fallback_time', sparse: true },
             { key: { status: 1, endAt: 1 }, name: 'lesson_end_deadline' },
             { key: { expiryCleanupPending: 1 }, name: 'lesson_pending_expiry', sparse: true },
             { key: { teacherUid: 1, domainId: 1, workspaceId: 1, status: 1, startAt: -1 }, name: 'lesson_teacher_history' }]),
