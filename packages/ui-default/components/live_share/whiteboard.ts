@@ -88,7 +88,12 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
     const b = make('button', 'obo-board__button'); b.type = 'button'; b.title = label; b.setAttribute('aria-label', label);
     b.append(icon(key)); b.addEventListener('click', fn); return b;
   };
-  const element = make('section', actions.companion ? 'obo-board obo-board--companion' : 'obo-board'); element.hidden = true;
+  const modal = actions.companion ? make('dialog', 'obo-board obo-board--companion') : null;
+  const element = modal || make('section', 'obo-board'); element.hidden = true;
+  if (modal) {
+    modal.setAttribute('closedby', 'none');
+    modal.addEventListener('cancel', event => event.preventDefault());
+  }
   element.dataset.liveSharePrivate = ''; element.dataset.liveShareUi = ''; element.dataset.whiteboard = '';
   element.setAttribute('role', 'dialog'); element.setAttribute('aria-label', actions.personal ? '个人演示板' : '协作演示板');
   const header = make('div', 'obo-board__header');
@@ -153,7 +158,10 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
   function layout() {
     if (destroyed || element.hidden) return;
     const v = win.visualViewport; const width = v?.width || win.innerWidth; const height = v?.height || win.innerHeight;
-    if (!actions.companion) {
+    if (modal) {
+      Object.assign(element.style, { top: `${v?.offsetTop || 0}px`, left: `${v?.offsetLeft || 0}px`,
+        width: `${width}px`, height: `${height}px` });
+    } else {
       element.style.left = `${(v?.offsetLeft || 0) + 8 + leftRatio * Math.max(0, width - element.offsetWidth - 16)}px`;
       element.style.top = `${(v?.offsetTop || 0) + 8 + topRatio * Math.max(0, height - element.offsetHeight - 16)}px`;
     }
@@ -432,7 +440,10 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
     if (ev.isComposing || ev.keyCode === 229 || ev.target === typing?.node || ev.defaultPrevented) return;
     const item = activeItem(); const step = ev.shiftKey ? 30 : 6;
     const direction = ({ ArrowUp: [0,-1], ArrowDown: [0,1], ArrowLeft: [-1,0], ArrowRight: [1,0] } as Record<string, Point>)[ev.key];
-    if (ev.key === 'Escape') { ev.preventDefault(); close(); actions.onClose?.(); }
+    if (ev.key === 'Escape') {
+      ev.preventDefault();
+      if (!modal) { close(); actions.onClose?.(); }
+    }
     else if (ev.target === drag && direction) {
       ev.preventDefault(); const box = element.getBoundingClientRect(); position(box.left + direction[0]*step, box.top+direction[1]*step);
     } else if (ev.target === surface) {
@@ -468,11 +479,15 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
     if (destroyed) return;
     bringToFront();
     if (element.hidden) previousFocus = doc.activeElement as HTMLElement | null;
-    element.hidden = false; layout(); (typing?.node || surface).focus({ preventScroll: true });
+    element.hidden = false;
+    if (modal && !modal.open) modal.showModal();
+    layout(); (typing?.node || surface).focus({ preventScroll: true });
   }
   function close() {
     if (element.hidden) return;
-    finishText(); cancelGesture(); positionDrag = null; element.hidden = true;
+    finishText(); cancelGesture(); positionDrag = null;
+    if (modal?.open) modal.close();
+    element.hidden = true;
     for (const key of previews.keys()) clearPenPreview(key);
     if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true }); previousFocus = null;
   }
@@ -541,7 +556,7 @@ export function createPersonalWhiteboard(doc: Document, teacherUid: string, onCl
   doc.body.append(editor.element);
   view.addEventListener('pagehide', editor.close);
   return {
-    open: editor.open,
+    element: editor.element, open: editor.open,
     destroy() {
       view.removeEventListener('pagehide', editor.close);
       editor.close();

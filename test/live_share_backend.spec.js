@@ -1989,6 +1989,82 @@ describe('shared lesson board', () => {
         return { instance, sent, closed, tick: async () => { tick(); await instance.queue; } };
     }
 
+    it('automatically announces a teacher presentation to exactly its current students and restores it after a direction change', async () => {
+        const { teacher, learner, peer, sessionId } = await start(true);
+        const outsider = connection(3); await hello(outsider, 3);
+        const status = { type: 'board:presentation-sync', sessionId };
+        const open = { type: 'board:presentation', sessionId, open: true, presentationId: 'teacher-invitation' };
+        await learner.instance.message(status);
+        assert.equal(learner.sent.at(-1).presentationId, null);
+        assert.equal(await model.boards.countDocuments({}), 0, 'checking an unused room does not create a board');
+        await learner.instance.message(open); assert.equal(learner.sent.at(-1).code, 'FORBIDDEN');
+        await outsider.instance.message(status); assert.equal(outsider.sent.at(-1).type, 'board:error');
+        await teacher.instance.message(open); await settle();
+        for (const student of [learner, peer]) {
+            assert.equal(student.sent.at(-1).presentationId, open.presentationId);
+            assert.equal(student.sent.at(-1).presentationVersion, 1);
+        }
+        assert.ok(!outsider.sent.some(m => m.type === 'board:presentation'));
+        await teacher.instance.message(open); await settle();
+        assert.equal(teacher.sent.at(-1).acknowledgedPresentationId, open.presentationId);
+        assert.equal(learner.sent.filter(m => m.presentationId === open.presentationId && m.type === 'board:presentation').length, 1);
+
+        await teacher.instance.message({ type: 'switch', sessionId, mode: 'assist', studentUid: 10, requestId: 'board-follow-assist' });
+        await settle();
+        const next = teacher.sent.find(m => m.type === 'switch:ready').sessionId;
+        const rejoined = connection(10); await hello(rejoined, 10); await settle();
+        await rejoined.instance.message({ ...status, sessionId: next });
+        assert.equal(rejoined.sent.at(-1).presentationId, open.presentationId);
+        assert.equal(rejoined.sent.at(-1).presentationVersion, 1);
+        await peer.instance.message({ ...status, sessionId: next });
+        assert.equal(peer.sent.at(-1).code, 'FORBIDDEN', 'a former broadcast viewer cannot read the new direction');
+        await teacher.instance.message({ ...open, sessionId: next, open: false }); await settle();
+        assert.equal(rejoined.sent.at(-1).presentationId, null);
+        assert.equal(rejoined.sent.at(-1).presentationVersion, 2);
+        await teacher.instance.message({ ...open, sessionId: next }); await settle();
+        assert.equal(teacher.sent.at(-1).presentationId, null, 'a lost open acknowledgment cannot revive the closed board');
+        await teacher.instance.message({ type: 'stop', sessionId: next }); await settle();
+        assert.equal(await model.boards.countDocuments({ _id: sessionId }), 0);
+    });
+
+    it('tracks the desktop and iPad teacher independently, including delayed closes and repeated opens', async () => {
+        const { teacher, learner, sessionId } = await start();
+        const pad = tablet(2); await pad.instance.prepare();
+        await pad.instance.message({ type: 'companion:join', connectionId: sessionId });
+        const set = (instance, presentationId, open) => instance.message({ type: 'board:presentation', sessionId, open, presentationId });
+        const first = 'desktop-first', second = 'tablet-second', third = 'desktop-third';
+        await set(teacher.instance, first, true);
+        await set(pad.instance, second, true); await settle();
+        assert.equal(learner.sent.at(-1).presentationId, second);
+        await set(pad.instance, second, false); await settle();
+        assert.equal(learner.sent.at(-1).presentationId, first, 'the desktop board remains active');
+        await set(teacher.instance, third, true); await settle();
+        await set(teacher.instance, first, false);
+        assert.equal(teacher.sent.at(-1).presentationId, third, 'an older closing tab cannot dismiss the new presentation');
+        await set(pad.instance, second, true); await settle();
+        assert.equal(pad.sent.at(-1).acknowledgedPresentationId, second);
+        assert.equal(pad.sent.at(-1).presentationId, third, 'a closed tablet cannot revive its old presentation after reconnect');
+        await set(teacher.instance, third, false); await settle();
+        assert.equal(learner.sent.at(-1).presentationId, null);
+    });
+
+    it('withdraws the departing tablet presentation only if it still owns the active tablet invitation', async () => {
+        const { learner, sessionId } = await start();
+        const first = tablet(2), second = tablet(2);
+        for (const [index, pad] of [first, second].entries()) {
+            await pad.instance.prepare();
+            await pad.instance.message({ type: 'companion:join', connectionId: sessionId });
+            await pad.instance.message({ type: 'board:presentation', sessionId, presentationId: `tablet-invitation-${index}`, open: true });
+            await settle();
+        }
+        await first.instance.message({ type: 'companion:leave' }); await settle();
+        await learner.instance.message({ type: 'board:presentation-sync', sessionId });
+        assert.equal(learner.sent.at(-1).presentationId, 'tablet-invitation-1');
+        await second.instance.message({ type: 'companion:leave' }); await settle();
+        assert.equal(learner.sent.at(-1).presentationId, null);
+        assert.equal(second.sent.at(-1).joined, false);
+    });
+
     it('exposes a per-login companion entry on an iPad landing outside the teacher’s active domain only for staff', async () => {
         const page = uid => ({
             user: { _id: uid, hasPriv: priv => priv === PRIV.PRIV_USER_PROFILE }, domain: rooms[4], session: { _id: `login-${uid}` },

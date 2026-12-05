@@ -2,9 +2,12 @@ import { LiveShareError } from '../lib/live_share';
 import type { BoardItem, BoardMessage } from '../lib/share_board';
 import { boards } from './live_share';
 
+export type BoardPresenter = 'primary' | 'companion';
 export interface ShareBoardDoc {
     _id: string; revision: number; itemBytes: number; imageBytes: number; issued: number; expiresAt: Date;
     items: Record<string, BoardItem>; images: Record<string, string>; removed: Record<string, boolean>; sizes: Record<string, number>;
+    presentationId?: string; presentationVersion?: number; recentPresentationIds?: string[];
+    presenters?: Partial<Record<BoardPresenter, string>>;
 }
 
 // Leave room for the message envelope. Image payloads are projected out of every snapshot.
@@ -13,6 +16,39 @@ const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const MAX_ISSUED_IDS = 16384;
 export const boardExpiry = (now = Date.now()) => new Date(now + 24 * 60 * 60 * 1000);
 const conflict = () => new LiveShareError('BOARD_CONFLICT', '这项内容已经改变，请同步后再修改。');
+
+async function ensureBoard(id: string) {
+    try {
+        await boards.updateOne({ _id: id }, { $setOnInsert: {
+            revision: 0, itemBytes: 0, imageBytes: 0, issued: 0, expiresAt: boardExpiry(),
+        } }, { upsert: true });
+    } catch (err) { if (err.code !== 11000) throw err; }
+}
+
+const presentationProjection = { presentationId: 1, presentationVersion: 1 };
+const presentationState = (board: ShareBoardDoc | null) => ({
+    presentationId: board?.presentationId || null, presentationVersion: board?.presentationVersion || 0,
+});
+
+export async function boardPresentation(id: string) {
+    return presentationState(await boards.findOne({ _id: id }, { projection: presentationProjection }));
+}
+
+export async function setBoardPresentation(id: string, presenter: BoardPresenter, presentationId: string, open: boolean) {
+    if (open) await ensureBoard(id);
+    const field = `presenters.${presenter}`;
+    const other = presenter === 'primary' ? '$presenters.companion' : '$presenters.primary';
+    // Retain recent open IDs so a lost acknowledgment cannot revive a superseded or closed presentation.
+    const query = open ? { recentPresentationIds: { $ne: presentationId } } : { [field]: presentationId };
+    const updated = await boards.findOneAndUpdate({ _id: id, ...query }, open ? {
+        $set: { expiresAt: boardExpiry(), [field]: presentationId, presentationId }, $inc: { presentationVersion: 1 },
+        $push: { recentPresentationIds: { $each: [presentationId], $slice: -64 } },
+    } : [{ $set: {
+        expiresAt: boardExpiry(), [field]: '$$REMOVE', presentationId: { $ifNull: [other, '$$REMOVE'] },
+        presentationVersion: { $add: ['$presentationVersion', 1] },
+    } }], { returnDocument: 'after', projection: presentationProjection });
+    return { changed: !!updated, state: updated ? presentationState(updated) : await boardPresentation(id) };
+}
 
 export async function boardState(id: string) {
     const board = await boards.findOne({ _id: id }, { projection: { items: 1, revision: 1 } });
@@ -33,13 +69,7 @@ export async function editBoard(id: string, m: Extract<BoardMessage, { type: 'bo
     const itemPath = `items.${key}`;
     const imagePath = `images.${key}`;
     const removedPath = `removed.${key}`;
-    if (!m.base) {
-        try {
-            await boards.updateOne({ _id: id }, { $setOnInsert: {
-                revision: 0, itemBytes: 0, imageBytes: 0, issued: 0, expiresAt: boardExpiry(),
-            } }, { upsert: true });
-        } catch (err) { if (err.code !== 11000) throw err; }
-    }
+    if (!m.base) await ensureBoard(id);
     const previous = await boards.findOne({ _id: id }, { projection: { [itemPath]: 1, [removedPath]: 1, [`sizes.${key}`]: 1 } });
     const old = previous?.items?.[key];
     if (!previous || previous.removed?.[key] || (old?.version || 0) !== m.base || (old && m.item && old.kind !== m.item.kind)) throw conflict();

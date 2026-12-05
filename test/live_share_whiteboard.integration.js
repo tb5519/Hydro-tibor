@@ -90,6 +90,23 @@ async function startFromLauncher(page) {
     await page.locator(board + '[data-readonly="false"]').waitFor();
 }
 
+async function waitForPresentedBoard(page) {
+    await page.getByRole('dialog', { name: '协作演示板' }).waitFor();
+    await page.locator(board + '[data-readonly="false"]').waitFor();
+}
+
+function waitForPresentationMessage(socket, active = true) {
+    return socket.waitForEvent('framereceived', {
+        predicate: frame => {
+            try {
+                const event = JSON.parse(String(frame.payload));
+                return event.type === 'board:presentation' && !!event.presentationId === active;
+            } catch { return false; }
+        },
+        timeout: 15000,
+    });
+}
+
 const item = (page, kind) => page.locator(board + ' [data-board-item][data-kind="' + kind + '"]');
 const tool = (page, name) => page.locator(board).getByRole('button', { name, exact: true });
 
@@ -241,7 +258,15 @@ async function exercise(name) {
             const text = String(frame.payload);
             if (text.includes(privateNote) || text.includes(secondPrivateNote)) exposed.add(side);
         });
-        const pupil = await join(browser, 'board_pupil', checkPrivate('student received private text', 'framereceived'));
+        const pupilSockets = new Set();
+        const checkPupil = checkPrivate('student received private text', 'framereceived');
+        const pupil = await join(browser, 'board_pupil', socket => {
+            checkPupil(socket);
+            if (new URL(socket.url()).pathname.endsWith('/live-share/conn')) {
+                pupilSockets.add(socket);
+                socket.on('close', () => pupilSockets.delete(socket));
+            }
+        });
         const teacher = await join(browser, 'board_teacher', checkPrivate('teacher sent private text', 'framesent'));
         await personalBoardTest(teacher, pupil);
         assert.equal(await teacher.locator(launch).isVisible(), false);
@@ -256,11 +281,32 @@ async function exercise(name) {
         await dragControl(teacher, teacher.locator(launch), -52, -46);
         assert.deepEqual(await pupil.locator(launch).boundingBox(), pupilButton);
         assert.equal(await teacher.locator(board).isVisible(), false);
-        await Promise.all([startFromLauncher(teacher), startFromLauncher(pupil)]);
+        // Students should see even an empty board before their teacher makes the first mark.
+        await startFromLauncher(teacher);
+        await waitForPresentedBoard(pupil);
         const pupilDialog = await pupil.locator(board).boundingBox();
         await dragControl(teacher, teacher.locator(board + ' [data-board-drag]'), 48, 36);
         assert.deepEqual(await pupil.locator(board).boundingBox(), pupilDialog);
-        await Promise.all([write(teacher, '像素画练习：找到爱心的对称轴', 110, 60), draw(pupil, '画笔', 50, 175)]);
+        await tool(pupil, '收起演示板').click();
+        const [originalSocket] = pupilSockets;
+        assert.ok(originalSocket, 'Student is connected to the shared class');
+        await Promise.all([originalSocket.waitForEvent('close'), pupil.context().setOffline(true)]);
+        const replay = pupil.waitForEvent('websocket', socket => new URL(socket.url()).pathname.endsWith('/live-share/conn'))
+            .then(async socket => {
+                await waitForPresentationMessage(socket);
+                return socket;
+            });
+        const [pupilSocket] = await Promise.all([replay, pupil.context().setOffline(false)]);
+        const sample = '像素画练习：找到爱心的对称轴';
+        // Neither the replayed open nor the following classroom edit should reopen the same presentation.
+        await Promise.all([pupilSocket.waitForEvent('framereceived', {
+            predicate: frame => String(frame.payload).includes(sample), timeout: 15000,
+        }), write(teacher, sample, 110, 60)]);
+        assert.equal(await pupil.locator(board).isVisible(), false);
+        await tool(teacher, '收起演示板').click();
+        await startFromLauncher(teacher);
+        await waitForPresentedBoard(pupil);
+        await draw(pupil, '画笔', 50, 175);
         await item(pupil, 'text').filter({ hasText: '像素画练习：找到爱心的对称轴' }).waitFor();
         await item(teacher, 'stroke').waitFor();
         assert.equal(await item(teacher, 'text').filter({ hasText: privateNote }).count(), 0);
@@ -286,6 +332,7 @@ async function exercise(name) {
         if (process.env.BOARD_TEST_SCREENSHOTS) {
             fs.mkdirSync(process.env.BOARD_TEST_SCREENSHOTS, { recursive: true });
             await teacher.screenshot({ path: path.join(process.env.BOARD_TEST_SCREENSHOTS, name + '-teacher.png') });
+            await pupil.screenshot({ path: path.join(process.env.BOARD_TEST_SCREENSHOTS, name + '-following.png') });
         }
         await checkPan(teacher, -6000, '演示板上方');
         await checkPan(teacher, 15000, '演示板下方');
@@ -294,11 +341,12 @@ async function exercise(name) {
         const readIds = page => page.locator(board + ' [data-board-item]').evaluateAll(nodes => nodes.map(n => n.dataset.boardItem).sort());
         const ids = await readIds(pupil);
         assert.equal(ids.length, 6);
+        await tool(pupil, '收起演示板').click();
         await tool(teacher, '收起演示板').click();
         await teacher.getByRole('button', { name: '分享我的画面', exact: true }).click();
         await teacher.locator('[data-teacher-share-controls][data-mode="broadcast"]').waitFor();
         await startFromLauncher(teacher);
-        await pupil.locator(board + '[data-readonly="false"]').waitFor();
+        await waitForPresentedBoard(pupil);
         await Promise.all([waitImage(teacher), waitImage(pupil)]);
         assert.deepEqual(await readIds(teacher), ids);
         assert.deepEqual(await readIds(pupil), ids);
@@ -319,7 +367,8 @@ async function exercise(name) {
         await Promise.all([tool(teacher, '收起演示板').click(), tool(pupil, '收起演示板').click()]);
         await teacher.getByRole('button', { name: '查看学员画面', exact: true }).click();
         await teacher.locator('[data-teacher-share-controls][data-mode="assist"]').waitFor();
-        await Promise.all([startFromLauncher(teacher), startFromLauncher(pupil)]);
+        await startFromLauncher(teacher);
+        await waitForPresentedBoard(pupil);
         await Promise.all([waitImage(teacher), waitImage(pupil)]);
         assert.deepEqual(await readIds(pupil), snapshot);
         assert.deepEqual(await readIds(teacher), snapshot);
@@ -327,12 +376,12 @@ async function exercise(name) {
         await pupil.context().setOffline(true);
         await pupil.locator(board + '[data-readonly="true"]').waitFor();
         await pupil.context().setOffline(false);
-        await startFromLauncher(pupil);
+        await waitForPresentedBoard(pupil);
         await waitImage(pupil);
         assert.deepEqual(await readIds(pupil), snapshot);
         // Reloading a learner tab preserves the live connection's board, including independently fetched bitmaps.
         await pupil.reload({ waitUntil: 'domcontentloaded' });
-        await startFromLauncher(pupil);
+        await waitForPresentedBoard(pupil);
         await waitImage(pupil);
         assert.deepEqual(await readIds(pupil), snapshot);
         if (process.env.BOARD_TEST_SCREENSHOTS) {
@@ -344,7 +393,14 @@ async function exercise(name) {
         await Promise.all([teacher.locator(launch).waitFor({state:'hidden'}), pupil.locator(launch).waitFor({state:'hidden'}),
             pupil.locator(board).waitFor({state:'hidden'})]);
         await startAssist(teacher);
-        await Promise.all([startFromLauncher(teacher), startFromLauncher(pupil)]);
+        await pupil.locator(launch).waitFor();
+        assert.equal(await pupil.locator(board).isVisible(), false, 'A fresh share does not inherit an earlier presentation');
+        // The student misses the initial open entirely. A new page in the same tab must recover the live presentation.
+        const returnTo = pupil.url();
+        await pupil.goto('about:blank');
+        await startFromLauncher(teacher);
+        await pupil.goto(returnTo, { waitUntil: 'domcontentloaded' });
+        await waitForPresentedBoard(pupil);
         await write(teacher, '新的演示板', 90, 65);
         await item(pupil, 'text').filter({hasText:'新的演示板'}).waitFor();
         assert.equal((await readIds(pupil)).length, 1);
@@ -354,7 +410,7 @@ async function exercise(name) {
         await pupil.locator(launch).waitFor({state:'hidden'});
         assert.deepEqual([...exposed], [], 'Private notes stayed off the live transport');
         console.log('PASS '+ name + ' authenticated personal assistant entry, private account draft across reload, no class created, clean collaborative session, independent floating controls, concurrent text and drawing, '
-            + 'clipboard image roundtrip and movement, vertical expansion, both mode switches, student edits while page annotations disabled, and fresh board after restart');
+            + 'clipboard image roundtrip and movement, vertical expansion, automatic student opening in both modes, restored presentation on reload and reconnect, student edits while page annotations disabled, and fresh board after restart');
     } finally { await browser.close(); }
 }
 
@@ -371,7 +427,7 @@ process.send = message => {
                 const browser = await browserFor(name);
                 try {
                     await require('./helpers/ipad_board_companion')({ name, browser, domain, join, startAssist,
-                        startFromLauncher, item, tool, draw, write, board });
+                        startFromLauncher, waitForPresentedBoard, waitForPresentationMessage, item, tool, draw, write, board });
                 } finally { await browser.close(); }
             }
         })().then(() => { clearTimeout(timer); process.exit(0); }, error => { console.error(error.stack); process.exit(1); });

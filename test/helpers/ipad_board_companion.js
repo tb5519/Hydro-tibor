@@ -1,4 +1,6 @@
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 
 const invite = '[data-board-companion-invite]';
 const accept = '[data-board-companion-join]';
@@ -25,6 +27,24 @@ function device(tablet, desktopSite = true) {
     } };
 }
 
+async function assertBoardFillsViewport(locator) {
+    const bounds = await locator.evaluate(el => {
+        const box = el.getBoundingClientRect();
+        const overlay = document.createElement('div');
+        Object.assign(overlay.style, { position: 'fixed', inset: '0', zIndex: '2147483647' });
+        document.body.append(overlay);
+        try {
+            const target = document.elementFromPoint(innerWidth / 2, innerHeight / 2);
+            return { x: box.left, y: box.top, width: box.width, height: box.height, viewportWidth: innerWidth, viewportHeight: innerHeight,
+                canWrite: el.querySelector('[data-board-surface]').contains(target) };
+        } finally { overlay.remove(); }
+    });
+    assert.ok(Math.abs(bounds.x) < 2 && Math.abs(bounds.y) < 2
+        && Math.abs(bounds.width - bounds.viewportWidth) < 2 && Math.abs(bounds.height - bounds.viewportHeight) < 2,
+        'The tablet board should occupy the whole viewport: ' + JSON.stringify(bounds));
+    assert.ok(bounds.canWrite, 'Platform overlays must not intercept the writing surface');
+}
+
 async function beforePenUp(page, engine) {
     const bounds = await page.locator(collaborative + ' [data-board-surface]').boundingBox();
     const x = Math.round(bounds.x + 110), y = Math.round(bounds.y + 90);
@@ -46,7 +66,8 @@ async function beforePenUp(page, engine) {
     return () => page.mouse.up();
 }
 
-module.exports = async function ipadBoardTest({ name, browser, domain, join, startAssist, startFromLauncher, item, tool, draw, write, board }) {
+module.exports = async function ipadBoardTest({ name, browser, domain, join, startAssist, startFromLauncher, waitForPresentedBoard,
+    waitForPresentationMessage, item, tool, draw, write, board }) {
     const noop = () => {};
     const sockets = [], received = [];
     function track(socket) {
@@ -68,8 +89,17 @@ module.exports = async function ipadBoardTest({ name, browser, domain, join, sta
     }
     await ipad.locator(accept).click();
     await wait(ipad.locator(standalone));
+    await assertBoardFillsViewport(ipad.locator(standalone));
     const note = '仅本机的备课笔记 ' + name;
     await write(ipad, note, 130, 75);
+    await ipad.reload({ waitUntil: 'domcontentloaded' });
+    await wait(ipad.locator(standalone));
+    await wait(item(ipad, 'text').filter({ hasText: note }));
+    assert.equal(await ipad.locator(invite).isVisible(), false, 'Entering the personal board keeps the iPad in board mode after reload');
+    await ipad.goto('about:blank');
+    await ipad.goBack({ waitUntil: 'commit' });
+    await wait(ipad.locator(standalone));
+    await wait(item(ipad, 'text').filter({ hasText: note }));
     const { UserModel } = require('hydrooj');
     const lesson = require('../../packages/hydrooj/src/model/lesson');
     const teacherUid = (await UserModel.getByUname(domain, 'board_teacher'))._id;
@@ -91,7 +121,10 @@ module.exports = async function ipadBoardTest({ name, browser, domain, join, sta
     assert.equal(seat?.connected, true);
     await lesson.finish(teacherUid, domain, media._id, 'ended', noop);
 
-    const pupil = await join(browser, 'board_pupil', noop, device(true, false));
+    let pupilSocket;
+    const pupil = await join(browser, 'board_pupil', socket => {
+        if (new URL(socket.url()).pathname.endsWith('/live-share/conn')) pupilSocket = socket;
+    }, device(true, false));
     const teacher = await join(browser, 'board_teacher', noop, device(false));
     await startAssist(teacher);
     // Nobody has opened the classroom board. A tablet on the private board can explicitly switch.
@@ -101,6 +134,7 @@ module.exports = async function ipadBoardTest({ name, browser, domain, join, sta
     assert.equal(await ipad.locator(standalone).isVisible(), true);
     assert.equal(await teacher.locator(invite).isVisible(), false);
     assert.equal(await pupil.locator(invite).isVisible(), false);
+    assert.equal(await pupil.locator(board).isVisible(), false, 'An open personal iPad board does not present to a student');
 
     // An earlier personal dismissal applies only to the personal invitation, not a new classroom.
     await wait(otherTablet.locator(invite));
@@ -112,7 +146,8 @@ module.exports = async function ipadBoardTest({ name, browser, domain, join, sta
     await otherTablet.context().close();
     await ipad.locator(reopen).click();
     await wait(ipad.locator(collaborative + '[data-readonly="false"]'));
-    await Promise.all([startFromLauncher(teacher), startFromLauncher(pupil)]);
+    await waitForPresentedBoard(pupil);
+    await startFromLauncher(teacher);
     assert.equal(await item(teacher, 'text').filter({ hasText: note }).count(), 0);
     assert.equal(await item(pupil, 'text').filter({ hasText: note }).count(), 0);
     assert.equal(await item(ipad, 'text').filter({ hasText: note }).count(), 0);
@@ -183,14 +218,42 @@ module.exports = async function ipadBoardTest({ name, browser, domain, join, sta
     await ipad.locator(reopen).click();
     await wait(ipad.locator(collaborative + '[data-readonly="false"]'));
     await wait(item(ipad, 'stroke').nth(expected - 1));
-    await tool(teacher, '收起演示板').click();
-    await teacher.getByRole('button', { name: '结束分享', exact: true }).click();
-    await ipad.locator(collaborative).waitFor({ state: 'hidden' });
-    assert.equal(await pupil.locator(invite).isVisible(), false);
+    await tool(pupil, '收起演示板').click();
+    // Exiting the newest presenter (iPad) reveals the older desktop presentation, without reopening the pupil's board.
+    await Promise.all([waitForPresentationMessage(pupilSocket), tool(ipad, '退出手写板').click()]);
+    assert.equal(await pupil.locator(board).isVisible(), false);
+    // Reloading while the desktop still presents must restore the board. After the last presenter leaves it must stay closed.
+    await pupil.reload({ waitUntil: 'domcontentloaded' });
+    await waitForPresentedBoard(pupil);
+    await Promise.all([waitForPresentationMessage(pupilSocket, false), tool(teacher, '收起演示板').click()]);
+    await pupil.reload({ waitUntil: 'domcontentloaded' });
+    await wait(pupil.locator('[data-share-whiteboard-launch]'));
+    assert.equal(await pupil.locator(board).isVisible(), false);
     await ipad.locator(reopen).click();
+    await wait(ipad.locator(collaborative + '[data-readonly="false"]'));
+    await waitForPresentedBoard(pupil);
+    await ipad.reload({ waitUntil: 'domcontentloaded' });
+    await wait(ipad.locator(collaborative + '[data-readonly="false"]'));
+    await wait(item(ipad, 'stroke').nth(expected - 1));
+    await teacher.getByRole('button', { name: '结束分享', exact: true }).click();
+    assert.equal(await pupil.locator(invite).isVisible(), false);
+    // The teacher ends the room while this tablet is still writing. It stays on its own board without a prompt.
     await wait(ipad.locator(standalone));
     await wait(item(ipad, 'text').filter({ hasText: note }));
     assert.equal(await item(ipad, 'text').filter({ hasText: '网络恢复后补回' }).count(), 0);
+    await assertBoardFillsViewport(ipad.locator(standalone));
+    assert.equal(await ipad.locator(invite).isVisible(), false);
+    if (process.env.BOARD_TEST_SCREENSHOTS) {
+        fs.mkdirSync(process.env.BOARD_TEST_SCREENSHOTS, { recursive: true });
+        await ipad.screenshot({ path: path.join(process.env.BOARD_TEST_SCREENSHOTS, name + '-ipad-after-class.png') });
+    }
+    await tool(ipad, '退出手写板').click();
+    await wait(ipad.locator(reopen));
+    await ipad.reload({ waitUntil: 'domcontentloaded' });
+    await wait(ipad.locator(reopen));
+    assert.equal(await ipad.locator(board).isVisible(), false, 'An explicit Exit returns to the platform across reload');
+    assert.equal(await ipad.locator(invite).isVisible(), false);
     console.log('PASS ' + name + ' iPad standalone and optional classroom join, both iPad UA forms, desktop/student exclusions, '
-        + 'dismissal across reload, three-device pen previews and commits, private note isolation, reconnect, share switch, end and desktop AV ownership');
+        + 'personal and classroom board mode across reload, manual exit persisted, three-device pen previews and commits, private note isolation, '
+        + 'reconnect, share switch, return to personal board after class, and desktop AV ownership');
 };

@@ -151,7 +151,7 @@ export function installLiveShare(config: LiveShareConfig, options: {
   function updateWhiteboard() {
     const room = broadcast?.currentRoom;
     const primary = viewing || source || (room?.mode === 'desktop' ? null : room) || null;
-    whiteboard.bind(primary, ready);
+    whiteboard.bind(primary, ready, !!viewing || !!broadcast?.teacherRoom);
     if (config.canTeach) {
       const key = primary?.connectionId || primary?.sessionId || '';
       if ((document.documentElement.dataset.primaryWhiteboard || '') !== key) {

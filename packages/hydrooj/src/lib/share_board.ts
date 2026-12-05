@@ -8,6 +8,8 @@ export interface BoardItem {
 }
 export type BoardMessage =
     | { type: 'board:sync', sessionId: string }
+    | { type: 'board:presentation-sync', sessionId: string }
+    | { type: 'board:presentation', sessionId: string, presentationId: string, open: boolean }
     | { type: 'board:image', sessionId: string, imageId: string }
     | { type: 'board:edit', sessionId: string, requestId: string, base: number, item?: BoardItem, removeId?: string, imageData?: string };
 
@@ -44,7 +46,9 @@ function validImage(src: string) {
 export function validateBoardMessage(m: any): asserts m is BoardMessage {
     const invalid = () => { throw new LiveShareError('INVALID_BOARD', '演示板内容无效，图片请使用较小的静态图片。'); };
     if (!object(m) || !shareId(m.sessionId)) invalid();
-    if (m.type === 'board:sync' && keys(m, ['type', 'sessionId'])) return;
+    if (['board:sync', 'board:presentation-sync'].includes(m.type) && keys(m, ['type', 'sessionId'])) return;
+    if (m.type === 'board:presentation' && shareId(m.presentationId) && typeof m.open === 'boolean'
+        && keys(m, ['type', 'sessionId', 'presentationId', 'open'])) return;
     if (m.type === 'board:image' && shareId(m.imageId) && keys(m, ['type', 'sessionId', 'imageId'])) return;
     if (m.type !== 'board:edit' || !shareId(m.requestId) || !Number.isSafeInteger(m.base) || m.base < 0) invalid();
     if (m.removeId !== undefined) {
