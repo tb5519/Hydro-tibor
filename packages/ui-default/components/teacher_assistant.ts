@@ -61,6 +61,8 @@ export function installTeacherAssistant(root: Document = document) {
   const edge = 12;
   const listeners: (() => void)[] = [];
   let opened = false;
+  let personalBoard: ReturnType<typeof import('./live_share/whiteboard').createPersonalWhiteboard> | undefined;
+  let loadingBoard = false;
   let savingCppMode = false;
   let suppressClick = false;
   let suppressTimer: number;
@@ -193,6 +195,43 @@ export function installTeacherAssistant(root: Document = document) {
   const reset = host.querySelector('[data-assistant-reset]');
   if (close) on(close, 'click', () => setOpen(false, true));
   if (reset) on(reset, 'click', () => { position = defaultPosition(); persist(); place(); });
+  on(host, 'click', async (event) => {
+    const selector = '[data-assistant-personal-board]';
+    const button = (event.target as Element).closest<HTMLButtonElement>(selector);
+    if (!button || !opened || loadingBoard) return;
+    const uid = host.dataset.userId;
+    if (!uid) return;
+    // The shell may replace the menu links while the editor is loading.
+    const currentButton = () => installations.get(host) === dispose && host.isConnected && host.dataset.userId === uid
+      ? host.querySelector<HTMLButtonElement>(selector) : null;
+    let entry = button;
+    try {
+      if (!personalBoard) {
+        loadingBoard = true;
+        button.setAttribute('aria-busy', 'true');
+        const { createPersonalWhiteboard } = await import(/* webpackChunkName: "share-whiteboard" */ './live_share/whiteboard');
+        const active = currentButton();
+        if (!active || !opened) return;
+        entry = active;
+        personalBoard = createPersonalWhiteboard(root, uid);
+      }
+      const status = entry.querySelector<HTMLElement>('[role="status"]');
+      if (status) status.textContent = '自己写画、粘贴图片';
+      setOpen(false, true);
+      personalBoard.open();
+    } catch {
+      const active = currentButton();
+      if (active && opened) {
+        const status = active.querySelector<HTMLElement>('[role="status"]');
+        if (status) status.textContent = '打开失败，点击重试';
+        active.focus({ preventScroll: true });
+      }
+    } finally {
+      loadingBoard = false;
+      button.removeAttribute('aria-busy');
+      currentButton()?.removeAttribute('aria-busy');
+    }
+  });
   on(host, 'toggle', (event) => {
     if ((event.target as HTMLElement).matches('[data-assistant-settings]')) placePanel();
   }, { capture: true });
@@ -250,6 +289,7 @@ export function installTeacherAssistant(root: Document = document) {
   place();
   const dispose = () => {
     listeners.forEach((remove) => remove());
+    personalBoard?.destroy();
     view.cancelAnimationFrame(frame);
     view.clearTimeout(suppressTimer);
     setOpen(false);
@@ -257,5 +297,6 @@ export function installTeacherAssistant(root: Document = document) {
     installations.delete(host);
   };
   installations.set(host, dispose);
+  on(view, 'onebyone:session-ended', dispose);
   return dispose;
 }

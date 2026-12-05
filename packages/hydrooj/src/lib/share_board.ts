@@ -42,7 +42,7 @@ function validImage(src: string) {
 }
 
 export function validateBoardMessage(m: any): asserts m is BoardMessage {
-    const invalid = () => { throw new LiveShareError('INVALID_BOARD', '画板内容无效，图片请使用较小的静态图片。'); };
+    const invalid = () => { throw new LiveShareError('INVALID_BOARD', '演示板内容无效，图片请使用较小的静态图片。'); };
     if (!object(m) || !shareId(m.sessionId)) invalid();
     if (m.type === 'board:sync' && keys(m, ['type', 'sessionId'])) return;
     if (m.type === 'board:image' && shareId(m.imageId) && keys(m, ['type', 'sessionId', 'imageId'])) return;

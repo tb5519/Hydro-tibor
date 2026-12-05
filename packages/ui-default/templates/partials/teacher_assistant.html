@@ -9,13 +9,15 @@
 {% set assistantProfile = assistantUser and assistantUser.hasPriv(PRIV.PRIV_USER_PROFILE) %}
 {% set assistantWorkspace = handler.workspaceDoc %}
 {% set assistantScratch = handler.domain.domainType == 'scratch' %}
-{% if assistantUser and assistantUser._id > 0 and not handler.session.sudoUid and (assistantCanEditDomain or assistantSystemAdmin or assistantPlatformAdmin or assistantWorkspaceTeacher or assistantLegacyOwner) %}
+{% set assistantFullMenu = assistantCanEditDomain or assistantSystemAdmin or assistantPlatformAdmin or assistantWorkspaceTeacher or assistantLegacyOwner %}
+{% if assistantUser and assistantUser._id > 0 and not handler.session.sudoUid and (assistantFullMenu or UiContext.canUsePersonalBoard) %}
 {% macro assistantIcon(name) %}
 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
   {% if name == 'chart' %}<path d="M4 4v16h16M8 15v-4m5 4V7m5 8v-6"/>
   {% elif name == 'people' %}<circle cx="9" cy="8" r="3"/><path d="M3 20v-2a6 6 0 0 1 12 0v2M16 5a3 3 0 0 1 0 6m2 3a5 5 0 0 1 3 4v2"/>
   {% elif name == 'phone' %}<path d="M7 3H4a1 1 0 0 0-1 1c0 9.4 7.6 17 17 17a1 1 0 0 0 1-1v-3l-5-2-2 2a14 14 0 0 1-7-7l2-2-2-5Z"/>
   {% elif name == 'desktop' %}<rect x="2.5" y="4" width="19" height="13" rx="2"/><path d="M8 21h8m-4-4v4m0-8V8m-3 3 3-3 3 3"/>
+  {% elif name == 'board' %}<rect x="3" y="4" width="18" height="13" rx="2"/><path d="m8 21 4-4 4 4M7 12l3-3 3 2 4-4"/>
   {% elif name == 'settings' %}<path d="M4 7h16M4 17h16M8 4v6m8 4v6"/>
   {% elif name == 'book' %}<path d="M4 4h6a2 2 0 0 1 2 2v15a3 3 0 0 0-3-2H4V4Zm16 0h-6a2 2 0 0 0-2 2v15a3 3 0 0 1 3-2h5V4Z"/>
   {% else %}<rect x="4" y="4" width="6" height="6" rx="1.5"/><rect x="14" y="4" width="6" height="6" rx="1.5"/><rect x="4" y="14" width="6" height="6" rx="1.5"/><rect x="14" y="14" width="6" height="6" rx="1.5"/>{% endif %}
@@ -40,6 +42,12 @@
       <button type="button" class="teacher-assistant__close" data-assistant-close aria-label="收起老师助手"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg></button>
     </header>
     <nav class="teacher-assistant__links" aria-label="老师常用入口">
+      <button type="button" class="teacher-assistant__link teacher-assistant__board" data-assistant-personal-board aria-label="演示板" aria-haspopup="dialog" aria-describedby="teacher-assistant-board-description">
+        <span class="teacher-assistant__icon">{{ assistantIcon('board') }}</span>
+        <span class="teacher-assistant__copy"><strong>演示板</strong><span id="teacher-assistant-board-description" role="status">自己写画、粘贴图片</span></span>
+        <span class="teacher-assistant__arrow" aria-hidden="true">↗</span>
+      </button>
+      {% if assistantFullMenu %}
       {% if assistantProfile %}
       {% set cppModes = ['beginner', 'preset', 'proficient'] %}
       {% set cppMode = assistantUser.cppEditorMode %}
@@ -123,6 +131,7 @@
         {% elif assistantProfile %}
           {{ assistantLink(url('home_domain'), 'grid', '我的课堂', '切换已加入的教学空间') }}
         {% endif %}
+      {% endif %}
       {% endif %}
     </nav>
     <footer class="teacher-assistant__footer"><span>拖动助手，放在顺手的位置</span><button type="button" class="teacher-assistant__reset" data-assistant-reset>恢复位置</button></footer>

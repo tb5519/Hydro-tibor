@@ -1960,7 +1960,7 @@ if (process.env.LIVE_BROADCAST_WEBKIT === '1') {
 describe('shared lesson board', () => {
     const item = (id, kind = 'text') => ({
         id, kind, x: 3, y: -1600, width: 120, height: 30,
-        ...(kind === 'image' ? { imageId: id } : { color: '#213c86', ...(kind === 'text' && { text: '师生共用画板' }) }),
+        ...(kind === 'image' ? { imageId: id } : { color: '#213c86', ...(kind === 'text' && { text: '师生共用演示板' }) }),
     });
     const png = 'data:image/png;base64,' + require('pngjs').PNG.sync.write(new (require('pngjs').PNG)({ width: 5, height: 5 })).toString('base64');
     async function start(group = false) {

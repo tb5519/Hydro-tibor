@@ -676,6 +676,18 @@ class DomainWorkspaceEntryHandler extends WorkspaceFeatureHandler {
 }
 
 export async function apply(ctx: Context) {
+    ctx.on('handler/after', async (h: Handler) => {
+        if (!workspace.isEnabled() || h.request.method.toUpperCase() !== 'GET' || !h.response.template
+            || h.response.redirect || h.response.status >= 400 || h instanceof WorkspaceScopedHandler
+            || !h.user || h.user._id <= 1 || h.session.sudoUid || !h.user.hasPriv(PRIV.PRIV_USER_PROFILE)
+            || h.user.hasPerm(PERM.PERM_EDIT_DOMAIN) || h.user.hasPriv(PRIV.PRIV_EDIT_SYSTEM)
+            || workspace.isPlatformAdmin(h.user._id) || workspace.isLegacyOwner(h.user._id)) return;
+        const workspaceId = workspace.resolveDomainWorkspaceId(h.contestEntryContext?.domain || h.domain);
+        const teacher = await workspace.collMember.findOne({
+            workspaceId, uid: h.user._id, status: 'active', role: { $in: ['owner', 'admin', 'teacher'] },
+        }, { projection: { _id: 1 } });
+        if (teacher && (await workspace.get(workspaceId))?.status === 'active') h.UiContext.canUsePersonalBoard = true;
+    });
     ctx.Route('platform_dashboard', '/platform', PlatformDashboardHandler);
     ctx.Route('platform_workspace', '/platform/workspaces', PlatformWorkspaceHandler);
     ctx.Route('platform_account_lookup', '/platform/accounts', PlatformAccountLookupHandler);

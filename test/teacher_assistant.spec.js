@@ -22,10 +22,12 @@ let controls;
 let css;
 let template;
 let theme;
+let boardModule;
 before(async () => {
     controls = transformSync(read('packages/ui-default/components/teacher_assistant.ts'), {
         loader: 'ts', format: 'iife', globalName: 'TeacherAssistant',
     }).code;
+    boardModule = transformSync(read('packages/ui-default/components/live_share/whiteboard.ts'), { loader: 'ts', format: 'esm' }).code;
     css = stylus.render(read('packages/ui-default/components/teacher_assistant.page.styl'));
     theme = read('packages/ui-default/public/theme-4.58.0-beta.21.css');
     template = read('packages/ui-default/templates/partials/teacher_assistant.html');
@@ -35,7 +37,7 @@ after(async () => { await browser?.close(); });
 const test = (name, fn) => it(name, { skip: !executablePath && 'Install Playwright and Chromium' }, fn);
 const key = (uid) => `onebyone.teacher-assistant.position.v1:${uid}`;
 
-function render({ role = 'teacher', uid = 2, cppEditorMode, liveShare } = {}) {
+function render({ role = 'teacher', uid = 2, cppEditorMode, liveShare, canUsePersonalBoard, sudoUid } = {}) {
     const workspace = role.startsWith('workspace-') ? { code: 'classroom', legacy: false } : undefined;
     const member = workspace ? { role: role.slice('workspace-'.length) } : undefined;
     return env.renderString(template, {
@@ -48,11 +50,11 @@ function render({ role = 'teacher', uid = 2, cppEditorMode, liveShare } = {}) {
             },
             workspaceMember: member,
             workspaceDoc: workspace,
-            session: {},
+            session: { sudoUid },
             domain: { _id: 'C0001', domainType: 'oj' },
         },
         UserContext: { _id: role === 'guest' ? 0 : uid },
-        UiContext: { domainId: 'C0001', liveShare },
+        UiContext: { domainId: 'C0001', liveShare, canUsePersonalBoard },
         workspace, workspaceMember: member, platformAdminMode: role === 'platform-admin',
         page_name: role === 'platform-admin' ? 'platform_dashboard' : workspace ? 'workspace_dashboard' : 'domain_dashboard',
         perm: { PERM_EDIT_DOMAIN: 'PERM_EDIT_DOMAIN', PERM_VIEW_HOMEWORK: 'PERM_VIEW_HOMEWORK' },
@@ -88,6 +90,10 @@ async function fixture({ width = 1440, height = 900, role = 'teacher', uid = 2, 
     }
     await page.route('https://teacher-assistant.test/**', async (route) => {
         const requested = new URL(route.request().url());
+        if (requested.pathname === '/live_share/whiteboard') {
+            await route.fulfill({ contentType: 'text/javascript', body: boardModule });
+            return;
+        }
         const currentUid = Number(requested.searchParams.get('uid') || uid);
         if (requested.pathname.endsWith('/teacher_quick_settings') && quickSettings) {
             const mode = route.request().postDataJSON().cppEditorMode;
@@ -132,13 +138,95 @@ async function visibleBounds(page, selector) {
 it('renders only for teachers and administrators and stays outside the transformed page panel', () => {
     for (const role of ['student', 'guest', 'workspace-assistant']) {
         assert(!render({ role }).includes('data-teacher-assistant'), `${role} should not see the assistant`);
+        assert(!render({ role }).includes('data-assistant-personal-board'));
     }
     for (const role of ['teacher', 'admin', 'platform-admin', 'legacy-owner', 'workspace-owner', 'workspace-admin', 'workspace-teacher']) {
         assert(render({ role }).includes('data-teacher-assistant'), `${role} should see the assistant`);
+        assert(render({ role }).includes('data-assistant-personal-board'), `${role} can use the personal board without a live class`);
     }
     const layout = read('packages/ui-default/templates/layout/html5.html');
     assert(layout.includes('partials/teacher_assistant.html'));
     assert(layout.indexOf('partials/teacher_assistant.html') > layout.indexOf('{% block body %}'));
+});
+
+test('a teacher opens the personal board directly, reopens it on mobile and it closes on sign-out', async () => {
+    const { page, context, errors } = await fixture({ width: 390, height: 844, hasTouch: true });
+    try {
+        const launcher = page.getByRole('button', { name: '演示板', exact: true });
+        const toggle = page.locator('[data-assistant-toggle]');
+        const board = page.getByRole('dialog', { name: '个人演示板', exact: true });
+        await toggle.tap();
+        await launcher.tap();
+        await board.waitFor();
+        assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+        await board.getByRole('button', { name: '收起演示板' }).tap();
+        assert.equal(await toggle.evaluate(el => el === document.activeElement), true);
+        await toggle.tap();
+        await launcher.tap();
+        await board.waitFor();
+        assert.equal(await page.locator('[data-whiteboard]').count(), 1);
+        await page.evaluate(() => window.dispatchEvent(new Event('onebyone:session-ended')));
+        assert.equal(await page.locator('[data-whiteboard]').count(), 0);
+        assert.deepEqual(errors, []);
+    } finally { await context.close(); }
+});
+
+test('a pending board load cannot reopen the board after the teacher leaves the session', async () => {
+    const { page, context, errors } = await fixture();
+    try {
+        let resume;
+        const suspended = new Promise(resolve => { resume = resolve; });
+        let requestSeen;
+        const loading = new Promise(resolve => { requestSeen = resolve; });
+        await page.route('**/live_share/whiteboard', async route => {
+            requestSeen();
+            await suspended;
+            await route.fulfill({ contentType: 'text/javascript', body: boardModule });
+        });
+        await page.locator('[data-assistant-toggle]').click();
+        await page.locator('[data-assistant-personal-board]').click();
+        await loading;
+        await page.evaluate(() => window.dispatchEvent(new Event('onebyone:session-ended')));
+        resume();
+        await page.waitForFunction(() => !document.querySelector('[data-assistant-personal-board]').hasAttribute('aria-busy'));
+        assert.equal(await page.locator('[data-whiteboard]').count(), 0);
+        assert.deepEqual(errors, []);
+    } finally { await context.close(); }
+});
+
+test('first open survives the shell refreshing permitted menu links for the same teacher', async () => {
+    const { page, context, errors } = await fixture();
+    try {
+        await page.route('**/next-teacher-page', route => route.fulfill({ contentType: 'text/html', body: render() }));
+        await page.evaluate(() => {
+            const frame = document.querySelector('#scratch-frame');
+            frame.src = '/next-teacher-page';
+            frame.removeAttribute('srcdoc');
+            window.__onebyonePlatformShell = { contentWindow: () => frame.contentWindow };
+            TeacherAssistant.installPersistentTeacherAssistant(document);
+        });
+        await page.frameLocator('#scratch-frame').locator('[data-assistant-personal-board]').waitFor({ state: 'attached' });
+        let resume;
+        const suspended = new Promise(resolve => { resume = resolve; });
+        await page.route('**/live_share/whiteboard', async route => {
+            await suspended;
+            await route.fulfill({ contentType: 'text/javascript', body: boardModule });
+        });
+        await page.locator('[data-assistant-toggle]').click();
+        await page.locator('[data-assistant-personal-board]').click();
+        await page.locator('[data-assistant-personal-board][aria-busy=true]').waitFor();
+        const replaced = await page.evaluate(() => {
+            const previous = document.querySelector('[data-assistant-personal-board]');
+            const frame = document.querySelector('#scratch-frame');
+            window.dispatchEvent(new CustomEvent('onebyone:page-change', { detail: { window: frame.contentWindow } }));
+            return !previous.isConnected && !!document.querySelector('[data-assistant-personal-board]');
+        });
+        resume();
+        assert.equal(replaced, true);
+        await page.getByRole('dialog', { name: '个人演示板' }).waitFor();
+        assert.equal(await page.locator('[data-assistant-toggle]').getAttribute('aria-expanded'), 'false');
+        assert.deepEqual(errors, []);
+    } finally { await context.close(); }
 });
 
 it('shows teaching and demonstration controls without a separate learner observation entry', () => {
@@ -151,6 +239,15 @@ it('shows teaching and demonstration controls without a separate learner observa
         assert.match(html, /data-teacher-desktop-open/);
     }
     assert.doesNotMatch(render({ role: 'student', liveShare: { enabled: true, canTeach: false } }), /data-teacher-desktop-open/);
+});
+
+it('a workspace teacher without domain privileges gets only the personal board in a domain', () => {
+    const options = { role: 'teacher-without-domain-edit', canUsePersonalBoard: true };
+    const html = render(options);
+    assert.match(html, /data-assistant-personal-board/);
+    assert.doesNotMatch(html, /data-assistant-settings|data-lesson-open|data-live-share-open|管理域|学员管理/);
+    assert.doesNotMatch(render({ ...options, sudoUid: 3 }), /data-teacher-assistant/);
+    assert.doesNotMatch(render({ ...options, canUsePersonalBoard: false }), /data-teacher-assistant/);
 });
 
 test('opens on click or keyboard, closes with Escape and outside click, and supports repeated initialization', async () => {

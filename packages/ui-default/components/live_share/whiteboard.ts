@@ -16,7 +16,8 @@ interface BoardActions {
   onEdit(item: WhiteboardItem, imageData?: string): void;
   onRemove(id: string): void;
   imageUrl(id: string): string;
-  onClose(): void;
+  onClose?(): void;
+  personal?: boolean;
 }
 type Point = [number, number];
 type Tool = 'select' | 'stroke' | 'rect' | 'ellipse' | 'text';
@@ -87,16 +88,16 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
   };
   const element = make('section', 'obo-board'); element.hidden = true;
   element.dataset.liveSharePrivate = ''; element.dataset.liveShareUi = ''; element.dataset.whiteboard = '';
-  element.setAttribute('role', 'dialog'); element.setAttribute('aria-label', '协作画板');
+  element.setAttribute('role', 'dialog'); element.setAttribute('aria-label', actions.personal ? '个人演示板' : '协作演示板');
   const header = make('div', 'obo-board__header');
   const drag = make('div', 'obo-board__handle'); drag.tabIndex = 0; drag.dataset.boardDrag = '';
-  drag.setAttribute('aria-label', '移动画板窗口'); drag.title = '拖动窗口，或使用方向键移动';
+  drag.setAttribute('aria-label', '移动演示板窗口'); drag.title = '拖动窗口，或使用方向键移动';
   const mark = make('span', 'obo-board__mark'); mark.append(icon('board'));
-  drag.append(mark, make('strong', 'obo-board__title', '画板'));
+  drag.append(mark, make('strong', 'obo-board__title', actions.personal ? '个人演示板' : '演示板'));
   const status = make('span', 'obo-board__status'); status.setAttribute('role', 'status');
-  const closeButton = button('close', '收起画板', () => { close(); actions.onClose(); });
+  const closeButton = button('close', '收起演示板', () => { close(); actions.onClose?.(); });
   header.append(drag, status, closeButton);
-  const toolbar = make('div', 'obo-board__toolbar'); toolbar.setAttribute('role', 'group'); toolbar.setAttribute('aria-label', '画板工具');
+  const toolbar = make('div', 'obo-board__toolbar'); toolbar.setAttribute('role', 'group'); toolbar.setAttribute('aria-label', '演示板工具');
   const tools = new Map<Tool, HTMLButtonElement>();
   let tool: Tool = 'select'; let color = colors[0][1];
   for (const [key, label] of Object.entries({ select: '选择', stroke: '画笔', rect: '矩形', ellipse: '椭圆', text: '文字' })) {
@@ -115,10 +116,10 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
   }
   const deleteButton = button('remove', '删除选中内容', removeSelected); toolbar.append(palette, deleteButton);
   const surface = make('div', 'obo-board__surface'); surface.dataset.boardSurface = ''; surface.tabIndex = 0;
-  surface.setAttribute('aria-label', '画布，上下滚动可延伸');
+  surface.setAttribute('aria-label', '演示板，上下滚动可延伸');
   const world = make('div', 'obo-board__world'); surface.append(world);
   const footer = make('div', 'obo-board__footer');
-  const help = make('span', 'obo-board__help', '上下滚动延伸画布 · 可直接粘贴图片');
+  const help = make('span', 'obo-board__help', '上下滚动可延伸 · 可直接粘贴图片');
   const locate = button('focus', '定位最近内容', () => {
     const item = (lastEdited && items.get(lastEdited)) || activeItem();
     panTo(item ? item.y + item.height / 2 - surface.clientHeight / zoom / 2 : 0);
@@ -190,7 +191,7 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
     if (item.kind === 'text') n.append(make('div', 'obo-board__text', item.text));
     else if (item.kind === 'image') {
       const src = actions.imageUrl(item.imageId!);
-      if (src) { const img = make('img', ''); img.alt = '画板图片'; img.draggable = false; img.src = src; n.append(img); }
+      if (src) { const img = make('img', ''); img.alt = '演示板图片'; img.draggable = false; img.src = src; n.append(img); }
       else n.append(make('span', 'obo-board__loading', '加载图片…'));
       const handle = make('span', 'obo-board__resize'); handle.dataset.boardResize = ''; handle.title = '拖动调整图片大小'; n.append(handle);
     } else {
@@ -230,7 +231,7 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
   function startText(item: WhiteboardItem) {
     if (!editable) return;
     finishText(); select(item.id); nodes.get(item.id)?.setAttribute('hidden', '');
-    const node = make('textarea', 'obo-board__input'); node.setAttribute('aria-label', '画板文字');
+    const node = make('textarea', 'obo-board__input'); node.setAttribute('aria-label', '演示板文字');
     node.placeholder = '输入文字'; node.maxLength = 4000; node.value = item.text || ''; styleBox(node, item);
     typing = { node, item }; world.append(node);
     const resize = () => { node.style.height = '36px'; node.style.height = `${Math.max(36, node.scrollHeight + 2)}px`; };
@@ -383,7 +384,7 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
     if (ev.isComposing || ev.keyCode === 229 || ev.target === typing?.node || ev.defaultPrevented) return;
     const item = activeItem(); const step = ev.shiftKey ? 30 : 6;
     const direction = ({ ArrowUp: [0,-1], ArrowDown: [0,1], ArrowLeft: [-1,0], ArrowRight: [1,0] } as Record<string, Point>)[ev.key];
-    if (ev.key === 'Escape') { ev.preventDefault(); close(); actions.onClose(); }
+    if (ev.key === 'Escape') { ev.preventDefault(); close(); actions.onClose?.(); }
     else if (ev.target === drag && direction) {
       ev.preventDefault(); const box = element.getBoundingClientRect(); position(box.left + direction[0]*step, box.top+direction[1]*step);
     } else if (ev.target === surface) {
@@ -408,8 +409,16 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
     for (const b of Array.from(palette.querySelectorAll('button'))) b.disabled = !value;
     deleteButton.disabled = !value || !activeItem();
   }
+  function bringToFront() {
+    const front = doc.querySelector<HTMLElement>('[data-whiteboard][data-board-front]');
+    if (front === element) return;
+    if (front) delete front.dataset.boardFront;
+    element.dataset.boardFront = '';
+  }
+  element.addEventListener('pointerdown', bringToFront, true);
   function open() {
     if (destroyed) return;
+    bringToFront();
     if (element.hidden) previousFocus = doc.activeElement as HTMLElement | null;
     element.hidden = false; layout(); (typing?.node || surface).focus({ preventScroll: true });
   }
@@ -425,4 +434,69 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
     win.removeEventListener('resize', layout); win.visualViewport?.removeEventListener('resize', layout); win.visualViewport?.removeEventListener('scroll', layout);
     items.clear(); nodes.clear();
   } };
+}
+
+/** An assistant board lives in this teacher's tab, independently of any sharing connection. */
+export function createPersonalWhiteboard(doc: Document, teacherUid: string, onClose?: () => void) {
+  type Entry = { item: WhiteboardItem; order: number; imageData?: string };
+  const view = doc.defaultView!;
+  const prefix = `onebyone.personal-board.v1:${encodeURIComponent(teacherUid)}:`;
+  const entries = new Map<string, Entry>();
+  let storage: Storage | undefined;
+  let sequence = 0;
+  let storageNotice = '';
+  try {
+    storage = view.sessionStorage;
+    const restored: Entry[] = [];
+    for (let index = 0; index < storage.length; index++) {
+      const key = storage.key(index);
+      if (!key?.startsWith(prefix)) continue;
+      try {
+        const row = JSON.parse(storage.getItem(key) || 'null') as Entry | null;
+        if (!row?.item || key !== prefix + row.item.id || !Number.isSafeInteger(row.order)
+          || !['stroke', 'rect', 'ellipse', 'text', 'image'].includes(row.item.kind)
+          || (row.item.kind === 'stroke' && !Array.isArray(row.item.points))
+          || (row.item.kind === 'image' && (row.item.imageId !== row.item.id
+            || !/^data:image\/(png|webp);base64,/i.test(row.imageData || '')))) continue;
+        restored.push(row);
+      } catch { /* Other items in the board can still be restored. */ }
+    }
+    for (const entry of restored.sort((a, b) => a.order - b.order)) {
+      entries.set(entry.item.id, entry);
+      sequence = Math.max(sequence, entry.order);
+    }
+  } catch { storageNotice = '浏览器存储不可用，刷新后本页编辑会丢失'; }
+
+  function update(id: string, entry?: Entry) {
+    if (entry) entries.set(id, entry);
+    else entries.delete(id);
+    try {
+      if (entry) storage?.setItem(prefix + id, JSON.stringify(entry));
+      else storage?.removeItem(prefix + id);
+    } catch { storageNotice = '浏览器未能保存全部修改，请保留当前页面'; }
+    editor.setItems([...entries.values()].map(row => row.item));
+    editor.setStatus(storageNotice);
+  }
+  const editor = createWhiteboardEditor({
+    personal: true, onClose,
+    imageUrl: id => entries.get(id)?.imageData || '',
+    onRemove: id => update(id),
+    onEdit(item, imageData) {
+      const previous = entries.get(item.id);
+      update(item.id, { item, order: previous?.order ?? ++sequence, imageData: imageData ?? previous?.imageData });
+    },
+  }, doc);
+  editor.setItems([...entries.values()].map(row => row.item));
+  editor.setStatus(storageNotice);
+  doc.body.append(editor.element);
+  view.addEventListener('pagehide', editor.close);
+  return {
+    open: editor.open,
+    destroy() {
+      view.removeEventListener('pagehide', editor.close);
+      editor.close();
+      editor.destroy();
+      entries.clear();
+    },
+  };
 }

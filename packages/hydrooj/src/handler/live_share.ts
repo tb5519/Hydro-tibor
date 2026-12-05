@@ -119,7 +119,7 @@ export class LiveShareConnectionHandler extends ConnectionHandler {
         if (typeof payload?.type === 'string' && payload.type.startsWith('board:')) {
             this.send({ type: 'board:error', sessionId: shareId(payload.sessionId) ? payload.sessionId : undefined,
                 requestId: shareId(payload.requestId) ? payload.requestId : undefined, imageId: shareId(payload.imageId) ? payload.imageId : undefined,
-                operation: payload.type.slice(0, 32), code: known ? error.code : 'UNAVAILABLE', message: known ? error.message : '画板暂时无法同步，请重试。' });
+                operation: payload.type.slice(0, 32), code: known ? error.code : 'UNAVAILABLE', message: known ? error.message : '演示板暂时无法同步，请重试。' });
             return;
         }
         this.send({ type: isBroadcast ? 'broadcast:error' : 'error', code: known ? error.code : 'UNAVAILABLE', message: known ? error.message : '共享暂时不可用，请稍后重新连接。',

@@ -22,8 +22,8 @@ const domain = 'board-class';
 const password = randomBytes(24).toString('base64url');
 const preparedAssets = process.env.BOARD_TEST_ASSETS;
 const launch = '[data-share-whiteboard-launch]';
-const board = '[data-whiteboard]';
-const surface = '[data-board-surface]';
+const board = '[data-whiteboard]:not([hidden])';
+const surface = board + ' [data-board-surface]';
 
 async function accounts() {
     const { UserModel, DomainModel } = require('hydrooj');
@@ -31,12 +31,15 @@ async function accounts() {
     const settings = require('../packages/hydrooj/src/model/system').default;
     const teacher = await UserModel.create('teacher@board.test', 'board_teacher', password);
     await settings.set('workspace.enabled', true);
-    await workspace.create('board-school', '画板测试工作区', teacher);
-    await DomainModel.add(domain, teacher, '画板课堂', '', 'board-school');
+    await workspace.create('board-school', '演示板测试工作区', teacher);
+    await DomainModel.add(domain, teacher, '演示板课堂', '', 'board-school');
     const pupil = await UserModel.createInDomain(domain, 'pupil@board.test', 'board_pupil', password);
     await workspace.addStudent('board-school', pupil, teacher);
     await DomainModel.setUserRole(domain, pupil, 'default', true);
-    await Promise.all([teacher, pupil].map(uid => UserModel.setById(uid, { defaultDomain: domain })));
+    const colleague = await UserModel.create('colleague@board.test', 'board_colleague', password);
+    await workspace.addMember('board-school', colleague, 'teacher');
+    await DomainModel.setUserRole(domain, colleague, 'default', true);
+    await Promise.all([teacher, colleague, pupil].map(uid => UserModel.setById(uid, { defaultDomain: domain })));
 }
 
 async function browserFor(name) {
@@ -48,7 +51,12 @@ async function browserFor(name) {
     return type.launch({ executablePath, headless: true });
 }
 
-async function join(browser, username) {
+async function login(context, username) {
+    const result = await context.request.post(origin + '/login', { form: { uname: username, password }, maxRedirects: 0 });
+    assert.equal(result.status(), 302);
+}
+
+async function join(browser, username, onSocket) {
     const context = await browser.newContext({ viewport: { width: 1340, height: 900 }, locale: 'zh-CN', serviceWorkers: 'block' });
     await context.route('**/*', route => {
         const url = new URL(route.request().url());
@@ -59,9 +67,9 @@ async function join(browser, username) {
         return ['data:', 'blob:', 'about:'].includes(url.protocol) || url.origin === origin
             ? route.continue() : route.abort();
     });
-    const result = await context.request.post(origin + '/login', { form: { uname: username, password }, maxRedirects: 0 });
-    assert.equal(result.status(), 302);
+    await login(context, username);
     const page = await context.newPage();
+    page.on('websocket', onSocket);
     page.setDefaultTimeout(15000);
     await page.goto(origin + '/d/' + domain + '/', { waitUntil: 'domcontentloaded' });
     return page;
@@ -75,7 +83,7 @@ async function startAssist(teacher) {
 }
 
 async function startFromLauncher(page) {
-    const dialog = page.getByRole('dialog', { name: '协作画板' });
+    const dialog = page.getByRole('dialog', { name: '协作演示板' });
     if (!await dialog.isVisible()) await page.locator(launch).click();
     await dialog.waitFor();
     await page.locator(board + '[data-readonly="false"]').waitFor();
@@ -160,26 +168,102 @@ async function checkPan(page, amount, label) {
     assert.equal(await page.evaluate(() => scrollY), initialDocumentTop);
 }
 
+const soloEntry = '[data-assistant-personal-board]';
+const privateNote = '本机备课草稿';
+const secondPrivateNote = '仅老师可见的新备注';
+
+async function openPersonal(page) {
+    await page.locator('[data-assistant-toggle]').click();
+    const entry = page.getByRole('dialog', { name: '老师助手' }).getByRole('button', { name: '演示板', exact: true });
+    await entry.click();
+    try {
+        await page.getByRole('dialog', { name: '个人演示板' }).waitFor();
+    } catch (error) {
+        console.error('Personal board entry:', await page.locator(soloEntry).evaluate(node => ({
+            text: node.innerText, panelOpen: !node.closest('[data-assistant-panel]').hidden,
+            boardLabels: Array.from(document.querySelectorAll('[data-whiteboard]'), b => [b.getAttribute('aria-label'), b.hidden]),
+        })));
+        throw error;
+    }
+    assert.equal(await page.locator('[data-assistant-panel]').isVisible(), false);
+}
+
+async function personalBoardTest(teacher, pupil) {
+    const db = require('../packages/hydrooj/src/service/db').default;
+    const counts = () => Promise.all(['lesson.room', 'live.share.session', 'live.broadcast.room', 'live.share.board']
+        .map(name => db.collection(name).countDocuments()));
+    const before = await counts();
+    assert.equal(await pupil.locator(soloEntry).count(), 0);
+    await openPersonal(teacher);
+    await dragControl(teacher, teacher.locator('[data-board-drag]'), 40, 40);
+    await write(teacher, privateNote, 110, 68);
+    await draw(teacher, '画笔', 130, 155);
+    await pasteImage(teacher);
+    await waitImage(teacher);
+    await tool(teacher, '收起演示板').click();
+    await teacher.reload({ waitUntil: 'domcontentloaded' });
+    await openPersonal(teacher);
+    await item(teacher, 'text').filter({ hasText: privateNote }).waitFor();
+    await item(teacher, 'stroke').waitFor();
+    await waitImage(teacher);
+    await tool(teacher, '收起演示板').click();
+    assert.equal(await pupil.locator(board).count(), 0);
+    assert.deepEqual(await counts(), before, 'Personal editing creates no classes, live shares, broadcasts or collaborative boards');
+
+    // Change identities in this same tab, preserving browser storage across both logins.
+    const context = teacher.context();
+    await context.clearCookies();
+    await login(context, 'board_colleague');
+    await teacher.reload({ waitUntil: 'domcontentloaded' });
+    assert.equal(await teacher.locator('[data-live-share-open]').count(), 0, 'Personal use grants no teaching control of this domain');
+    await openPersonal(teacher);
+    assert.equal(await teacher.locator(board + ' [data-board-item]').count(), 0);
+    await tool(teacher, '收起演示板').click();
+    await context.clearCookies();
+    await login(context, 'board_teacher');
+    const desktop = teacher.viewportSize();
+    await teacher.setViewportSize({ width: 390, height: 844 });
+    await teacher.reload({ waitUntil: 'domcontentloaded' });
+    await openPersonal(teacher);
+    await item(teacher, 'text').filter({ hasText: privateNote }).waitFor();
+    const bounds = await teacher.locator(board).boundingBox();
+    assert.ok(bounds.x >= 0 && bounds.y >= 0 && bounds.x + bounds.width <= 391 && bounds.y + bounds.height <= 845);
+    await tool(teacher, '收起演示板').click();
+    await teacher.setViewportSize(desktop);
+}
+
 async function exercise(name) {
     const browser = await browserFor(name);
     try {
-        const pupil = await join(browser, 'board_pupil');
-        const teacher = await join(browser, 'board_teacher');
+        const exposed = new Set();
+        const checkPrivate = (side, event) => socket => socket.on(event, frame => {
+            const text = String(frame.payload);
+            if (text.includes(privateNote) || text.includes(secondPrivateNote)) exposed.add(side);
+        });
+        const pupil = await join(browser, 'board_pupil', checkPrivate('student received private text', 'framereceived'));
+        const teacher = await join(browser, 'board_teacher', checkPrivate('teacher sent private text', 'framesent'));
+        await personalBoardTest(teacher, pupil);
         assert.equal(await teacher.locator(launch).isVisible(), false);
         assert.equal(await pupil.locator(launch).isVisible(), false);
         await startAssist(teacher);
         await Promise.all([teacher.locator(launch).waitFor(), pupil.locator(launch).waitFor()]);
+        await openPersonal(teacher);
+        await item(teacher, 'text').filter({ hasText: privateNote }).waitFor();
+        assert.equal(await pupil.locator(board).count(), 0);
+        await tool(teacher, '收起演示板').click();
         const pupilButton = await pupil.locator(launch).boundingBox();
         await dragControl(teacher, teacher.locator(launch), -52, -46);
         assert.deepEqual(await pupil.locator(launch).boundingBox(), pupilButton);
         assert.equal(await teacher.locator(board).isVisible(), false);
         await Promise.all([startFromLauncher(teacher), startFromLauncher(pupil)]);
         const pupilDialog = await pupil.locator(board).boundingBox();
-        await dragControl(teacher, teacher.locator('[data-board-drag]'), 48, 36);
+        await dragControl(teacher, teacher.locator(board + ' [data-board-drag]'), 48, 36);
         assert.deepEqual(await pupil.locator(board).boundingBox(), pupilDialog);
         await Promise.all([write(teacher, '像素画练习：找到爱心的对称轴', 110, 60), draw(pupil, '画笔', 50, 175)]);
         await item(pupil, 'text').filter({ hasText: '像素画练习：找到爱心的对称轴' }).waitFor();
         await item(teacher, 'stroke').waitFor();
+        assert.equal(await item(teacher, 'text').filter({ hasText: privateNote }).count(), 0);
+        assert.equal(await item(pupil, 'text').filter({ hasText: privateNote }).count(), 0);
         await tool(pupil, '文字').click();
         await item(pupil, 'text').click();
         await pupil.locator(board + ' textarea').fill('像素画练习：寻找对称轴');
@@ -202,14 +286,14 @@ async function exercise(name) {
             fs.mkdirSync(process.env.BOARD_TEST_SCREENSHOTS, { recursive: true });
             await teacher.screenshot({ path: path.join(process.env.BOARD_TEST_SCREENSHOTS, name + '-teacher.png') });
         }
-        await checkPan(teacher, -6000, '画布上方');
-        await checkPan(teacher, 15000, '画布下方');
-        await item(pupil, 'text').filter({ hasText:'画布下方' }).waitFor({ state:'attached' });
+        await checkPan(teacher, -6000, '演示板上方');
+        await checkPan(teacher, 15000, '演示板下方');
+        await item(pupil, 'text').filter({ hasText:'演示板下方' }).waitFor({ state:'attached' });
         assert.equal(await item(pupil, 'text').count(), 3);
         const readIds = page => page.locator(board + ' [data-board-item]').evaluateAll(nodes => nodes.map(n => n.dataset.boardItem).sort());
         const ids = await readIds(pupil);
         assert.equal(ids.length, 6);
-        await tool(teacher, '收起画板').click();
+        await tool(teacher, '收起演示板').click();
         await teacher.getByRole('button', { name: '分享我的画面', exact: true }).click();
         await teacher.locator('[data-teacher-share-controls][data-mode="broadcast"]').waitFor();
         await startFromLauncher(teacher);
@@ -217,14 +301,21 @@ async function exercise(name) {
         await Promise.all([waitImage(teacher), waitImage(pupil)]);
         assert.deepEqual(await readIds(teacher), ids);
         assert.deepEqual(await readIds(pupil), ids);
-        await tool(teacher, '收起画板').click();
+        await tool(teacher, '收起演示板').click();
+        // While broadcasting, the assistant still opens the teacher's independent draft.
+        await openPersonal(teacher);
+        await item(teacher, 'text').filter({ hasText: privateNote }).waitFor();
+        await write(teacher, secondPrivateNote, 215, 118);
+        await tool(teacher, '收起演示板').click();
+        assert.deepEqual(await readIds(pupil), ids);
         const penToggle = teacher.getByRole('button', { name:'允许学员批注' });
         await penToggle.click();
         await draw(pupil, '椭圆', 120, 170);
         await startFromLauncher(teacher);
         await item(teacher, 'ellipse').waitFor();
+        assert.equal(await item(teacher, 'text').filter({ hasText: secondPrivateNote }).count(), 0);
         const snapshot = await readIds(teacher);
-        await Promise.all([tool(teacher, '收起画板').click(), tool(pupil, '收起画板').click()]);
+        await Promise.all([tool(teacher, '收起演示板').click(), tool(pupil, '收起演示板').click()]);
         await teacher.getByRole('button', { name: '查看学员画面', exact: true }).click();
         await teacher.locator('[data-teacher-share-controls][data-mode="assist"]').waitFor();
         await Promise.all([startFromLauncher(teacher), startFromLauncher(pupil)]);
@@ -247,20 +338,21 @@ async function exercise(name) {
             fs.mkdirSync(process.env.BOARD_TEST_SCREENSHOTS, { recursive:true });
             await pupil.screenshot({path: path.join(process.env.BOARD_TEST_SCREENSHOTS, name + '-student.png')});
         }
-        await tool(teacher, '收起画板').click();
+        await tool(teacher, '收起演示板').click();
         await teacher.getByRole('button', { name: '断开共享', exact: true }).click();
         await Promise.all([teacher.locator(launch).waitFor({state:'hidden'}), pupil.locator(launch).waitFor({state:'hidden'}),
             pupil.locator(board).waitFor({state:'hidden'})]);
         await startAssist(teacher);
         await Promise.all([startFromLauncher(teacher), startFromLauncher(pupil)]);
-        await write(teacher, '新的画板', 90, 65);
-        await item(pupil, 'text').filter({hasText:'新的画板'}).waitFor();
+        await write(teacher, '新的演示板', 90, 65);
+        await item(pupil, 'text').filter({hasText:'新的演示板'}).waitFor();
         assert.equal((await readIds(pupil)).length, 1);
         assert.equal((await readIds(teacher)).length, 1);
-        await tool(teacher, '收起画板').click();
+        await tool(teacher, '收起演示板').click();
         await teacher.getByRole('button', { name: '断开共享', exact: true }).click();
         await pupil.locator(launch).waitFor({state:'hidden'});
-        console.log('PASS '+ name + ' authenticated teacher and student, independent floating controls, concurrent text and drawing, '
+        assert.deepEqual([...exposed], [], 'Private notes stayed off the live transport');
+        console.log('PASS '+ name + ' authenticated personal assistant entry, private account draft across reload, no class created, clean collaborative session, independent floating controls, concurrent text and drawing, '
             + 'clipboard image roundtrip and movement, vertical expansion, both mode switches, student edits while page annotations disabled, and fresh board after restart');
     } finally { await browser.close(); }
 }

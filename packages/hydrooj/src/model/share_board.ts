@@ -59,7 +59,7 @@ export async function editBoard(id: string, m: Extract<BoardMessage, { type: 'bo
     }, { projection: { revision: 1 }, returnDocument: 'after' });
     if (!changed) {
         if (!await boards.findOne({ _id: id, ...versionFilter }, { projection: { _id: 1 } })) throw conflict();
-        throw new LiveShareError('BOARD_FULL', '画板内容较多，请删除不需要的内容后再试。');
+        throw new LiveShareError('BOARD_FULL', '演示板内容较多，请删除不需要的内容后再试。');
     }
     return { revision: changed.revision, ...(item ? { item } : { removeId: m.removeId }) };
 }

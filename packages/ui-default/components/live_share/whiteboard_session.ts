@@ -10,7 +10,7 @@ export function createShareWhiteboard(send: (message: any) => boolean, randomId:
   launch.type = 'button'; launch.className = 'share-whiteboard-launch';
   launch.dataset.shareWhiteboardLaunch = ''; launch.dataset.liveSharePrivate = '';
   launch.dataset.liveShareUi = ''; launch.dataset.drawingBoundary = 'whiteboard';
-  launch.textContent = '画板'; launch.title = '打开画板，可拖动调整位置';
+  launch.textContent = '演示板'; launch.title = '打开演示板，可拖动调整位置';
   launch.setAttribute('aria-haspopup', 'dialog'); launch.hidden = true;
   let room: Room | null = null;
   let connection = '';
@@ -46,7 +46,7 @@ export function createShareWhiteboard(send: (message: any) => boolean, randomId:
   function status() {
     if (!editor || !opened) return;
     editor.setEditable(!!room && online && revision >= 0 && !syncing);
-    editor.setStatus(!online ? '连接中断，正在重连…' : syncing || revision < 0 ? '正在同步画板…' : notice);
+    editor.setStatus(!online ? '连接中断，正在重连…' : syncing || revision < 0 ? '正在同步演示板…' : notice);
   }
   function showItems() {
     if (editor && opened) editor.setItems([...visibleItems().values()]);
@@ -79,7 +79,7 @@ export function createShareWhiteboard(send: (message: any) => boolean, randomId:
     editTimer = window.setTimeout(() => { waitingEdit = ''; sync(); }, 8000);
   }
   function changeItem(id: string, item?: WhiteboardItem, imageData?: string) {
-    if (!room || !online || syncing || revision < 0) throw new Error('画板正在同步，请稍后再试。');
+    if (!room || !online || syncing || revision < 0) throw new Error('演示板正在同步，请稍后再试。');
     if (pending.length >= 64) throw new Error('正在保存之前的修改，请稍后再试。');
     const base = item?.version ?? (visibleItems().get(id)?.version || 0);
     if (imageData && item?.imageId) images.set(item.imageId, imageData);
@@ -109,7 +109,7 @@ export function createShareWhiteboard(send: (message: any) => boolean, randomId:
       launch.hidden = true; editor.open(); failedImages.clear(); showItems(); status(); sync();
     } catch {
       if (attempt !== importAttempt) return;
-      close(); launch.textContent = '重试画板'; launch.title = '画板加载失败，点击重试';
+      close(); launch.textContent = '重试演示板'; launch.title = '演示板加载失败，点击重试';
     }
   }
   function pauseWire() {
@@ -121,7 +121,7 @@ export function createShareWhiteboard(send: (message: any) => boolean, randomId:
     editor?.destroy(); editor = null;
     pending = []; images.clear(); failedImages.clear(); saved.clear(); revision = -1;
     room = null; connection = ''; notice = ''; launch.hidden = true;
-    launch.textContent = '画板'; launch.title = '打开画板，可拖动调整位置'; launch.setAttribute('aria-expanded', 'false');
+    launch.textContent = '演示板'; launch.title = '打开演示板，可拖动调整位置'; launch.setAttribute('aria-expanded', 'false');
   }
   function bind(next: Room | null, connected: boolean) {
     if (disposed) return;
@@ -194,7 +194,7 @@ export function createShareWhiteboard(send: (message: any) => boolean, randomId:
         notice = message.message || '未能保存这项修改'; showItems(); sync();
       } else if (message.operation === 'board:sync') {
         clearTimeout(takingSnapshot); syncing = false; revision = -1;
-        editor?.setEditable(false); editor?.setStatus(message.message || '画板暂时无法同步');
+        editor?.setEditable(false); editor?.setStatus(message.message || '演示板暂时无法同步');
         if (opened) takingSnapshot = window.setTimeout(sync, 6000);
       }
     }
