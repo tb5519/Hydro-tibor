@@ -14,9 +14,9 @@ export function lessonId(value: unknown): value is string {
     return typeof value === 'string' && /^[a-zA-Z0-9_-]{8,96}$/.test(value);
 }
 
-function jpegDimensions(value: string) {
+export function jpegDimensions(value: string, maxLength = LESSON_VIDEO_MAX_LENGTH) {
     const prefix = 'data:image/jpeg;base64,';
-    if (!value.startsWith(prefix) || value.length > LESSON_VIDEO_MAX_LENGTH) return false;
+    if (!value.startsWith(prefix) || value.length > maxLength) return false;
     const encoded = value.slice(prefix.length);
     if (!encoded || !/^[A-Za-z0-9+/]*={0,2}$/.test(encoded)) return false;
     const data = Buffer.from(encoded, 'base64');
@@ -57,15 +57,15 @@ function validVideoChunk(value: any, maxWidth: number, maxHeight: number) {
 }
 
 // Only bounded, single-image PNG tiles from the negotiated sharp stream.
-function pngTileDimensions(value: string) {
+export function pngTileDimensions(value: string, maxLength = 48 * 1024, maxWidth = 1920, maxHeight = 1080) {
     const prefix = 'data:image/png;base64,';
-    if (!value.startsWith(prefix) || value.length > 48 * 1024) return false;
+    if (!value.startsWith(prefix) || value.length > maxLength) return false;
     const encoded = value.slice(prefix.length);
     const data = Buffer.from(encoded, 'base64');
     if (data.length < 57 || data.toString('base64') !== encoded || data.readUInt32BE(0) !== 0x89504e47
         || data.readUInt32BE(4) !== 0x0d0a1a0a || data.readUInt32BE(8) !== 13 || data.toString('ascii', 12, 16) !== 'IHDR') return false;
     const width = data.readUInt32BE(16), height = data.readUInt32BE(20);
-    if (!width || !height || width > 1920 || height > 1080 || data[26] || data[27] || data[28] > 1) return false;
+    if (!width || !height || width > maxWidth || height > maxHeight || data[26] || data[27] || data[28] > 1) return false;
     let hasPixels = false;
     for (let offset = 33; offset + 12 <= data.length;) {
         const length = data.readUInt32BE(offset), kind = data.toString('ascii', offset + 4, offset + 8);
@@ -79,13 +79,13 @@ function pngTileDimensions(value: string) {
 
 // Permit one lossless image, optionally preceded by the colour profile that
 // Chrome includes for a canvas. Validate both advertised image sizes.
-function losslessWebpDimensions(value: string) {
+export function webpDimensions(value: string, maxLength = 48 * 1024, maxWidth = 1920, maxHeight = 1080, allowLossy = false) {
     const prefix = 'data:image/webp;base64,';
-    if (!value.startsWith(prefix) || value.length > 48 * 1024) return false;
+    if (!value.startsWith(prefix) || value.length > maxLength) return false;
     const encoded = value.slice(prefix.length), data = Buffer.from(encoded, 'base64');
     if (data.length < 26 || data.toString('base64') !== encoded || data.toString('ascii', 0, 4) !== 'RIFF'
         || data.readUInt32LE(4) !== data.length - 8 || data.toString('ascii', 8, 12) !== 'WEBP') return false;
-    let width = 0, height = 0, hasProfile = false;
+    let width = 0, height = 0, hasProfile = false, hasAlpha = false;
     for (let offset = 12; offset + 8 <= data.length;) {
         const kind = data.toString('ascii', offset, offset + 4), length = data.readUInt32LE(offset + 4);
         const start = offset + 8, end = start + length + (length % 2);
@@ -94,10 +94,16 @@ function losslessWebpDimensions(value: string) {
             width = data.readUIntLE(start + 4, 3) + 1; height = data.readUIntLE(start + 7, 3) + 1;
         } else if (kind === 'ICCP' && width && !hasProfile) {
             hasProfile = true;
-        } else if (kind === 'VP8L' && length >= 6 && end === data.length && data[start] === 0x2f) {
+        } else if (allowLossy && kind === 'ALPH' && width && !hasAlpha && length) {
+            hasAlpha = true;
+        } else if (allowLossy && kind === 'VP8 ' && length >= 10 && end === data.length && !(data[start] & 1)
+            && data.readUIntBE(start + 3, 3) === 0x9d012a) {
+            const w = data.readUInt16LE(start + 6) & 0x3fff, h = data.readUInt16LE(start + 8) & 0x3fff;
+            return w > 0 && h > 0 && w <= maxWidth && h <= maxHeight && (!width || (w === width && h === height)) && { width: w, height: h };
+        } else if (kind === 'VP8L' && !hasAlpha && length >= 6 && end === data.length && data[start] === 0x2f) {
             const bits = data.readUInt32LE(start + 1), w = (bits & 0x3fff) + 1, h = ((bits >>> 14) & 0x3fff) + 1;
             return !(bits >>> 29) && (!width || (w === width && h === height))
-                && w <= 1920 && h <= 1080 && { width: w, height: h };
+                && w <= maxWidth && h <= maxHeight && { width: w, height: h };
         } else return false;
         offset = end;
     }
@@ -240,7 +246,7 @@ export function validateLessonMessage(value: any) {
         const screen = value.type === 'screen';
         if (value.tile !== undefined || !validVideoChunk(value, screen ? 1920 : 960, screen ? 1080 : 540)) invalid();
     } else if (value.type === 'video' || value.type === 'screen') {
-        const size = (value.sharp && (pngTileDimensions(value.data) || losslessWebpDimensions(value.data))) || jpegDimensions(value.data);
+        const size = (value.sharp && (pngTileDimensions(value.data) || webpDimensions(value.data))) || jpegDimensions(value.data);
         const screen = value.type === 'screen';
         if (!size || size.width > (screen ? 1920 : 1280) || size.height > (screen ? 1080 : 720)
             || value.key !== undefined || value.frame !== undefined) invalid();

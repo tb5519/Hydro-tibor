@@ -96,6 +96,9 @@ const RECONCILED = Symbol('live-share-learner-resolution');
 // Leave headroom for the relay envelope within its 384 KiB message budget.
 const MAX_UPDATE = 320 * 1024;
 const MAX_TEXT = 64 * 1024;
+// Monaco editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges. This
+// binding also works on pages without Monaco and must not load its runtime.
+const NEVER_GROW_AT_EDGES = 1;
 let identifier = 0;
 function uniqueId() { return `${Date.now().toString(36)}-${(++identifier).toString(36)}-${Math.random().toString(36).slice(2, 9)}`; }
 export function encodeUpdate(bytes: Uint8Array): string {
@@ -387,6 +390,25 @@ function localUndo(model: any, shared: CollaborativeText, sourceEditor?: any) {
     }
   };
 }
+// Both ends of a caret follow one position. For a selection, attach each end to
+// the inside character, so concurrently typed text at either edge stays outside.
+function relativeSelection(shared: CollaborativeText, anchor: number, head: number) {
+  return {
+    anchor: Y.createRelativePositionFromTypeIndex(shared.text, anchor, anchor > head ? -1 : 0),
+    head: Y.createRelativePositionFromTypeIndex(shared.text, head, head > anchor ? -1 : 0),
+  };
+}
+function resolveSelection(shared: CollaborativeText, range: { anchor: any; head: any }) {
+  const anchor = Y.createAbsolutePositionFromRelativePosition(range.anchor, shared.doc);
+  const head = Y.createAbsolutePositionFromRelativePosition(range.head, shared.doc);
+  if (!anchor || !head || anchor.type !== shared.text || head.type !== shared.text) return null;
+  // If an edit replaces the entire selected span, its former endpoints can
+  // cross. Collapse there instead of selecting the replacement backwards.
+  const crossed = (range.head.assoc < 0 && head.index < anchor.index)
+    || (range.anchor.assoc < 0 && anchor.index < head.index);
+  return { anchor: crossed ? head.index : anchor.index, head: head.index };
+}
+
 function bindMonacoCode(editor: any, model: any, shared: CollaborativeText) {
   let applying = false;
   let selection: { anchor: any; head: any } | undefined;
@@ -396,10 +418,7 @@ function bindMonacoCode(editor: any, model: any, shared: CollaborativeText) {
     selection = undefined;
     if (transaction.origin === shared.localOrigin || editor.getModel() !== model) return;
     const current = editor.getSelection();
-    if (current) selection = {
-      anchor: Y.createRelativePositionFromTypeIndex(shared.text, model.getOffsetAt(current.getSelectionStart())),
-      head: Y.createRelativePositionFromTypeIndex(shared.text, model.getOffsetAt(current.getPosition())),
-    };
+    if (current) selection = relativeSelection(shared, model.getOffsetAt(current.getSelectionStart()), model.getOffsetAt(current.getPosition()));
   };
   const render = (target: string) => {
     const current = model.getValue();
@@ -418,11 +437,10 @@ function bindMonacoCode(editor: any, model: any, shared: CollaborativeText) {
       // indentation between the two, every subsequent offset can be wrong.
       render(shared.value);
       if (selection && editor.getModel() === model) {
-        const anchor = Y.createAbsolutePositionFromRelativePosition(selection.anchor, shared.doc);
-        const head = Y.createAbsolutePositionFromRelativePosition(selection.head, shared.doc);
-        if (anchor?.type === shared.text && head?.type === shared.text) {
-          const start = model.getPositionAt(anchor.index);
-          const end = model.getPositionAt(head.index);
+        const offsets = resolveSelection(shared, selection);
+        if (offsets) {
+          const start = model.getPositionAt(offsets.anchor);
+          const end = model.getPositionAt(offsets.head);
           editor.setSelection({ selectionStartLineNumber: start.lineNumber, selectionStartColumn: start.column,
             positionLineNumber: end.lineNumber, positionColumn: end.column });
         }
@@ -497,22 +515,20 @@ function editorView(editor: any, model: any): SharedEditorView | undefined {
 function bindTextarea(node: HTMLTextAreaElement, shared: CollaborativeText, notifyInput: boolean) {
   let applying = false;
   let composing = false;
-  let relativeSelection: { start: any; end: any; direction: typeof node.selectionDirection } | null = null;
+  let savedSelection: { anchor: any; head: any; direction: typeof node.selectionDirection } | null = null;
   const beforeTransaction = () => {
     // Preserve the native selection by content when the other peer inserts or removes text before it.
-    relativeSelection = !applying && !composing && node.value === shared.value ? {
-      start: Y.createRelativePositionFromTypeIndex(shared.text, node.selectionStart),
-      end: Y.createRelativePositionFromTypeIndex(shared.text, node.selectionEnd), direction: node.selectionDirection,
+    savedSelection = !applying && !composing && node.value === shared.value ? {
+      ...relativeSelection(shared, node.selectionStart, node.selectionEnd), direction: node.selectionDirection,
     } : null;
   };
   const observer = () => {
     if (applying || composing || node.value === shared.value) return;
-    const start = relativeSelection && Y.createAbsolutePositionFromRelativePosition(relativeSelection.start, shared.doc);
-    const end = relativeSelection && Y.createAbsolutePositionFromRelativePosition(relativeSelection.end, shared.doc);
-    const anchor = start?.type === shared.text ? start.index : node.selectionStart;
-    const head = end?.type === shared.text ? end.index : node.selectionEnd;
-    const direction = relativeSelection?.direction || node.selectionDirection;
-    relativeSelection = null;
+    const offsets = savedSelection && resolveSelection(shared, savedSelection);
+    const anchor = offsets?.anchor ?? node.selectionStart;
+    const head = offsets?.head ?? node.selectionEnd;
+    const direction = savedSelection?.direction || node.selectionDirection;
+    savedSelection = null;
     // Use the native setter so React notices its controlled input changed.
     const setter = Object.getOwnPropertyDescriptor(node.ownerDocument.defaultView!.HTMLTextAreaElement.prototype, 'value')?.set;
     if (setter) setter.call(node, shared.value);
@@ -553,9 +569,9 @@ function bindTextarea(node: HTMLTextAreaElement, shared: CollaborativeText, noti
 }
 
 function cursorFromOffsets(shared: CollaborativeText, anchor: number, head: number, pageId: string, editorId: string): EditorMessage {
+  const range = relativeSelection(shared, anchor, head);
   return { type: 'edit:cursor', pageId, editorId,
-    anchor: encodeUpdate(Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(shared.text, anchor))),
-    head: encodeUpdate(Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(shared.text, head))) };
+    anchor: encodeUpdate(Y.encodeRelativePosition(range.anchor)), head: encodeUpdate(Y.encodeRelativePosition(range.head)) };
 }
 function cursorMessage(shared: CollaborativeText, editor: any, pageId: string, editorId: string): EditorMessage | null {
   const selection = editor.getSelection();
@@ -565,10 +581,11 @@ function cursorMessage(shared: CollaborativeText, editor: any, pageId: string, e
 }
 function cursorOffsets(shared: CollaborativeText, message: EditorMessage) {
   try {
-    const anchor = Y.createAbsolutePositionFromRelativePosition(Y.decodeRelativePosition(decodeUpdate(message.anchor!)), shared.doc);
-    const head = Y.createAbsolutePositionFromRelativePosition(Y.decodeRelativePosition(decodeUpdate(message.head!)), shared.doc);
-    if (!anchor || !head || anchor.type !== shared.text || head.type !== shared.text) return null;
-    return { start: Math.min(anchor.index, head.index), end: Math.max(anchor.index, head.index) };
+    const offsets = resolveSelection(shared, {
+      anchor: Y.decodeRelativePosition(decodeUpdate(message.anchor!)), head: Y.decodeRelativePosition(decodeUpdate(message.head!)),
+    });
+    if (!offsets) return null;
+    return { start: Math.min(offsets.anchor, offsets.head), end: Math.max(offsets.anchor, offsets.head), head: offsets.head };
   } catch { return null; }
 }
 function observeCursor(editor: any, shared: CollaborativeText, options: CommonOptions, editorId: string, connected: () => boolean,
@@ -722,7 +739,7 @@ function attachCodeFocus(node: HTMLElement, shared: CollaborativeText, editor?: 
         rangeSignature = signature;
         decorations = editor.deltaDecorations(decorations, [{
           range: { startLineNumber: start.lineNumber, startColumn: start.column, endLineNumber: end.lineNumber, endColumn: end.column },
-          options: { className: `live-share-teacher-focus-region ${decorationClass}`, showIfCollapsed: false },
+          options: { className: `live-share-teacher-focus-region ${decorationClass}`, showIfCollapsed: false, stickiness: NEVER_GROW_AT_EDGES },
         }]);
       }
       const layout = editor.getLayoutInfo();
@@ -914,22 +931,24 @@ function attachCodeAnnotations(node: HTMLElement, code: CollaborativeText, notes
   };
 }
 function cursorDecoration(shared: CollaborativeText, editor: any, message: EditorMessage, previous: string[], source: boolean): string[] {
-  try {
-    const anchor = Y.createAbsolutePositionFromRelativePosition(Y.decodeRelativePosition(decodeUpdate(message.anchor!)), shared.doc);
-    const head = Y.createAbsolutePositionFromRelativePosition(Y.decodeRelativePosition(decodeUpdate(message.head!)), shared.doc);
-    if (!anchor || !head || anchor.type !== shared.text || head.type !== shared.text) return previous;
-    const model = editor.getModel();
-    const start = model.getPositionAt(Math.min(anchor.index, head.index));
-    const end = model.getPositionAt(Math.max(anchor.index, head.index));
-    return editor.deltaDecorations(previous, [{
-      range: { startLineNumber: start.lineNumber, startColumn: start.column, endLineNumber: end.lineNumber, endColumn: end.column },
-      options: {
-        className: source ? 'live-share-teacher-selection' : 'live-share-student-selection',
-        afterContentClassName: source ? 'live-share-teacher-cursor' : 'live-share-student-cursor',
-        hoverMessage: { value: source ? '老师正在这里编辑' : '学员正在这里编辑' },
-      },
-    }]);
-  } catch { return previous; }
+  const offsets = cursorOffsets(shared, message);
+  const model = editor.getModel();
+  if (!model || model.isDisposed()) return [];
+  if (!offsets) return editor.deltaDecorations(previous, []);
+  const range = (start: number, end: number) => {
+    const a = model.getPositionAt(start), b = model.getPositionAt(end);
+    return { startLineNumber: a.lineNumber, startColumn: a.column, endLineNumber: b.lineNumber, endColumn: b.column };
+  };
+  const role = source ? 'teacher' : 'student';
+  // A caret is always an unpainted point at the active end, even for a
+  // backwards selection. Its decoration must never acquire a selection fill.
+  const caret = { range: range(offsets.head, offsets.head), options: {
+    afterContentClassName: `live-share-${role}-cursor`, stickiness: NEVER_GROW_AT_EDGES,
+  } };
+  if (offsets.start === offsets.end) return editor.deltaDecorations(previous, [caret]);
+  return editor.deltaDecorations(previous, [caret, { range: range(offsets.start, offsets.end), options: {
+    className: `live-share-${role}-selection`, stickiness: NEVER_GROW_AT_EDGES,
+  } }]);
 }
 
 interface SourceBinding {

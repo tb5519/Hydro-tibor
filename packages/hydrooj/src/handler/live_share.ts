@@ -6,10 +6,12 @@ import {
     sessionRole, shareId, sharePage, validateRelayData, validateShareMessage,
 } from '../lib/live_share';
 import { createDesktopTrtcTicket, readLessonMediaConfig } from '../lib/lesson_trtc';
+import { BoardMessage, validateBoardMessage } from '../lib/share_board';
 import { broadcastDrawing, validateBroadcastMessage, validateBroadcastRelay } from '../lib/teacher_broadcast';
 import { PERM, PRIV } from '../model/builtin';
 import * as share from '../model/live_share';
 import { switchDirection } from '../model/live_share_switch';
+import { boardExpiry, boardImage, boardState, editBoard } from '../model/share_board';
 import * as broadcast from '../model/teacher_broadcast';
 import token from '../model/token';
 import workspace from '../model/workspace';
@@ -44,6 +46,8 @@ export class LiveShareConnectionHandler extends ConnectionHandler {
     private canTeach = false;
     private readonly connectionId = share.opaqueShareId();
     private readonly limiter = new ShareRateLimit();
+    private readonly boardDownloads = new ShareRateLimit();
+    private lastBoardLease = 0;
     private pending = 0;
     private pendingBytes = 0;
     private queue = Promise.resolve();
@@ -90,6 +94,7 @@ export class LiveShareConnectionHandler extends ConnectionHandler {
         let bytes = 0;
         try {
             if (typeof payload?.type === 'string' && payload.type.startsWith('broadcast:')) validateBroadcastMessage(payload);
+            else if (typeof payload?.type === 'string' && payload.type.startsWith('board:')) validateBoardMessage(payload);
             else validateShareMessage(payload);
             bytes = this.limiter.accept(payload);
             // WebSocket callbacks can deliver an entire small-frame burst while
@@ -111,6 +116,12 @@ export class LiveShareConnectionHandler extends ConnectionHandler {
     private report(error: any, isBroadcast = false, payload?: any) {
         if (this.disposed) return;
         const known = error instanceof LiveShareError;
+        if (typeof payload?.type === 'string' && payload.type.startsWith('board:')) {
+            this.send({ type: 'board:error', sessionId: shareId(payload.sessionId) ? payload.sessionId : undefined,
+                requestId: shareId(payload.requestId) ? payload.requestId : undefined, imageId: shareId(payload.imageId) ? payload.imageId : undefined,
+                operation: payload.type.slice(0, 32), code: known ? error.code : 'UNAVAILABLE', message: known ? error.message : '画板暂时无法同步，请重试。' });
+            return;
+        }
         this.send({ type: isBroadcast ? 'broadcast:error' : 'error', code: known ? error.code : 'UNAVAILABLE', message: known ? error.message : '共享暂时不可用，请稍后重新连接。',
             ...(['page', 'switch', 'broadcast:start'].includes(payload?.type) ? { operation: payload.type,
                 requestId: typeof payload.requestId === 'string' ? payload.requestId.slice(0, 96) : undefined } : {}) });
@@ -181,6 +192,7 @@ export class LiveShareConnectionHandler extends ConnectionHandler {
             }
             this.lastPeerCheck = Date.now();
         }
+        if (payload.type.startsWith('board:')) { await this.processBoard(payload); return; }
         if (payload.type === 'page') {
             this.peer = await share.updatePresencePage(this.peer, payload);
             this.activePageGrant = payload.url ? payload.pageGrant : undefined;
@@ -210,6 +222,12 @@ export class LiveShareConnectionHandler extends ConnectionHandler {
                 this.currentSession = await share.followStudentTab(this.peer, emitLiveShare, Date.now(), payload.activate) || this.currentSession;
             }
             await this.checkSession();
+            const room = this.currentSession || this.currentBroadcast;
+            if (room && Date.now() - this.lastBoardLease > 60 * 60 * 1000) {
+                this.lastBoardLease = Date.now();
+                // An active, idle board survives long lessons. Abandoned boards expire after a server interruption.
+                await share.boards.updateOne({ _id: share.connectionKey(room) }, { $set: { expiresAt: boardExpiry() } });
+            }
         } else if (payload.type === 'switch') {
             const room = await switchDirection(this.peer, payload, emitLiveShare);
             this.currentSession = 'viewers' in room ? null : room;
@@ -235,6 +253,56 @@ export class LiveShareConnectionHandler extends ConnectionHandler {
             if (session.active) await share.endSession(session, '老师已结束共享。', emitLiveShare);
             else this.send({ type: 'ended', sessionId: session._id, ...await share.connectionDeparture(session), reason: '共享已结束。' });
         } else if (payload.type === 'relay') await this.relay(payload);
+    }
+
+    private async boardRoom(sessionId: string) {
+        const filter = { _id: sessionId, active: true, expiresAt: { $gt: new Date() } };
+        const room = await share.sessions.findOne(filter) || await broadcast.rooms.findOne(filter);
+        if (!room || (room.mode && room.mode !== 'assist') || room.workspaceId !== this.peer.workspaceId
+            || !await share.currentTransport(room)) throw new LiveShareError('ENDED', '这次共享已经结束。');
+        const learner = 'viewers' in room ? room.viewers.find(v => v.uid === this.peer.uid && v.tabId === this.peer.tabId)
+            : { uid: room.studentUid, tabId: room.studentTabId, deviceId: room.studentDeviceId, domainId: room.domainId };
+        const teacher = room.teacherUid === this.peer.uid && room.teacherTabId === this.peer.tabId;
+        if (teacher !== this.canTeach || (teacher ? room.teacherDeviceId && room.teacherDeviceId !== this.peer.deviceId
+            : !learner || learner.uid !== this.peer.uid || learner.tabId !== this.peer.tabId || learner.deviceId !== this.peer.deviceId)) {
+            throw new LiveShareError('FORBIDDEN', '当前页面没有加入这次共享。');
+        }
+        const authorized = teacher && 'viewers' in room ? await share.teacherScope(this.peer.uid, this.peer.domainId)
+            : (await share.authorizePair(room.teacherUid, learner.uid, learner.domainId)).teacher;
+        if (authorized.workspaceId !== room.workspaceId) throw new LiveShareError('FORBIDDEN', '当前课堂的权限已改变。');
+        return room;
+    }
+
+    private async processBoard(payload: BoardMessage) {
+        let room = await this.boardRoom(payload.sessionId);
+        const id = share.connectionKey(room);
+        const envelope = { sessionId: room._id, connectionId: id };
+        if (payload.type === 'board:edit') {
+            const change = await editBoard(id, payload);
+            // A switch may have committed while the edit was in flight. Notify the new transport:
+            // its participants might already have read the snapshot before this edit landed.
+            const authority = await share.occupancy.findOne({ _id: room.teacherUid, roomId: id, closed: { $ne: true } });
+            if (!authority) {
+                await share.boards.deleteOne({ _id: id });
+                throw new LiveShareError('ENDED', '这次共享已经结束。');
+            }
+            if (authority.transportId && authority.transportId !== room._id) {
+                const filter = { _id: authority.transportId, active: true, connectionId: id };
+                room = await share.sessions.findOne(filter) || await broadcast.rooms.findOne(filter);
+                if (!room) throw new LiveShareError('STALE_SESSION', '共享方向已改变，请重新同步。');
+            }
+            const recipients = [{ uid: room.teacherUid, tabId: room.teacherTabId }, ...('viewers' in room
+                ? room.viewers.map(({ uid, tabId }) => ({ uid, tabId })) : [{ uid: room.studentUid, tabId: room.studentTabId }])];
+            emitLiveShare({ ...recipients[0], recipients, message: { type: 'board:changed', connectionId: id, sessionId: room._id, ...change, requestId: payload.requestId } });
+        } else {
+            const message = payload.type === 'board:sync' ? { type: 'board:state', ...envelope, ...await boardState(id) }
+                : { type: 'board:image', ...envelope, imageId: payload.imageId, imageData: await boardImage(id, payload.imageId) };
+            if (this.disposed) return;
+            if (!await share.currentTransport(room)) throw new LiveShareError('STALE_SESSION', '共享方向已改变，请重新同步。');
+            if (this.conn.bufferedAmount > 2 * 1024 * 1024) throw new LiveShareError('BACKPRESSURE', '图片传输中，请稍后重试。');
+            this.boardDownloads.accept(message);
+            this.send(message);
+        }
     }
 
     private async relay(payload: any) {
@@ -502,6 +570,14 @@ export class LiveShareConnectionHandler extends ConnectionHandler {
         }
         if (this.conn.bufferedAmount > 2 * 1024 * 1024) {
             this.close(1013, 'Shared view is too far behind');
+            return;
+        }
+        if (event.message.type === 'board:changed') {
+            // A followed tab, retired direction, or removed viewer must also lose the event stream.
+            const current = await share.livePresence(this.peer.uid, this.peer.tabId);
+            if (current?.connectionId !== this.connectionId) return;
+            try { await this.boardRoom(event.message.sessionId); } catch { return; }
+            if (!this.disposed) this.send(event.message);
             return;
         }
         if (event.message.type.startsWith('broadcast:')) {

@@ -3,6 +3,7 @@ import { isCodeFontWheel } from '../ide/fontSize';
 import { installBroadcastController } from './broadcast_controller';
 import { clearSessionAnnotations } from './annotation_cache';
 import { createTeacherShareControls } from './share_controls';
+import { createShareWhiteboard } from './whiteboard_session';
 import type { DrawingAnchor, DrawingGeometry, DrawingNodeIdentity } from './drawing_anchor';
 
 export interface LiveShareConfig {
@@ -146,6 +147,11 @@ export function installLiveShare(config: LiveShareConfig, options: {
   let original: { focus: HTMLElement | null; x: number; y: number; overflow: string; inert: [HTMLElement, boolean][] } | null = null;
   const disposers: (() => void)[] = [];
   const buffered: any[] = [];
+  const whiteboard = createShareWhiteboard(send, randomId);
+  function updateWhiteboard() {
+    const room = broadcast?.currentRoom;
+    whiteboard.bind(viewing || source || (room?.mode === 'desktop' ? null : room) || null, ready);
+  }
   let bufferedBytes = 0;
   function on(target: EventTarget, event: string, callback: any, opts?: AddEventListenerOptions) {
     target.addEventListener(event, callback, opts);
@@ -324,7 +330,10 @@ export function installLiveShare(config: LiveShareConfig, options: {
     if (current) { closedSessions.add(current.sessionId); send({ type: 'stop', sessionId: current.sessionId }); }
     saveResume(null); pendingStart = 0; deferredStart = null;
     closeView(); clearSource(); closeRoster();
-    if (current) clearSessionAnnotations(current.connectionId || current.sessionId);
+    if (current) {
+      clearSessionAnnotations(current.connectionId || current.sessionId);
+      whiteboard.end(current.connectionId || current.sessionId);
+    }
     if (endedLessonAnnotations) { clearSessionAnnotations(endedLessonAnnotations); endedLessonAnnotations = ''; }
     showBackups();
   }
@@ -357,6 +366,7 @@ export function installLiveShare(config: LiveShareConfig, options: {
     onChooseStudent: openRoster,
   }) : null;
   function updateControls() {
+    updateWhiteboard();
     if (!controls) return;
     const room = broadcast?.teacherRoom;
     const busy = !!switching || ending;
@@ -717,6 +727,9 @@ export function installLiveShare(config: LiveShareConfig, options: {
       return;
     }
     if (!message || typeof message !== 'object') return;
+    if (typeof message.type === 'string' && message.type.startsWith('board:')) {
+      whiteboard.receive(message); return;
+    }
     // Reconnecting older tabs can still announce a retired read-only session.
     if ((message.type === 'started' || message.type === 'share-start') && message.mode !== undefined && message.mode !== 'assist') return;
     if (message.type === 'assist:idle') {
@@ -748,6 +761,10 @@ export function installLiveShare(config: LiveShareConfig, options: {
       return;
     }
     const connectionId = message.connectionId || message.sessionId;
+    if (message.type === 'connection:ended'
+      || (['ended', 'broadcast:ended'].includes(message.type) && !message.followed && !message.switched)) {
+      whiteboard.end(connectionId);
+    }
     if (message.type === 'connection:ended' && connectionId) {
       connectionVersions.set(connectionId, Infinity);
       const assist = viewing || source;
@@ -899,6 +916,7 @@ export function installLiveShare(config: LiveShareConfig, options: {
       if (event.data === 'pong') return;
       if (event.data === 'ping') { ws.send('pong'); return; }
       try { onMessage(JSON.parse(event.data)); } catch (error) { console.warn('Invalid live sharing message', error); }
+      updateWhiteboard();
     });
     ws.addEventListener('close', (event: CloseEvent) => {
       if (socket !== ws || disposed) return;
@@ -1057,6 +1075,7 @@ export function installLiveShare(config: LiveShareConfig, options: {
   });
   on(window, 'resize', sizeStage);
   on(window, 'keydown', (event: KeyboardEvent) => {
+    if ((event.target as Element)?.closest?.('[data-share-whiteboard-launch], [data-drawing-boundary="whiteboard"]')) return;
     if (!viewport || event.code !== 'Space' || event.ctrlKey || event.metaKey || event.altKey || editableTarget(event.target)) return;
     event.preventDefault(); panReady = true; viewport.classList.add('is-pan-ready');
   }, { capture: true });
@@ -1188,7 +1207,7 @@ export function installLiveShare(config: LiveShareConfig, options: {
     tabChannel?.close(); socket?.close(); clearSource(); closeRoster(); closeView(); disposers.forEach((dispose) => dispose()); installed = undefined;
     localDrawingGeneration++; localDrawing?.dispose(); localDrawing = null; localDrawingRoot?.remove(); localDrawingRoot = null;
     broadcast?.dispose(); broadcast = null;
-    controls?.dispose();
+    controls?.dispose(); whiteboard.destroy();
   };
   installed = cleanup;
   on(window, 'onebyone:session-ended', cleanup);

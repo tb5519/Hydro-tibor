@@ -17,6 +17,7 @@ function load(file, dependencies = {}, globals = {}) {
     return module.exports;
 }
 const protocol = load('packages/hydrooj/src/lib/live_share.ts');
+const boardProtocol = load('packages/hydrooj/src/lib/share_board.ts', { './live_share': protocol, './lesson': load('packages/hydrooj/src/lib/lesson.ts') });
 const desktopTrtc = load('packages/hydrooj/src/lib/lesson_trtc.ts', { './lesson': load('packages/hydrooj/src/lib/lesson.ts') });
 const testTrtcConfig = { provider: 'trtc', sdkAppId: 12345, secretKey: 'isolated-test-key' };
 const broadcastProtocol = load('packages/hydrooj/src/lib/teacher_broadcast.ts', { './live_share': protocol });
@@ -71,7 +72,9 @@ before(async () => {
     switches = load('packages/hydrooj/src/model/live_share_switch.ts', {
         '../lib/live_share': protocol, './live_share': model, './teacher_broadcast': broadcasts,
     });
+    const board = load('packages/hydrooj/src/model/share_board.ts', { './live_share': model, '../lib/live_share': protocol });
     handlerDependencies = {
+        '../lib/share_board': boardProtocol, '../model/share_board': board,
         '../lib/live_share': protocol, '../model/live_share': model, '../model/workspace': ws, '../model/builtin': { PERM, PRIV },
         '../lib/teacher_broadcast': broadcastProtocol, '../model/teacher_broadcast': broadcasts,
         '../model/live_share_switch': switches,
@@ -89,7 +92,7 @@ beforeEach(async () => {
     busListeners = []; busEvents = [];
     logins = new Map([2, 3, 10, 11, 12, 99].map((uid) => [`login-${uid}`, { uid, scope: '3', expireAt: new Date(Date.now() + 60000) }]));
     await Promise.all(['live.share.presence', 'live.share.session', 'live.share.grant', 'live.share.occupancy', 'live.broadcast.room',
-        'domain.user', 'user', 'workspace.student', 'workspace.member']
+        'live.share.board', 'domain.user', 'user', 'workspace.student', 'workspace.member']
         .map((name) => database.collection(name).deleteMany({})));
     await accounts.insertMany([2, 3, 10, 11, 12, 99].map((_id) => ({ _id, priv: 2, uname: `user-${_id}` })));
     await workspaceMembers.insertMany([
@@ -1953,3 +1956,124 @@ if (process.env.LIVE_BROADCAST_WEBKIT === '1') {
         await require('./helpers/live_broadcast_webkit_tabs')(t, { model, connection, hello, settle });
     });
 }
+
+describe('shared lesson board', () => {
+    const item = (id, kind = 'text') => ({
+        id, kind, x: 3, y: -1600, width: 120, height: 30,
+        ...(kind === 'image' ? { imageId: id } : { color: '#213c86', ...(kind === 'text' && { text: '师生共用画板' }) }),
+    });
+    const png = 'data:image/png;base64,' + require('pngjs').PNG.sync.write(new (require('pngjs').PNG)({ width: 5, height: 5 })).toString('base64');
+    async function start(group = false) {
+        const teacher = connection(2), learner = connection(10), peer = connection(11);
+        await hello(teacher, 2); await hello(learner, 10); await hello(peer, 11);
+        await teacher.instance.message(group ? { type: 'broadcast:start', studentUids: [10, 11] } : { type: 'start', studentUid: 10 });
+        await settle();
+        const started = teacher.sent.find(m => m.type === (group ? 'broadcast:started' : 'started'));
+        return { teacher, learner, peer, sessionId: started.sessionId };
+    }
+
+    it('retains both writers across direction changes, serving pasted pixels only to active participants on demand', async () => {
+        const { teacher, learner, peer, sessionId } = await start(true);
+        const text = item('board-text-one'), picture = item('board-pasted-image', 'image');
+        await Promise.all([teacher.instance.message({ type: 'board:edit', sessionId, requestId: 'request-text', base: 0, item: text }),
+            learner.instance.message({ type: 'board:edit', sessionId, requestId: 'request-png', base: 0, item: picture, imageData: png })]);
+        await settle();
+        assert.equal(peer.sent.filter(m => m.type === 'board:changed').length, 2);
+        assert.ok(!JSON.stringify(busEvents).includes(png));
+        await peer.instance.message({ type: 'board:sync', sessionId });
+        assert.equal(peer.sent.at(-1).revision, 2); assert.equal(peer.sent.at(-1).items.length, 2);
+        assert.ok(!JSON.stringify(peer.sent.at(-1)).includes(png));
+        await peer.instance.message({ type: 'board:image', sessionId, imageId: picture.id });
+        assert.equal(peer.sent.at(-1).imageData, png);
+
+        await teacher.instance.message({ type: 'switch', sessionId, mode: 'assist', studentUid: 10, requestId: 'request-to-assist' });
+        await settle();
+        const next = teacher.sent.find(m => m.type === 'switch:ready').sessionId;
+        await learner.instance.message({ type: 'board:sync', sessionId: next });
+        assert.equal(learner.sent.at(-1).revision, 2); assert.equal(learner.sent.at(-1).connectionId, sessionId);
+        await peer.instance.message({ type: 'board:image', sessionId: next, imageId: picture.id });
+        assert.equal(peer.sent.at(-1).type, 'board:error'); assert.equal(peer.sent.at(-1).imageId, picture.id);
+        await learner.instance.message({ type: 'board:sync', sessionId }); assert.equal(learner.sent.at(-1).code, 'ENDED');
+        await learner.instance.message({ type: 'board:edit', sessionId: next, requestId: 'request-move', base: 1, item: { ...picture, y: 9600 } });
+        await settle(); assert.equal(teacher.sent.at(-1).item.y, 9600);
+        await teacher.instance.message({ type: 'switch', sessionId: next, mode: 'broadcast', requestId: 'request-to-broadcast' }); await settle();
+        const returned = teacher.sent.filter(m => m.type === 'switch:ready').at(-1).sessionId;
+        await peer.instance.message({ type: 'board:sync', sessionId: returned });
+        assert.equal(peer.sent.at(-1).items.find(i => i.id === picture.id).y, 9600);
+
+        await teacher.instance.message({ type: 'broadcast:stop', sessionId: returned }); await settle();
+        assert.equal(await model.boards.countDocuments({ _id: sessionId }), 0);
+        await teacher.instance.message({ type: 'start', studentUid: 10 }); await settle();
+        const fresh = teacher.sent.filter(m => m.type === 'started').at(-1).sessionId;
+        await teacher.instance.message({ type: 'board:sync', sessionId: fresh }); assert.equal(teacher.sent.at(-1).items.length, 0);
+        await teacher.instance.message({ type: 'board:image', sessionId: fresh, imageId: picture.id });
+        assert.equal(teacher.sent.at(-1).code, 'BOARD_IMAGE_MISSING');
+    });
+
+    it('keeps the board across a temporary socket disconnect and a page change while the connection is still active', async () => {
+        const { teacher, learner, sessionId } = await start();
+        const changes = [{ ...item('board-shape-one', 'rect'), x: 40, y: 10000 },
+            { ...item('board-pen-stroke', 'stroke'), points: [[0, 1], [30, 13], [55, 2]] }];
+        for (const [n, object] of changes.entries()) {
+            await learner.instance.message({ type: 'board:edit', sessionId, requestId: 'reconnect-op-' + n, base: 0, item: object });
+        }
+        await settle(); await learner.instance.cleanup();
+        const rejoined = connection(10);
+        await hello(rejoined, 10, { pageId: 'learner-next-page' }); await settle();
+        await rejoined.instance.message({ type: 'board:sync', sessionId });
+        const state = rejoined.sent.at(-1);
+        assert.equal(state.type, 'board:state'); assert.equal(state.revision, 2);
+        assert.equal(state.items.find(i => i.kind === 'rect').y, 10000);
+        assert.equal(state.items.find(i => i.kind === 'stroke').points.length, 3);
+        await teacher.instance.message({ type: 'stop', sessionId }); await settle();
+        await rejoined.instance.message({ type: 'board:sync', sessionId });
+        assert.equal(rejoined.sent.at(-1).code, 'ENDED');
+    });
+
+    it('delivers an edit that commits after a switch to the already-open new board', async () => {
+        const { teacher, learner, sessionId } = await start();
+        const update = model.boards.findOneAndUpdate;
+        let release, commit;
+        const waitForWrite = new Promise(resolve => { commit = resolve; });
+        const gate = new Promise(resolve => { release = resolve; });
+        model.boards.findOneAndUpdate = async function (...args) {
+            commit(); await gate; return update.apply(this, args);
+        };
+        try {
+            const edit = learner.instance.message({ type: 'board:edit', sessionId, requestId: 'switching-write',
+                base: 0, item: item('switching-write-id') });
+            await waitForWrite;
+            await teacher.instance.message({ type: 'switch', mode: 'broadcast', sessionId, requestId: 'switch-mid-write' });
+            await settle();
+            const switched = teacher.sent.find(m => m.type === 'switch:ready').sessionId;
+            await teacher.instance.message({ type: 'board:sync', sessionId: switched });
+            assert.equal(teacher.sent.at(-1).revision, 0);
+            release(); await edit; await settle();
+            assert.equal(teacher.sent.at(-1).type, 'board:changed'); assert.equal(teacher.sent.at(-1).sessionId, switched);
+            assert.equal(teacher.sent.at(-1).revision, 1);
+        } finally { release(); model.boards.findOneAndUpdate = update; }
+    });
+
+    it('resolves same-object races, cannot resurrect deleted objects, rejects pixels with invalid content and enforces quota', async () => {
+        const { teacher, learner, peer, sessionId } = await start();
+        const text = item('board-editable');
+        const edit = (who, base, newItem, extras = {}) => who.instance.message({
+            type: 'board:edit', sessionId, requestId: 'board-edit-fixture', base, item: newItem, ...extras,
+        });
+        await edit(teacher, 0, text); await settle();
+        await Promise.all([edit(teacher, 1, { ...text, text: 'first' }), edit(learner, 1, { ...text, text: 'second' })]); await settle();
+        assert.equal([...teacher.sent, ...learner.sent].filter(m => m.code === 'BOARD_CONFLICT').length, 1);
+        await peer.instance.message({ type: 'board:sync', sessionId }); assert.equal(peer.sent.at(-1).type, 'board:error');
+        await teacher.instance.message({ type: 'board:edit', sessionId, requestId: 'remove-operation', removeId: text.id, base: 2 });
+        await settle(); assert.equal(learner.sent.at(-1).removeId, text.id);
+        await edit(teacher, 0, text); assert.equal(teacher.sent.at(-1).code, 'BOARD_CONFLICT');
+        await edit(teacher, 0, item('board-not-image', 'image'), { imageData: 'data:image/png;base64,PHN2Zy8+' });
+        assert.equal(teacher.sent.at(-1).code, 'INVALID_BOARD');
+        await edit(teacher, 0, item('board-valid-image', 'image'), { imageData: png }); await settle();
+        assert.ok((await model.boards.findOne({ _id: sessionId })).imageBytes > 0);
+        await teacher.instance.message({ type: 'board:edit', sessionId, requestId: 'remove-image', removeId: 'board-valid-image', base: 1 });
+        await settle(); assert.equal((await model.boards.findOne({ _id: sessionId })).imageBytes, 0);
+        await model.boards.updateOne({ _id: sessionId }, { $set: { imageBytes: 8 * 1024 * 1024 } });
+        await edit(teacher, 0, item('board-quota-image', 'image'), { imageData: png }); assert.equal(teacher.sent.at(-1).code, 'BOARD_FULL');
+    });
+});

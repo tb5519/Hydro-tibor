@@ -12,8 +12,9 @@ let playwright;
 for (const location of ['playwright', path.join(os.homedir(), '.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright')]) {
     try { playwright = require(location); break; } catch { /* Bundled browser runtime is supported. */ }
 }
-const executablePath = [process.env.HERO_CHROMIUM_PATH, playwright?.chromium.executablePath(),
-    path.join(os.homedir(), 'Library/Caches/ms-playwright/chromium-1140/chrome-mac/Chromium.app/Contents/MacOS/Chromium')]
+const engine = process.env.LIVE_SHARE_TEST_BROWSER || 'chromium';
+const executablePath = [engine === 'chromium' && process.env.HERO_CHROMIUM_PATH, playwright?.[engine]?.executablePath(),
+    engine === 'chromium' && path.join(os.homedir(), 'Library/Caches/ms-playwright/chromium-1140/chrome-mac/Chromium.app/Contents/MacOS/Chromium')]
     .find((candidate) => candidate && fs.existsSync(candidate));
 const monacoFolder = path.join(root, 'node_modules/monaco-editor/min/vs');
 let browser; let server; let origin;
@@ -41,7 +42,7 @@ async function assertCodeOutline(page) {
     return geometry;
 }
 before(async () => {
-    assert(executablePath, 'Chromium is required for code focus tests');
+    assert(executablePath, 'Install the test browser for code focus tests: ' + engine);
     const bundle = await build({ stdin: { contents: 'export * from "./packages/ui-default/components/live_share/editor"; export * from "./packages/ui-default/components/live_share/drawing";',
         resolveDir: root, loader: 'ts' },
         bundle: true, write: false, format: 'iife', globalName: 'LiveEditors', plugins: [{ name: 'monaco-runtime', setup(builder) {
@@ -69,7 +70,7 @@ before(async () => {
     });
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     origin = `http://127.0.0.1:${server.address().port}`;
-    browser = await playwright.chromium.launch({ executablePath, headless: true });
+    browser = await playwright[engine].launch({ executablePath, headless: true });
 });
 after(async () => { await browser?.close(); if (server) await new Promise((resolve) => server.close(resolve)); });
 
@@ -270,6 +271,94 @@ it('Monaco teacher selections show exact line frames on both peers without movin
         assert.equal(await f.student.evaluate(() => editor.getValue()), await f.teacher.evaluate(() => sharedEditor().getValue()));
         assert.equal(await f.student.locator(`${boxSelector}:visible`).count(), 0, 'typing collapses the teacher selection and clears focus');
         assert.equal(await f.teacher.locator('[data-share-annotation-note]:visible').count(), 0, 'Enter remains code editing');
+        assert.deepEqual(f.errors, []);
+    } finally { await f.close(); }
+});
+
+it('a teacher caret never paints learner input at the same position, while deliberate selection still follows', { timeout: 30000 }, async () => {
+    const f = await peers();
+    const studentHighlights = () => f.student.evaluate(() => editor.getModel().getAllDecorations()
+        .filter(d => d.options.className === 'live-share-teacher-selection' && !d.range.isEmpty())
+        .map(d => editor.getModel().getValueInRange(d.range)));
+    try {
+        const target = await f.teacher.evaluate(() => {
+            const editor = sharedEditor();
+            const node = editor.getDomNode();
+            const rect = node.getBoundingClientRect();
+            const scale = rect.width / node.offsetWidth;
+            const position = editor.getScrolledVisiblePosition({ lineNumber: 1, column: 3 });
+            return { x: rect.x + position.left * scale, y: rect.y + (position.top + position.height / 2) * scale };
+        });
+        await f.teacher.mouse.click(target.x, target.y);
+        await f.teacher.keyboard.press('ArrowRight');
+        await f.flush();
+        const caret = await f.teacher.evaluate(() => sharedEditor().getPosition());
+        assert.equal(caret.lineNumber, 1);
+        assert.equal(caret.column, 4);
+        assert.deepEqual(await studentHighlights(), []);
+        const caretMarker = await f.student.evaluate(() => {
+            const d = editor.getModel().getAllDecorations().find(d => d.options.afterContentClassName === 'live-share-teacher-cursor');
+            return d && { line: d.range.endLineNumber, column: d.range.endColumn, empty: d.range.isEmpty() };
+        });
+        assert.deepEqual(caretMarker, { line: 1, column: 4, empty: true });
+
+        // A learner may insert at the teacher's last known position before either next cursor packet arrives.
+        await f.student.evaluate(pos => { editor.focus(); editor.setPosition(pos); }, caret);
+        await f.student.keyboard.insertText('XYZ');
+        await f.student.evaluate(() => editor.render(true));
+        assert.deepEqual(await studentHighlights(), [], 'a collapsed remote caret must never grow into a colored text range');
+        await f.flush();
+        assert.equal(await f.teacher.evaluate(() => sharedEditor().getValue()), await f.student.evaluate(() => editor.getValue()));
+
+        await f.teacher.keyboard.insertText('T');
+        await f.teacher.waitForFunction(() => outbox.some(message => message.type === 'edit:update'));
+        const update = await f.teacher.evaluate(() => outbox.splice(outbox.findIndex(message => message.type === 'edit:update'), 1)[0]);
+        // The editor change and the later cursor message travel separately.
+        await f.student.evaluate(message => controller.receive(message), update);
+        assert.match(await f.student.evaluate(() => editor.getValue()), /T/);
+        assert.deepEqual(await studentHighlights(), []);
+        await f.flush();
+        const nativeSelection = await f.student.evaluate(() => editor.getSelection().toString());
+        await f.teacher.keyboard.press('Shift+ArrowLeft');
+        await f.flush();
+        await f.student.locator(`${boxSelector}:visible`).waitFor();
+        assert.equal(await f.student.evaluate(() => editor.getSelection().toString()), nativeSelection);
+        await f.teacher.keyboard.press('ArrowRight');
+        await f.flush();
+        assert.equal(await f.student.locator(`${boxSelector}:visible`).count(), 0);
+        assert.deepEqual(await studentHighlights(), []);
+        assert.deepEqual(f.errors, []);
+    } finally { await f.close(); }
+});
+
+it('concurrent inserts at both edges leave the deliberately selected code intact in either drag direction', { timeout: 30000 }, async () => {
+    const f = await peers();
+    try {
+        for (const [line, word, reverse] of [[1, 'alpha', false], [2, 'beta', true]]) {
+            const end = word.length + 1;
+            await f.teacher.evaluate(({ line, end, reverse }) => {
+                sharedEditor().focus();
+                sharedEditor().setSelection(new monaco.Selection(line, reverse ? end : 1, line, reverse ? 1 : end));
+            }, { line, end, reverse });
+            await f.flush();
+            await f.student.locator(`${boxSelector}:visible`).waitFor();
+            const remoteHead = await f.student.evaluate(() => editor.getModel().getAllDecorations()
+                .find(d => d.options.afterContentClassName === 'live-share-teacher-cursor').range.endColumn);
+            assert.equal(remoteHead, reverse ? 1 : end, 'the learner sees the caret at the active end of a reverse selection too');
+            for (const [column, text] of [[end, 'R'], [1, 'L']]) {
+                await f.student.evaluate(({ line, column }) => { editor.focus(); editor.setPosition({ lineNumber: line, column }); }, { line, column });
+                await f.student.keyboard.insertText(text);
+                await f.flush();
+                const native = await f.teacher.evaluate(() => sharedEditor().getModel().getValueInRange(sharedEditor().getSelection()));
+                assert.equal(native, word, 'remote inserts at the edges stay outside the teacher’s original selection');
+                const painted = await f.student.evaluate(() => {
+                    const model = editor.getModel();
+                    return model.getAllDecorations().filter(d => d.options.className?.includes('live-share-teacher-focus-region'))
+                        .map(d => model.getValueInRange(d.range));
+                });
+                assert.deepEqual(painted, [word], 'the learner sees the same selected letters as the teacher');
+            }
+        }
         assert.deepEqual(f.errors, []);
     } finally { await f.close(); }
 });
