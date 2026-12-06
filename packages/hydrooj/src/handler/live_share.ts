@@ -13,7 +13,7 @@ import { PERM, PRIV } from '../model/builtin';
 import * as share from '../model/live_share';
 import domain from '../model/domain';
 import { switchDirection } from '../model/live_share_switch';
-import { boardExpiry, boardImage, boardPresentation, BoardPresenter, boardState, editBoard, setBoardPresentation } from '../model/share_board';
+import { boardExpiry, boardImage, boardPresentation, BoardPresenter, boardState, desktopBoardPresentation, editBoard, setBoardPresentation } from '../model/share_board';
 import * as broadcast from '../model/teacher_broadcast';
 import token from '../model/token';
 import workspace from '../model/workspace';
@@ -765,6 +765,7 @@ export class BoardCompanionConnectionHandler extends BoardConnection {
     private announced = '';
     private refreshing = false;
     private roomCache: BoardRoom;
+    private desktopPresentationId: string | null = null;
     private checkedAt = 0;
     private previewTokens = 3;
     private previewUpdated = Date.now();
@@ -775,11 +776,11 @@ export class BoardCompanionConnectionHandler extends BoardConnection {
         checkShareOrigin(this.request.headers.origin, this.request.host);
         await this.limitRate('board_companion_connect', 60, 60);
         if (!await canUseBoardCompanion(this)) throw new LiveShareError('FORBIDDEN', '此入口仅供老师使用。');
-        await this.refresh(true);
+        await this.refresh(true, true);
         this.ctx.interval(() => {
             if (this.refreshing || this.disposed) return;
             this.refreshing = true;
-            this.queue = this.queue.then(() => this.refresh(false)).catch(error => this.handleRefreshError(error))
+            this.queue = this.queue.then(() => this.refresh(false, !this.joined)).catch(error => this.handleRefreshError(error))
                 .finally(() => { this.refreshing = false; });
         }, 4000);
     }
@@ -815,7 +816,9 @@ export class BoardCompanionConnectionHandler extends BoardConnection {
             if (retrySwitch) return this.lookup(false);
             // A live occupancy for the same board is still the authority. An unresolved
             // transport must not clear consent or permit any edits to the previous one.
-            if (slot.roomId === this.joined) throw new LiveShareError('STALE_SESSION', '正在切换演示板连接。');
+            if (slot.roomId === this.joined || (this.roomCache && slot.roomId === share.connectionKey(this.roomCache))) {
+                throw new LiveShareError('STALE_SESSION', '正在切换演示板连接。');
+            }
             return null;
         }
         if ((room.mode && room.mode !== 'assist') || share.connectionKey(room) !== slot.roomId) return null;
@@ -827,9 +830,14 @@ export class BoardCompanionConnectionHandler extends BoardConnection {
         return room;
     }
 
-    private async refresh(announce: boolean) {
+    private async refresh(announce: boolean, checkPresentation = false) {
         const room = await this.lookup();
         if (this.disposed) return;
+        if (!room) this.desktopPresentationId = null;
+        else if (checkPresentation || !this.roomCache || share.connectionKey(this.roomCache) !== share.connectionKey(room)) {
+            this.desktopPresentationId = await desktopBoardPresentation(share.connectionKey(room));
+            if (this.disposed) return;
+        }
         this.roomCache = room;
         this.checkedAt = Date.now();
         // Short transport changes retain consent only for the same logical board.
@@ -840,7 +848,8 @@ export class BoardCompanionConnectionHandler extends BoardConnection {
 
     private announce(force: boolean) {
         const room = this.roomCache;
-        const state = { type: 'companion:status', room: room ? { sessionId: room._id, connectionId: share.connectionKey(room) } : null,
+        const state = { type: 'companion:status', room: room ? { sessionId: room._id, connectionId: share.connectionKey(room),
+            desktopPresentationId: this.desktopPresentationId } : null,
             joined: !!this.joined };
         const key = JSON.stringify(state);
         if (force || key !== this.announced) { this.announced = key; this.send(state); }
@@ -870,7 +879,7 @@ export class BoardCompanionConnectionHandler extends BoardConnection {
             this.presentation = null; this.joined = ''; this.announce(true); return;
         }
         if (payload.type === 'companion:join') {
-            await this.refresh(false);
+            await this.refresh(false, true);
             if (this.disposed || !this.roomCache || share.connectionKey(this.roomCache) !== payload.connectionId) {
                 this.announce(true); return;
             }
@@ -901,9 +910,11 @@ export class BoardCompanionConnectionHandler extends BoardConnection {
     async onBoardEvent({ uid, message }: share.ShareEvent) {
         if (this.disposed || uid !== this.user._id) return;
         const starts = ['started', 'broadcast:started'].includes(message.type) && message.sessionId !== this.roomCache?._id;
-        const ends = message.type === 'connection:ended' && message.connectionId === this.joined;
-        if (starts || ends) {
-            this.queue = this.queue.then(() => this.refresh(false)).catch(error => this.handleRefreshError(error));
+        const ends = message.type === 'connection:ended' && this.roomCache && message.connectionId === share.connectionKey(this.roomCache);
+        const presentation = message.type === 'board:presentation';
+        if (starts || ends || (presentation && !this.joined)) {
+            // An idle tablet may discover its teacher's desktop presentation, but board content still requires a join.
+            this.queue = this.queue.then(() => this.refresh(false, true)).catch(error => this.handleRefreshError(error));
             await this.queue;
             return;
         }
@@ -915,7 +926,7 @@ export class BoardCompanionConnectionHandler extends BoardConnection {
         const send = async () => {
             if (this.disposed || this.joined !== message.connectionId) return;
             if (message.type !== 'board:preview' || Date.now() - this.checkedAt >= 900
-                || this.roomCache?._id !== message.sessionId) await this.refresh(false);
+                || this.roomCache?._id !== message.sessionId) await this.refresh(false, presentation);
             if (this.disposed || this.joined !== message.connectionId || this.roomCache?._id !== message.sessionId) return;
             if (this.conn.bufferedAmount > 2 * 1024 * 1024) { this.stopUnavailable(); return; }
             this.send(message);

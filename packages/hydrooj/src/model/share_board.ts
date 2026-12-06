@@ -34,6 +34,11 @@ export async function boardPresentation(id: string) {
     return presentationState(await boards.findOne({ _id: id }, { projection: presentationProjection }));
 }
 
+export async function desktopBoardPresentation(id: string) {
+    const board = await boards.findOne({ _id: id }, { projection: { 'presenters.primary': 1 } });
+    return board?.presenters?.primary || null;
+}
+
 export async function setBoardPresentation(id: string, presenter: BoardPresenter, presentationId: string, open: boolean) {
     if (open) await ensureBoard(id);
     const field = `presenters.${presenter}`;

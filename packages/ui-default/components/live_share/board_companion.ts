@@ -1,8 +1,11 @@
 import { createShareWhiteboard } from './whiteboard_session';
 import type { createPersonalWhiteboard } from './whiteboard';
 
-interface BoardRoom { sessionId: string; connectionId: string }
-interface Choice { login: string; idleSeen?: boolean; roomSeen?: string; accepted?: string; inBoard?: boolean }
+interface BoardRoom { sessionId: string; connectionId: string; desktopPresentationId?: string | null }
+interface Choice {
+  login: string; idleSeen?: boolean; roomSeen?: string; accepted?: string; inBoard?: boolean;
+  followingDesktop?: 'joining' | 'joined'; lastDesktopOpen?: string;
+}
 let installation: { uid: number; login: string; dispose(): void } | undefined;
 const randomId = () => Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, '0')).join('');
 const validId = (value: unknown) => typeof value === 'string' && /^[a-zA-Z0-9_-]{8,96}$/.test(value);
@@ -58,6 +61,8 @@ export function installBoardCompanion(endpoint: string, uid: number, login: stri
   let shared: ReturnType<typeof createShareWhiteboard> | undefined;
   let personal: ReturnType<typeof createPersonalWhiteboard> | undefined;
   let openingPersonal = false;
+  let confirmed = '';
+  let attaching = '';
   let problem = '';
   const localFallback = window.setTimeout(() => {
     initialized = true; refresh();
@@ -80,7 +85,7 @@ export function installBoardCompanion(endpoint: string, uid: number, login: stri
     reopen.textContent = waiting ? '正在连接课堂演示板…' : room ? (problem && personal ? '重新连接课堂演示板' : '进入课堂演示板') : '打开演示板';
     if (choice.inBoard) {
       closeInvite();
-      if (personal || shared?.isVisible()) {
+      if ((personal && !personal.element.hidden) || shared?.isVisible()) {
         if (standby.open) standby.close();
       } else {
         standbyMessage.textContent = problem || (choice.accepted ? '正在连接课堂演示板…' : '正在打开个人演示板…');
@@ -104,7 +109,7 @@ export function installBoardCompanion(endpoint: string, uid: number, login: stri
   }
   function leaveShared() {
     clearTimeout(joinTimeout);
-    choice.accepted = ''; requested = ''; rememberView();
+    choice.accepted = ''; choice.followingDesktop = undefined; requested = ''; confirmed = ''; rememberView();
     if (shared) { shared.withdrawPresentation(); shared.destroy(); shared = undefined; }
     send({ type: 'companion:leave' });
   }
@@ -138,11 +143,18 @@ export function installBoardCompanion(endpoint: string, uid: number, login: stri
     } catch {
       if (disposed) return;
       problem = '演示板未能打开，请再试一次。';
-    } finally { openingPersonal = false; if (!disposed) refresh(); }
+    } finally {
+      openingPersonal = false;
+      if (!disposed) { followDesktop(); refresh(); }
+    }
   }
-  function join() {
+  function join(followDesktop = false) {
     if (!room) { void openPersonal(); return; }
     problem = '';
+    if (choice.accepted !== room.connectionId) {
+      choice.followingDesktop = followDesktop ? 'joining' : undefined;
+      if (followDesktop) choice.lastDesktopOpen = room.connectionId + ':' + room.desktopPresentationId;
+    }
     choice.inBoard = true; choice.accepted = room.connectionId; save();
     if (!requested) {
       if (send({ type: 'companion:join', connectionId: room.connectionId })) requested = room.connectionId;
@@ -153,10 +165,38 @@ export function installBoardCompanion(endpoint: string, uid: number, login: stri
   }
   function joinFailed(message: string) {
     clearTimeout(joinTimeout);
-    requested = ''; choice.accepted = ''; choice.roomSeen = ''; save();
+    requested = ''; confirmed = ''; choice.accepted = ''; choice.followingDesktop = undefined; choice.roomSeen = ''; save();
     shared?.destroy(); shared = undefined; problem = message;
     send({ type: 'companion:leave' });
-    if (choice.inBoard && !personal) void openPersonal();
+    if (choice.inBoard && (!personal || personal.element.hidden)) void openPersonal();
+    refresh();
+  }
+  function followDesktop() {
+    if (!choice.inBoard || choice.accepted || !room || !validId(room.desktopPresentationId) || primaryRoom()
+      || choice.lastDesktopOpen === room.connectionId + ':' + room.desktopPresentationId) return;
+    join(true);
+  }
+  async function enterConfirmedRoom(connection: string) {
+    if (!shared) {
+      if (attaching === connection) return;
+      attaching = connection;
+      try {
+        // Finish the private stroke, composition or paste in its original board before changing the writing surface.
+        await personal?.whenIdle();
+        if (disposed || paused || confirmed !== connection || choice.accepted !== connection
+          || room?.connectionId !== connection || primaryRoom()) return;
+        if (choice.followingDesktop === 'joining' && !room.desktopPresentationId) {
+          leaveShared(); if (!personal || personal.element.hidden) void openPersonal(); return;
+        }
+        personal?.close();
+        shared = createShareWhiteboard(send, randomId, { companion: true, followDesktop: !!choice.followingDesktop, onClose: exitBoard,
+          onOpenError: () => joinFailed('课堂演示板未能打开，请再试一次。') });
+        if (choice.followingDesktop) choice.followingDesktop = 'joined';
+        rememberView();
+      } finally { if (attaching === connection) attaching = ''; refresh(); }
+    }
+    shared.bind(room, true);
+    if (!shared.isOpen()) await shared.open();
     refresh();
   }
   function status(next: BoardRoom | null, joined: boolean) {
@@ -166,22 +206,17 @@ export function installBoardCompanion(endpoint: string, uid: number, login: stri
       shared?.destroy(); shared = undefined; requested = ''; problem = '';
     }
     room = next;
-    if (choice.accepted && choice.accepted !== room?.connectionId) { choice.accepted = ''; save(); }
+    confirmed = joined && room ? room.connectionId : '';
+    if (choice.accepted && choice.accepted !== room?.connectionId) { choice.accepted = ''; choice.followingDesktop = undefined; save(); }
     if (room && choice.accepted === room.connectionId && !primaryRoom()) {
-      if (!joined) { if (!requested) join(); }
+      if (!joined) { if (!requested) join(!!choice.followingDesktop); }
       else {
         clearTimeout(joinTimeout); requested = '';
-        if (!shared) {
-          closePersonal();
-          shared = createShareWhiteboard(send, randomId, { companion: true, onClose: exitBoard,
-            onOpenError: () => joinFailed('课堂演示板未能打开，请再试一次。') });
-          rememberView();
-        }
-        shared.bind(room, true);
-        if (!shared.isOpen()) void shared.open().then(refresh);
+        void enterConfirmedRoom(room.connectionId);
       }
     } else if (joined) send({ type: 'companion:leave' });
-    if (choice.inBoard && !choice.accepted && !shared && !personal) void openPersonal();
+    followDesktop();
+    if (choice.inBoard && !choice.accepted && !shared && (!personal || personal.element.hidden)) void openPersonal();
     refresh();
   }
 
@@ -202,19 +237,19 @@ export function installBoardCompanion(endpoint: string, uid: number, login: stri
     };
     ws.onclose = event => {
       if (socket !== ws || disposed) return;
-      socket = null; clearTimeout(joinTimeout); requested = ''; shared?.bind(room, false);
+      socket = null; clearTimeout(joinTimeout); requested = ''; confirmed = ''; shared?.bind(room, false);
       if (event.code === 4003 || event.code === 1008) { dispose(); return; }
       if (!paused) retry = window.setTimeout(connect, Math.min(15000, 800 * 2 ** Math.min(attempts++, 5)));
       refresh();
     };
   }
   function suspend() {
-    paused = true; clearTimeout(retry); clearTimeout(joinTimeout); const old = socket; socket = null; requested = '';
+    paused = true; clearTimeout(retry); clearTimeout(joinTimeout); const old = socket; socket = null; requested = ''; confirmed = '';
     shared?.bind(room, false); old?.close(); closeInvite(); reopen.hidden = true;
   }
   function wake() { if (!document.hidden && !disposed) { paused = false; connect(); refresh(); } }
   function onShow(e: PageTransitionEvent) {
-    if (e.persisted && choice.inBoard) personal?.open();
+    if (e.persisted && choice.inBoard && !choice.accepted) personal?.open();
     wake();
   }
   function primaryChanged() {
@@ -226,9 +261,9 @@ export function installBoardCompanion(endpoint: string, uid: number, login: stri
   }
   const onPersonal = (event: Event) => { event.preventDefault(); void openPersonal(); };
   invite.querySelector('[data-board-companion-dismiss]')!.addEventListener('click', dismiss);
-  accept.addEventListener('click', join);
+  accept.addEventListener('click', () => join());
   invite.addEventListener('cancel', event => { event.preventDefault(); dismiss(); });
-  reopen.addEventListener('click', join);
+  reopen.addEventListener('click', () => join());
   standby.querySelector('[data-pad-exit]')!.addEventListener('click', exitBoard);
   standbyPersonal.addEventListener('click', () => { void openPersonal(); });
   standby.addEventListener('cancel', e => { e.preventDefault(); });

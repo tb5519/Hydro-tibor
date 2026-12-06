@@ -7,7 +7,7 @@ interface Presentation { presentationId: string; open: boolean }
 
 /** Board content and teacher presentations follow the logical connection across direction changes. */
 export function createShareWhiteboard(send: (message: any) => boolean, randomId: () => string,
-  options: { companion?: boolean; onClose?: () => void; onOpenError?: () => void } = {}) {
+  options: { companion?: boolean; followDesktop?: boolean; onClose?: () => void; onOpenError?: () => void } = {}) {
   const launch = document.createElement('button');
   launch.type = 'button'; launch.className = 'share-whiteboard-launch';
   launch.dataset.shareWhiteboardLaunch = ''; launch.dataset.liveSharePrivate = '';
@@ -184,7 +184,7 @@ export function createShareWhiteboard(send: (message: any) => boolean, randomId:
         document.body.append(editor.element);
       }
       launch.hidden = true; editor.open(); failedImages.clear(); showItems(); status(); sync();
-      if (teacher && !presenting) publishPresentation(randomId(), true);
+      if (teacher && !options.followDesktop && !presenting) publishPresentation(randomId(), true);
     } catch {
       if (attempt !== importAttempt) return;
       if (options.onOpenError) { options.onOpenError(); return; }
@@ -209,7 +209,7 @@ export function createShareWhiteboard(send: (message: any) => boolean, randomId:
     const key = next && (next.connectionId || next.sessionId);
     if (key && key !== connection) {
       reset(); connection = key; teacher = isTeacher;
-      if (teacher) restorePresentation();
+      if (teacher && !options.followDesktop) restorePresentation();
     }
     if (room?.sessionId === next?.sessionId && online === connected) return;
     const wasAttached = !!room;

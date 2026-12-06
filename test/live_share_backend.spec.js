@@ -2027,6 +2027,44 @@ describe('shared lesson board', () => {
         assert.equal(await model.boards.countDocuments({ _id: sessionId }), 0);
     });
 
+    it('pushes desktop opening and closing to the same teacher’s private tablets, with no shared content before joining', async () => {
+        const owner = tablet(2), other = tablet(3);
+        await owner.instance.prepare(); await other.instance.prepare();
+        const { teacher, sessionId } = await start(true);
+        assert.equal(owner.sent.at(-1).room.desktopPresentationId, null);
+        const pad = tablet(2); await pad.instance.prepare();
+        await pad.instance.message({ type: 'companion:join', connectionId: sessionId });
+        const present = (instance, presentationId, open, transport = sessionId) => instance.message({
+            type: 'board:presentation', sessionId: transport, open, presentationId,
+        });
+        await present(pad.instance, 'other-tablet-open', true); await settle();
+        assert.equal(owner.sent.at(-1).room.desktopPresentationId, null);
+        await present(teacher.instance, 'primary-teacher-open', true); await settle();
+        const event = owner.sent.at(-1);
+        assert.equal(event.room.desktopPresentationId, 'primary-teacher-open');
+        assert.equal(event.room.connectionId, sessionId); assert.equal(event.joined, false);
+        const late = tablet(2); await late.instance.prepare();
+        assert.equal(late.sent.at(-1).room.desktopPresentationId, 'primary-teacher-open');
+        // A tablet can receive a desktop invitation while the new direction is still being installed.
+        await model.occupancy.updateOne({ _id: 2 }, { $set: { transportId: 'direction-being-installed' } });
+        await late.tick();
+        assert.equal(late.sent.at(-1).room.desktopPresentationId, 'primary-teacher-open');
+        await model.occupancy.updateOne({ _id: 2 }, { $set: { transportId: sessionId } });
+        await pad.instance.message({ type: 'board:edit', sessionId, requestId: 'private-test-edit', base: 0, item: item('class-only-item') });
+        await settle();
+        assert.ok(owner.sent.every(message => message.type === 'companion:status'));
+        assert.ok(other.sent.every(message => message.type === 'companion:status' && message.room === null));
+        await teacher.instance.message({ type: 'switch', sessionId, mode: 'assist', studentUid: 10, requestId: 'auto-tablet-follow-assist' });
+        await settle();
+        const next = teacher.sent.find(m => m.type === 'switch:ready').sessionId;
+        assert.equal(owner.sent.at(-1).room.sessionId, next);
+        assert.equal(owner.sent.at(-1).room.desktopPresentationId, 'primary-teacher-open');
+        await present(teacher.instance, 'primary-teacher-open', false, next); await settle();
+        assert.equal(owner.sent.at(-1).room.desktopPresentationId, null, 'the other tablet cannot keep the desktop marked open');
+        await teacher.instance.message({ type: 'stop', sessionId: next }); await settle();
+        assert.equal(owner.sent.at(-1).room, null, 'an idle tablet sees the class end immediately');
+    });
+
     it('tracks the desktop and iPad teacher independently, including delayed closes and repeated opens', async () => {
         const { teacher, learner, sessionId } = await start();
         const pad = tablet(2); await pad.instance.prepare();
