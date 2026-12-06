@@ -118,7 +118,7 @@ async function check() {
     const reason = { at: traceTime(40), uid: pupil, role: 'student', reason: 'quality',
         evidence: { trigger: 'audio-intermittent', lossPct: 18, jitterMs: 110, badMs: 8000, windowMs: 24000 },
         diagnostics: { at: traceTime(40),
-            teacher: { at: traceTime(40), audioSendKbps: 39, rttMs: 91,
+            teacher: { at: traceTime(40), audioSendKbps: 39, rttMs: 91, recentMinRttMs: 31, pathProtocol: 'udp',
                 teacherScreen: { mode: 'detail', kbps: 1094 }, studentScreen: { mode: 'preview', kbps: 72 } },
             student: { at: traceTime(40), rttMs: 130, teacherScreen: { mode: 'detail', kbps: 980 } } } };
     await rooms.insertMany([{ ...traceRoom, _id: 'test-switched', avFallback: reason }, { ...traceRoom, _id: 'test-sampled' },
@@ -139,7 +139,8 @@ async function check() {
         { ...screenEvent, _id: 'screen-single', lessonId: 'test-switched', screenId: 'share-live', at: traceTime(39) },
         { ...screenEvent, _id: 'screen-teacher', lessonId: 'screens-only', screenId: 'teacher-share', at: traceTime(32) },
         { ...screenEvent, _id: 'screen-student', lessonId: 'screens-only', screenId: 'student-share', publisher: 'student',
-            role: 'teacher', uid: teaching, at: traceTime(32), reason: 'connect-timeout' },
+            role: 'teacher', uid: teaching, at: traceTime(32), reason: 'connect-timeout',
+            setup: { stage: 'checking-path', elapsedMs: 12005, localCandidates: 'mapped', remoteCandidates: 'host' } },
         { ...screenEvent, _id: 'screen-outside-day', lessonId: 'screens-only', screenId: 'later-share', at: traceTime(1500) },
     ]);
     const issues = pageDoc(status(await asOwner.get(target).query(traceRange), 200));
@@ -163,6 +164,7 @@ async function check() {
     assert.match(endpoints.textContent, /发送老师屏幕（高清直连）1094 kbps · 接收学员屏幕（直连小窗）72 kbps/);
     assert.match(endpoints.textContent, /语音发送 未测得 · 往返延迟 130 毫秒/);
     assert.match(endpoints.textContent, /接收老师屏幕（高清直连）980 kbps/);
+    assert.match(endpoints.textContent, /同一路径近一分钟最低 31 毫秒 · UDP/);
     assert.match(detail.querySelectorAll('.pu-checkpoints li')[1].textContent, /老师屏幕切换腾讯/);
     const next = await follow(detail, '下一页记录');
     assert.equal(next.querySelectorAll('.pu-checkpoints li').length, 3);
@@ -175,6 +177,7 @@ async function check() {
     assert.equal(screenList.children.length, 2);
     assert.match(screenList.textContent, /10:32:00老师屏幕切换腾讯 · 老师 → 学员 · 持续丢包影响屏幕画面 · 学员端上报 · 异常 12 秒 · 丢包率 24% · 抖动 170 毫秒/);
     assert.match(screenList.textContent, /发送端采集 1920×1080 · 发送端编码 1280×720 · 接收端解码 8 帧.秒 · 发送端往返延迟 430 毫秒 · 发送端报告编码受带宽限制/);
+    assert.match(screenList.textContent, /双方已交换连接信息，正在检查网络路径 · 本端已发现映射地址 · 对端仅见本机候选地址/);
     assert.match(screenList.textContent, /10:32:00学员屏幕切换腾讯 · 学员 → 老师 · 屏幕直连建立超时 · 老师端上报/);
     const sampled = await follow(issues.querySelector('#pu-lesson-test-sampled'), '查看详情');
     assert.match(sampled.querySelector('.pu-checkpoints li').textContent, /学员 → 老师 · 抖动峰值 88 毫秒/);

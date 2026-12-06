@@ -7,6 +7,7 @@ const path = require('node:path');
 const { it } = require('node:test');
 const { buildSync } = require('esbuild');
 const { chromium, webkit } = require('playwright');
+const dropInitialIce = require('./helpers/drop_initial_ice');
 
 const script = buildSync({
     entryPoints: [path.resolve(__dirname, '../packages/ui-default/components/lesson/direct.ts')],
@@ -30,12 +31,21 @@ async function startPeer(teacher) {
     const output = audio.createMediaStreamDestination(); oscillator.connect(output); oscillator.start();
     const video = document.querySelector('video');
     window.diagnostics = { fallback: [], quality: [], states: [], audio: null };
+    const NativePeer = window.RTCPeerConnection;
+    window.RTCPeerConnection = class extends NativePeer {
+        constructor(config) { super(config); window.classPeer = this; }
+    };
     window.engine = Direct.createLessonDirect({
-        teacher, iceServers: [], diagnostics: true,
-        send(signal) { void window.deliver(signal); return true; },
+        teacher, iceServers: [], diagnostics: true, pathDiagnostics: true, voiceProtection: true,
+        send(signal) {
+            window.attempt = signal.attempt; window.remoteId = signal.targetStreamId;
+            void window.deliver(signal); return true;
+        },
         onConnection(state) { diagnostics.states.push(state); },
         onQuality(evidence) { diagnostics.quality.push({ trigger: evidence.trigger, sample: engine.diagnosticSample() }); },
-        onFallback(reason, evidence) { diagnostics.fallback.push({ reason, trigger: evidence?.trigger, sample: engine.diagnosticSample() }); },
+        onFallback(reason, evidence) {
+            diagnostics.fallback.push({ reason, trigger: evidence?.trigger, setup: evidence?.setup, sample: engine.diagnosticSample() });
+        },
         onRemoteTrack(kind, track) {
             if (kind === 'audio') diagnostics.audio = track;
             else {
@@ -98,7 +108,9 @@ async function lossyPath(t, mode) {
 }
 
 async function paired(t, withWebKit, lossMode) {
-    const link = lossMode ? await lossyPath(t, lossMode) : null;
+    const missingIce = ['initial-ice', 'unreachable'].includes(lossMode)
+        ? dropInitialIce(lossMode === 'unreachable' ? Infinity : undefined) : null;
+    const link = lossMode && !missingIce ? await lossyPath(t, lossMode) : null;
     const server = http.createServer((req, res) => {
         if (req.url === '/direct.js') { res.writeHead(200, { 'Content-Type': 'text/javascript' }); res.end(script); }
         else {
@@ -127,7 +139,9 @@ async function paired(t, withWebKit, lossMode) {
         page.on('pageerror', e => errors.push(String(e)));
         await page.exposeFunction('deliver', msg => {
             if (msg.targetStreamId !== ids[1 - i] || pages[1 - i].isClosed()) return;
-            const delivered = link ? link.rewrite(i, msg) : msg;
+            let delivered = msg;
+            if (missingIce) delivered = missingIce.deliver(i, msg);
+            if (link) delivered = link.rewrite(i, msg);
             if (delivered) return pages[1 - i].evaluate(packet => window.engine?.receive(packet), { ...delivered, streamId: ids[i] });
         });
         await page.goto(url);
@@ -140,6 +154,20 @@ async function paired(t, withWebKit, lossMode) {
     }
     await pages[1].evaluate(id => engine.setPeer(id), ids[0]);
     await pages[0].evaluate(id => engine.setPeer(id), ids[1]);
+    if (lossMode === 'unreachable') {
+        for (const page of pages) {
+            await page.waitForFunction(() => diagnostics.fallback.length, null, { timeout: 16000 });
+            const [failure] = await page.evaluate(() => diagnostics.fallback);
+            assert.equal(failure.trigger, 'connect-timeout');
+            assert.equal(failure.setup.stage, 'checking-path');
+            assert.equal(failure.setup.remoteCandidates, 'none');
+            assert(failure.setup.elapsedMs >= 12000 && failure.setup.elapsedMs < 14500);
+            assert.deepEqual(Object.keys(failure.setup).sort(), ['elapsedMs', 'localCandidates', 'remoteCandidates', 'stage']);
+            await page.evaluate(() => engine.dispose());
+        }
+        assert.deepEqual(errors, []);
+        return;
+    }
     await Promise.all(pages.map(page => page.waitForFunction(() => playback(), null, { timeout: 16000 })));
     const colors = await Promise.all(pages.map(page => page.evaluate(() => playback())));
     assert(colors[0][2] > colors[0][0] + 50, 'teacher actually decoded the blue student frames');
@@ -175,6 +203,17 @@ async function paired(t, withWebKit, lossMode) {
         await Promise.all(pages.map(page => page.evaluate(() => engine.dispose())));
         return;
     }
+    const cameraBudgets = await Promise.all(pages.map(page => page.evaluate(() => {
+        window.cameraEncoding = () => classPeer.getSenders().find(s => s.track?.kind === 'video').getParameters().encodings[0];
+        const before = cameraEncoding().maxBitrate;
+        engine.receive({ kind: 'media', attempt, streamId: remoteId, targetStreamId: 'self',
+            audio: true, video: true, protectVoice: true });
+        return before ?? null;
+    })));
+    await Promise.all(pages.map(page => page.waitForFunction(() => cameraEncoding().maxBitrate === 220000, null, { timeout: 3500 })));
+    await Promise.all(pages.map((page, i) => page.waitForFunction(original =>
+        (cameraEncoding().maxBitrate ?? null) === original && playback(), cameraBudgets[i], { timeout: 18000 })));
+    t.diagnostic('Microphone and camera remained attached while both video senders applied and restored their voice-protection budgets.');
     // A signaling reconnect replaces both stream identities. Packets in flight for the former pair must be ignored.
     await Promise.all(pages.map(page => page.evaluate(() => engine.setPeer(null))));
     ids[0] += '-rejoin'; ids[1] += '-rejoin';
@@ -186,15 +225,25 @@ async function paired(t, withWebKit, lossMode) {
         assert.deepEqual(await page.evaluate(() => diagnostics.fallback), []);
         await page.evaluate(() => engine.dispose());
     }
+    if (missingIce) {
+        assert.equal(missingIce.attempts.size, 2);
+        for (const attempt of missingIce.attempts.values()) {
+            assert(attempt.replayed.size > 0, 'an initially lost address was delivered again in this connection');
+        }
+    }
     assert.deepEqual(errors, []);
 }
 
 it('both classroom roles decode the opposite camera and receive audio after reconnecting with fresh owners', t => paired(t, false));
+it('both calls still exchange media when the initial ICE candidates are lost on join and rejoin',
+    t => paired(t, process.env.LESSON_MAC_BROWSERS === '1', 'initial-ice'));
 if (process.env.LESSON_MAC_BROWSERS === '1') {
     it('a Mac WebKit learner exchanges audio and video with Chromium across a signaling reconnect', t => paired(t, true));
 }
 
 if (process.env.LESSON_RTC_PACKET_LOSS === '1') {
+    it('an unreachable direct route still triggers the original timeout with a redacted reason on both ends',
+        t => paired(t, false, 'unreachable'));
     it('sustained 72% datagram loss in an established browser call requests a room-wide fallback', t => paired(t, false, 'severe'));
     it('one-way intermittent datagram loss in a browser voice lesson is reported by the affected learner', t => paired(t, false, 'one-way'));
 }

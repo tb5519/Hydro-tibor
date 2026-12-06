@@ -145,24 +145,40 @@ const screenDimensionKeys = ['width', 'height', 'captureWidth', 'captureHeight']
 const screenMetricBounds = { width: 16384, height: 16384, captureWidth: 16384, captureHeight: 16384,
     rttMs: 60000, fps: 240, lossPct: 100, jitterMs: 60000, badMs: 30000 };
 const screenLimitReasons = ['none', 'cpu', 'bandwidth', 'other'] as const;
-export type ScreenDiagnostics = Partial<Record<keyof typeof screenMetricBounds, number>> & { limitation?: typeof screenLimitReasons[number] };
+const setupStages = ['waiting-offer', 'making-offer', 'waiting-answer', 'making-answer', 'checking-path', 'securing-path'] as const;
+const candidateScopes = ['none', 'host', 'mapped'] as const;
+export interface DirectSetupEvidence {
+    stage: typeof setupStages[number];
+    localCandidates: typeof candidateScopes[number];
+    remoteCandidates: typeof candidateScopes[number];
+    elapsedMs: number;
+}
+function validSetup(v: any) {
+    return v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length === 4
+        && setupStages.includes(v.stage) && candidateScopes.includes(v.localCandidates) && candidateScopes.includes(v.remoteCandidates)
+        && boundedInteger(v.elapsedMs, 86400000);
+}
+export type ScreenDiagnostics = Partial<Record<keyof typeof screenMetricBounds, number>> & {
+    limitation?: typeof screenLimitReasons[number]; setup?: DirectSetupEvidence;
+};
 const progressFields = [...screenDimensionKeys, 'rttMs', 'limitation'];
-const fallbackFields = [...progressFields, 'fps', 'lossPct', 'jitterMs', 'badMs'];
+const fallbackFields = [...progressFields, 'fps', 'lossPct', 'jitterMs', 'badMs', 'setup'];
 
 function validScreenDiagnostics(value: any) {
     return Object.entries(screenMetricBounds).every(([key, maximum]) => value[key] === undefined
         || Number.isSafeInteger(value[key]) && value[key] <= maximum && value[key] >= (screenDimensionKeys.some(k => k === key) ? 1 : 0))
-        && (value.limitation === undefined || screenLimitReasons.includes(value.limitation));
+        && (value.limitation === undefined || screenLimitReasons.includes(value.limitation))
+        && (value.setup === undefined || validSetup(value.setup));
 }
 
 export function screenFallbackDiagnostics(value: ScreenDiagnostics): ScreenDiagnostics {
     return Object.fromEntries(fallbackFields.filter(key => value[key] !== undefined).map(key => [key, value[key]]));
 }
-export type LessonQualityEvidence = { trigger: typeof qualityTriggers[number] } & Partial<Record<keyof typeof metricLimits, number>>;
+export type LessonQualityEvidence = { trigger: typeof qualityTriggers[number]; setup?: DirectSetupEvidence } & Partial<Record<keyof typeof metricLimits, number>>;
 const diagnosticScreenModes = ['off', 'pending', 'preview', 'detail', 'trtc', 'snapshot'] as const;
 type DiagnosticScreen = { mode: typeof diagnosticScreenModes[number], kbps?: number };
 interface EndpointMetrics {
-    audioSendKbps?: number; rttMs?: number;
+    audioSendKbps?: number; rttMs?: number; recentMinRttMs?: number; pathProtocol?: 'udp' | 'tcp';
     teacherScreen?: DiagnosticScreen; studentScreen?: DiagnosticScreen;
 }
 export type LessonEndpointReport = EndpointMetrics & { targetStreamId: string, ageMs: number };
@@ -186,29 +202,33 @@ function validDiagnosticScreen(s: any) {
 
 function validEndpointReport(v: any) {
     return v && typeof v === 'object' && !Array.isArray(v) && lessonId(v.targetStreamId) && boundedInteger(v.ageMs, 15000)
-        && Object.keys(v).every(k => ['targetStreamId', 'ageMs', 'audioSendKbps', 'rttMs', 'teacherScreen', 'studentScreen'].includes(k))
+        && Object.keys(v).every(k => ['targetStreamId', 'ageMs', 'audioSendKbps', 'rttMs', 'recentMinRttMs', 'pathProtocol', 'teacherScreen', 'studentScreen'].includes(k))
         && [v.audioSendKbps, v.rttMs, v.teacherScreen, v.studentScreen].some(item => item !== undefined)
         && (v.audioSendKbps === undefined || boundedInteger(v.audioSendKbps, 1000000))
         && (v.rttMs === undefined || boundedInteger(v.rttMs, 60000))
+        && (v.recentMinRttMs === undefined || boundedInteger(v.recentMinRttMs, 60000) && v.recentMinRttMs <= v.rttMs)
+        && (v.pathProtocol === undefined || ['tcp', 'udp'].includes(v.pathProtocol))
         && (v.teacherScreen === undefined || validDiagnosticScreen(v.teacherScreen))
         && (v.studentScreen === undefined || validDiagnosticScreen(v.studentScreen));
 }
 
 function validEvidence(value: any): value is LessonQualityEvidence {
     return !!value && typeof value === 'object' && !Array.isArray(value) && qualityTriggers.includes(value.trigger)
-        && Object.keys(value).every(key => key === 'trigger' || (Object.hasOwn(metricLimits, key)
+        && (value.setup === undefined || (['connect-timeout', 'negotiation-failed', 'transport-failed', 'disconnected'].includes(value.trigger) && validSetup(value.setup)))
+        && Object.keys(value).every(key => key === 'trigger' || key === 'setup' || (Object.hasOwn(metricLimits, key)
             && Number.isSafeInteger(value[key]) && value[key] >= 0 && value[key] <= metricLimits[key as keyof typeof metricLimits]))
         && !(value.badMs > value.windowMs);
 }
 
 function validAvSignal(value: any) {
     if (typeof value.attempt !== 'string' || !/^[a-zA-Z0-9_-]{1,96}$/.test(value.attempt)) return false;
-    if (value.kind !== 'media' && ('speaking' in value || 'speechCheck' in value)) return false;
+    if (value.kind !== 'media' && ('speaking' in value || 'speechCheck' in value || 'protectVoice' in value)) return false;
     if (value.kind === 'offer' || value.kind === 'answer') {
         return typeof value.sdp === 'string' && /^v=0\r?\n/.test(value.sdp) && value.sdp.length <= 65536
             && !('candidate' in value || 'audio' in value || 'video' in value);
     }
     if (value.kind === 'media') return typeof value.audio === 'boolean' && typeof value.video === 'boolean'
+        && (value.protectVoice === undefined || value.protectVoice === true)
         && (value.speaking === undefined || typeof value.speaking === 'boolean')
         && (value.speechCheck === undefined || value.speechCheck === true && value.speaking === undefined)
         && !('candidate' in value || 'sdp' in value);
@@ -245,7 +265,7 @@ export function validateLessonMessage(value: any) {
     if (!value || typeof value !== 'object' || Array.isArray(value)) invalid();
     const fields: Record<string, string[]> = {
         join: ['type', 'lessonId', 'tabId', 'trtc', 'p2p'], pulse: ['type', 'display', 'usage', 'quality', 'screenDirect', 'screenPreviewDirect', 'endpoint'],
-        'av-signal': ['type', 'lessonId', 'targetStreamId', 'attempt', 'kind', 'sdp', 'candidate', 'audio', 'video', 'speaking', 'speechCheck'],
+        'av-signal': ['type', 'lessonId', 'targetStreamId', 'attempt', 'kind', 'sdp', 'candidate', 'audio', 'video', 'speaking', 'speechCheck', 'protectVoice'],
         'av-fallback': ['type', 'lessonId', 'targetStreamId', 'reason', 'evidence', 'ageMs', 'endpoint'],
         'screen-signal': ['type', 'lessonId', 'targetStreamId', 'publisher', 'screenId', 'attempt', 'kind', 'sdp', 'candidate', 'frames', 'stressed', ...progressFields],
         'screen-fallback': ['type', 'lessonId', 'targetStreamId', 'publisher', 'screenId', 'reason', ...fallbackFields],

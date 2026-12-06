@@ -1,5 +1,5 @@
-import { candidateKey, directCandidate, stunOnly } from './direct';
-import { createRtpBitrateMeter } from './rtc_telemetry';
+import { candidateKey, createDirectPeer, directCandidate, replayDirectCandidates } from './direct';
+import { createRtpBitrateMeter, directSetupSnapshot } from './rtc_telemetry';
 
 interface ScreenSourceStats {
   width?: number;
@@ -16,10 +16,13 @@ type ScreenPayload = { kind: 'offer' | 'answer', sdp: string }
 export type ScreenDirectSignal = ScreenPayload & { attempt: string, targetStreamId: string, streamId?: string };
 export type ScreenFallbackReason = 'unsupported' | 'connect-timeout' | 'disconnected' | 'negotiation-failed'
   | 'video-missing' | 'video-loss' | 'transport-failed';
-export interface ScreenEvidence extends ScreenSourceStats { lossPct?: number, jitterMs?: number, badMs?: number, fps?: number }
+export interface ScreenEvidence extends ScreenSourceStats {
+  lossPct?: number, jitterMs?: number, badMs?: number, fps?: number, setup?: ReturnType<typeof directSetupSnapshot>
+}
 export type ScreenProfile = 'detail' | 'preview';
 interface ScreenOptions {
   publisher: boolean;
+  pathDiagnostics?: boolean;
   profile?: ScreenProfile;
   iceServers: RTCIceServer[];
   send: (signal: ScreenDirectSignal) => boolean;
@@ -152,6 +155,7 @@ export function createDirectScreen(options: ScreenOptions) {
   let started = 0;
   let connectedAt = 0;
   let lastOffer = 0;
+  let candidateReplays = 0;
   let nextSample = 0;
   let disconnectedAt: number | null = null;
   let localPressure = false;
@@ -185,6 +189,7 @@ export function createDirectScreen(options: ScreenOptions) {
     switching = true;
     const now = performance.now();
     options.onFallback(reason, {
+      ...(pc && options.pathDiagnostics && !connected && reason !== 'unsupported' && { setup: directSetupSnapshot(pc, options.publisher, now - started) }),
       ...(now - sourceAt <= 10000 && source), fps: now - receiverAt <= 6000 ? receiverFps : undefined,
       lossPct: bounded(evidence?.lossPct, 100), jitterMs: bounded(evidence?.jitterMs, 60000), badMs: bounded(evidence?.badMs, 30000),
     });
@@ -312,8 +317,10 @@ export function createDirectScreen(options: ScreenOptions) {
     if (!directCandidate(item)) return;
     const key = candidateKey(item);
     if (seen.has(key) || seen.size >= CANDIDATE_LIMIT) return;
-    seen.add(key);
-    try { await connection.addIceCandidate(item); } catch { /* Other interfaces may connect. */ }
+    try {
+      await connection.addIceCandidate(item);
+      if (connection === pc) seen.add(key);
+    } catch { /* A later replay may succeed. */ }
   }
   function receive(msg: ScreenDirectSignal) {
     const connection = pc;
@@ -460,11 +467,17 @@ export function createDirectScreen(options: ScreenOptions) {
       }
       // Receivers always verify first paint. Sender stats fields are optional on WebKit.
       if (!options.publisher && !ready && now - connectedAt >= CONNECT_MS) fail('video-missing', { badMs: CONNECT_MS });
+    } else if (!connected && now - started >= CONNECT_MS) {
+      fail('connect-timeout', { badMs: Math.round(now - started) });
     } else if (connected || down) {
       if (disconnectedAt === null) disconnectedAt = now;
       if (now - disconnectedAt >= DISCONNECT_MS) fail('disconnected', { badMs: Math.round(now - disconnectedAt) });
-    } else if (now - started >= CONNECT_MS) fail('connect-timeout', { badMs: Math.round(now - started) });
-    else if (options.publisher && description && !haveRemote && now - lastOffer >= 1500) announce();
+    } else if (options.publisher && description && !haveRemote && now - lastOffer >= 1500) {
+      announce();
+    } else if (haveRemote && description && candidates.length && candidateReplays < 2
+      && now - lastOffer >= 3000 * (candidateReplays + 1)) {
+      replayDirectCandidates(candidates, candidateReplays++, candidate => send({ kind: 'ice', candidate }));
+    }
   }
   function close() {
     const old = pc;
@@ -490,6 +503,7 @@ export function createDirectScreen(options: ScreenOptions) {
     attempt = '';
     seen.clear();
     candidates = [];
+    candidateReplays = 0;
     waiting = [];
     jobs = Promise.resolve();
     switching = false;
@@ -522,7 +536,7 @@ export function createDirectScreen(options: ScreenOptions) {
     if (!id) return;
     started = performance.now();
     try {
-      const connection = new RTCPeerConnection({ iceServers: stunOnly(options.iceServers), bundlePolicy: 'max-bundle' });
+      const connection = createDirectPeer(options.iceServers, !options.publisher);
       pc = connection;
       if (typeof connection.addTransceiver !== 'function') {
         fail('unsupported');

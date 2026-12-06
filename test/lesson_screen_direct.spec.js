@@ -125,6 +125,23 @@ test('retransmits unanswered offers, accepts duplicate offers without renegotiat
     assert.equal(r.signals.filter(s => s.kind === 'answer').length, 2);
 });
 
+test('both desktop peers replay lost ICE during startup and retain their original fallback deadline', async () => {
+    const host = { candidate: 'candidate:1 1 UDP 1 192.0.2.1 3000 typ host', sdpMid: '0' };
+    for (const publisher of [true, false]) {
+        const h = setup(publisher);
+        h.link.setPeer('peer-a'); await turn();
+        const p = h.peers[0];
+        assert.equal(p.cfg.iceCandidatePoolSize || 0, publisher ? 0 : 1);
+        h.receive({ kind: publisher ? 'answer' : 'offer', sdp }); await turn();
+        p.onicecandidate({ candidate: { toJSON: () => host } });
+        await h.tick(3000); await h.tick(3000); await h.tick(5000);
+        assert.equal(h.signals.filter(signal => signal.kind === 'ice').length, 3);
+        p.state('disconnected'); await h.tick(1000);
+        assert.equal(h.failures.length, 1); assert.equal(h.failures[0][0], 'connect-timeout');
+        h.link.dispose();
+    }
+});
+
 test('confirms incoming decoded picture then tolerates an indefinitely unchanged code page', async () => {
     const h = setup(false); const p = await h.start();
     assert.equal(h.ready, 0);

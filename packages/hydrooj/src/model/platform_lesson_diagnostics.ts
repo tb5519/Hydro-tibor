@@ -1,6 +1,6 @@
 import moment from 'moment-timezone';
 import { ValidationError } from '../error';
-import type { LessonAudioDiagnostics, LessonEndpointReading, LessonQualityEvidence, ScreenFallbackReason } from '../lib/lesson';
+import type { DirectSetupEvidence, LessonAudioDiagnostics, LessonEndpointReading, LessonQualityEvidence, ScreenFallbackReason } from '../lib/lesson';
 import { REPORT_ZONE } from '../lib/platform_lesson_usage';
 import { type Lesson, type LessonAvFallback, rooms } from './lesson';
 import {
@@ -34,6 +34,15 @@ const screenReasons: Record<ScreenFallbackReason, string> = {
 };
 const localTime = (date: Date) => moment(date).tz(REPORT_ZONE).format('MM-DD HH:mm:ss');
 
+function setupDetails(setup?: DirectSetupEvidence) {
+    if (!setup) return [];
+    const stages = { 'making-offer': '准备直连请求', 'waiting-offer': '等对方的直连请求', 'making-answer': '准备直连应答',
+        'waiting-answer': '等对方应答', 'checking-path': '双方已交换连接信息，正在检查网络路径', 'securing-path': '网络路径已连通，正在建立加密传输' };
+    const candidates = { none: '未见候选地址', host: '仅见本机候选地址', mapped: '已发现映射地址' };
+    return [`建连经过 ${(setup.elapsedMs / 1000).toFixed(1)} 秒 · ${stages[setup.stage]}`,
+        `本端${candidates[setup.localCandidates]} · 对端${candidates[setup.remoteCandidates]}`];
+}
+
 function endpointDetails(diagnostics?: LessonAudioDiagnostics) {
     if (!diagnostics) return undefined;
     const modes = { pending: '连接中', preview: '直连小窗', detail: '高清直连', trtc: '腾讯高清', snapshot: '低频截图', off: '未共享' };
@@ -50,14 +59,16 @@ function endpointDetails(diagnostics?: LessonAudioDiagnostics) {
         if (reading.teacherScreen?.mode === 'off' && reading.studentScreen?.mode === 'off') screens.push('双方未共享屏幕');
         const bitrate = reading.audioSendKbps === undefined ? '未测得' : `${reading.audioSendKbps} kbps`;
         const latency = reading.rttMs === undefined ? '未测得' : `${reading.rttMs} 毫秒`;
-        return { label, time: localTime(reading.at), summary: `语音发送 ${bitrate} · 往返延迟 ${latency}`, screens: screens.join(' · ') };
+        const baseline = reading.recentMinRttMs === undefined ? '' : ` · 同一路径近一分钟最低 ${reading.recentMinRttMs} 毫秒`;
+        const protocol = reading.pathProtocol ? ` · ${reading.pathProtocol.toUpperCase()}` : '';
+        return { label, time: localTime(reading.at), summary: `语音发送 ${bitrate} · 往返延迟 ${latency}${baseline}${protocol}`, screens: screens.join(' · ') };
     });
 }
 
 function qualityDetails(role: 'teacher' | 'student', evidence?: LessonQualityEvidence) {
     const receive = evidence && /^(?:audio-|video-|sample$)/.test(evidence.trigger);
     const direction = receive ? (role === 'student' ? '老师 → 学员' : '学员 → 老师') : (role === 'student' ? '学员端' : '老师端');
-    const metrics: string[] = [];
+    const metrics = setupDetails(evidence?.setup);
     if (evidence) {
         if (evidence.badMs !== undefined && evidence.windowMs !== undefined) {
             metrics.push(`最近 ${evidence.windowMs / 1000} 秒内异常 ${evidence.badMs / 1000} 秒`);
@@ -81,7 +92,7 @@ function describeEvent(event: TimelineEvent) {
         return { at, label: '主音视频切换腾讯', endpoints: endpointDetails(event.fallback.diagnostics),
             reason: triggers[evidence?.trigger] || reasons[reason], ...qualityDetails(role, evidence) };
     }
-    const metrics: string[] = [];
+    const metrics = setupDetails(event.setup);
     if (event.badMs !== undefined) metrics.push(`异常 ${event.badMs / 1000} 秒`);
     if (event.lossPct !== undefined) metrics.push(`丢包率 ${event.lossPct}%`);
     if (event.jitterMs !== undefined) metrics.push(`抖动 ${event.jitterMs} 毫秒`);

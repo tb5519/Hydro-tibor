@@ -26,13 +26,26 @@ function jpeg(width = 320, height = 240, padding = 0) {
 }
 const tab = (uid) => `lesson-tab-${uid}-testing`;
 describe('lesson media protocol', () => {
+    it('retains bounded connection stages for AV and screen fallback without storing network addresses', () => {
+        const base = { lessonId: 'lesson-testing', targetStreamId: 'other-socket' };
+        const setup = { stage: 'checking-path', localCandidates: 'host', remoteCandidates: 'mapped', elapsedMs: 12000 };
+        const av = s => ({ ...base, type: 'av-fallback', reason: 'timeout', evidence: { trigger: 'connect-timeout', setup: s } });
+        const screen = s => ({ ...base, type: 'screen-fallback', reason: 'connect-timeout', publisher: 'teacher', screenId: 'screen-1234', setup: s });
+        for (const message of [av, screen]) {
+            protocol.validateLessonMessage(message(setup));
+            for (const change of [{ address: 'private' }, { localCandidates: 'private' }, { stage: 'other' }, { elapsedMs: -1 }]) {
+                assert.throws(() => protocol.validateLessonMessage(message({ ...setup, ...change })), code('INVALID_MESSAGE'));
+            }
+        }
+        assert.deepEqual(protocol.screenFallbackDiagnostics(screen(setup)).setup, setup);
+    });
     it('only admits bounded numeric quality summaries and boolean speech signals', () => {
         const targetStreamId = 'other-socket';
         const signal = { type: 'av-signal', lessonId: 'lesson-testing', targetStreamId, attempt: 'ice1', kind: 'media', audio: true, video: false };
-        for (const extension of [{ speaking: true }, { speaking: false }, { speechCheck: true }]) {
+        for (const extension of [{ speaking: true }, { speaking: false }, { speechCheck: true }, { protectVoice: true }]) {
             protocol.validateLessonMessage({ ...signal, ...extension });
         }
-        for (const extension of [{ speaking: 'yes' }, { speechCheck: false }, { speechCheck: true, speaking: false }]) {
+        for (const extension of [{ speaking: 'yes' }, { protectVoice: false }, { protectVoice: 1 }, { speechCheck: false }, { speechCheck: true, speaking: false }]) {
             assert.throws(() => protocol.validateLessonMessage({ ...signal, ...extension }), code('INVALID_MESSAGE'));
         }
         const evidence = { trigger: 'sample', badMs: 10000, windowMs: 30000, lossPct: 0, jitterMs: 50 };

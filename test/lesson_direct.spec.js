@@ -30,6 +30,7 @@ function endpoint(teacher = true, supported = true, options = {}) {
     let now = 0;
     class Peer {
         constructor(config) {
+            if (options.rejectPool && config.iceCandidatePoolSize) throw Error('unsupported optional ICE pool');
             this.config = config;
             this.transceivers = [];
             this.ice = [];
@@ -144,6 +145,45 @@ test('missed first offer is retried, stale generations and previous peer leases 
     await turn(); assert.equal(h.peers[1].remoteDescription, undefined);
     h.endpoint.setPeer('p2'); assert.equal(h.peers.length, 2);
     h.endpoint.dispose(); assert.equal(h.timers.size, 0);
+});
+
+test('recovers lost trickle candidates after SDP, before the original join deadline', async () => {
+    const h = endpoint(false);
+    h.endpoint.setPeer('p1'); await turn();
+    const p = h.peers[0];
+    assert.equal(p.config.iceCandidatePoolSize, 1);
+    h.receive({ kind: 'offer', sdp: 'offer' }); await turn();
+    const addr = { candidate: 'candidate:1 1 UDP 1 192.0.2.1 3001 typ srflx', sdpMid: '0' };
+    p.onicecandidate({ candidate: { toJSON: () => addr } });
+    let attempts = 0;
+    const add = p.addIceCandidate.bind(p);
+    p.addIceCandidate = async item => { if (++attempts === 1) throw Error('temporarily unavailable'); await add(item); };
+    h.receive({ kind: 'ice', candidate: addr }); await turn();
+    h.receive({ kind: 'ice', candidate: addr }); await turn();
+    h.receive({ kind: 'ice', candidate: addr }); await turn();
+    assert.equal(attempts, 2); assert.equal(p.ice.length, 1);
+    await h.tick(3000); await h.tick(3000); await h.tick(3000);
+    assert.equal(h.messages.filter(m => m.kind === 'ice').length, 3, 'two retries even after the answer');
+    assert.equal(h.messages.filter(m => m.kind === 'answer').length, 1, 'no SDP renegotiation');
+    p.state('connected'); await h.tick(60000);
+    assert.equal(h.messages.filter(m => m.kind === 'ice').length, 3);
+    assert.deepEqual(h.fallback, []); h.endpoint.dispose();
+});
+
+test('an ICE disconnect near the initial join timeout cannot open a fresh grace period', async () => {
+    const h = endpoint(true); h.endpoint.setPeer('p1'); await turn();
+    await h.tick(11000); h.peers[0].state('disconnected');
+    await h.tick(1000);
+    assert.deepEqual(h.fallback, ['timeout']); assert.equal(h.evidence[0].trigger, 'connect-timeout');
+    h.endpoint.dispose();
+});
+
+test('a receiver that rejects candidate pooling can still establish ordinary direct media', async () => {
+    const h = endpoint(false, true, { rejectPool: true });
+    const p = await h.connected(true, true);
+    assert.equal(h.peers.length, 1); assert.equal(p.config.iceCandidatePoolSize, undefined);
+    assert.equal(h.states.at(-1), 'connected'); assert.deepEqual(h.fallback, []);
+    h.endpoint.dispose();
 });
 
 test('waiting for peer is free, short interruptions recover and prolonged loss requests cloud once', async () => {
@@ -366,7 +406,7 @@ test('microphone gets browser voice priority, unsupported setters leave publicat
 test('captures the endpoint audio payload rate and selected-path RTT from the same sample, dropping missing or stale metrics', async () => {
     const h = endpoint(true, true, { diagnostics: true });
     const pc = await h.connected(true, false);
-    const selected = { id: 'selected', type: 'candidate-pair', currentRoundTripTime: .071 };
+    const selected = { id: 'selected', type: 'candidate-pair', currentRoundTripTime: .071, localCandidateId: 'local' };
     const inactive = { id: 'old', type: 'candidate-pair', nominated: true, state: 'succeeded', currentRoundTripTime: 1.2 };
     const transport = { id: 'path', type: 'transport', selectedCandidatePairId: 'selected' };
     const out = { id: 'out', type: 'outbound-rtp', mediaType: 'audio', ssrc: 51, bytesSent: 185000, timestamp: 5000 };
@@ -376,10 +416,13 @@ test('captures the endpoint audio payload rate and selected-path RTT from the sa
     assert.equal(h.endpoint.diagnosticSample().rttMs, 71);
     assert.ok(Number.isFinite(h.endpoint.diagnosticSample().at));
     // Independent RTC monotonic timestamps, incl. subsecond interval unrelated to the 2s JS timer.
-    pc.rows = [transport, selected, inactive, { ...out, bytesSent: 190000, timestamp: 6250 },
+    pc.rows = [transport, { ...selected, currentRoundTripTime: .72 }, { id: 'local', type: 'local-candidate', protocol: 'udp' }, inactive, { ...out, bytesSent: 190000, timestamp: 6250 },
         { ...camera, bytesSent: 518000, timestamp: 6250 }];
     await h.tick(2000);
     assert.equal(h.endpoint.diagnosticSample().audioSendKbps, 32);
+    assert.equal(h.endpoint.diagnosticSample().recentMinRttMs, 71);
+    assert.equal(h.endpoint.diagnosticSample().rttMs, 720);
+    assert.equal(h.endpoint.diagnosticSample().pathProtocol, 'udp');
     pc.rows = [{ ...out, bytesSent: 190000, timestamp: 8250 }, inactive, { ...inactive, id: 'ambiguous' }];
     await h.tick(2000);
     assert.equal(h.endpoint.diagnosticSample().rttMs, undefined);
@@ -388,6 +431,7 @@ test('captures the endpoint audio payload rate and selected-path RTT from the sa
     await h.tick(2000);
     assert.equal(h.endpoint.diagnosticSample().audioSendKbps, undefined, 'new SSRC needs its own baseline');
     assert.equal(h.endpoint.diagnosticSample().rttMs, 1200, 'unambiguous older WebKit selected path');
+    assert.equal(h.endpoint.diagnosticSample().recentMinRttMs, undefined, 'a different path needs a new baseline');
     pc.rows = [{ ...out, ssrc: 52, bytesSent: 4, timestamp: 12250 }];
     await h.tick(2000);
     assert.equal(h.endpoint.diagnosticSample(), undefined, 'counter reset is not zero throughput');
@@ -401,4 +445,114 @@ test('captures the endpoint audio payload rate and selected-path RTT from the sa
     h.endpoint.setPeer('new-owner'); await turn();
     assert.equal(h.endpoint.diagnosticSample(), undefined);
     h.endpoint.dispose();
+});
+
+test('the initial timeout records signaling progress and candidate types without transmitting SDP', async () => {
+    const h = endpoint(true, true, { pathDiagnostics: true });
+    h.endpoint.setPeer('p1'); await turn();
+    h.peers[0].localDescription.sdp += '\r\na=candidate:1 1 UDP 100 192.0.2.1 1234 typ host\r\na=candidate:2 1 UDP 200 192.0.2.2 1234 typ srflx\r\n';
+    await h.tick(12000);
+    assert.equal(JSON.stringify(h.evidence[0].setup), JSON.stringify({ stage: 'waiting-answer', localCandidates: 'mapped', remoteCandidates: 'none', elapsedMs: 12000 }));
+    h.endpoint.dispose();
+});
+
+test('congested one-way speech temporarily releases camera bandwidth on the speaker only', async () => {
+    const listener = endpoint(false, true, { diagnostics: true, voiceProtection: true });
+    const speaker = endpoint(true, true, { diagnostics: true, voiceProtection: true });
+    const incoming = await listener.connected(true, true);
+    const outgoing = await speaker.connected(false, false);
+    const mic = microphone();
+    const camera = microphone('video');
+    await speaker.endpoint.setAudio(mic);
+    await speaker.endpoint.setCamera(camera);
+    const videoSender = outgoing.transceivers[1].sender;
+    const changes = [];
+    let encoding = { maxBitrate: 850000, maxFramerate: 30 };
+    videoSender.getParameters = () => ({ encodings: [{ ...encoding }] });
+    videoSender.setParameters = async p => { encoding = { ...p.encodings[0] }; changes.push(encoding); };
+    let samples = 0;
+    let concealed = 0;
+    const sample = async damage => {
+        samples += 96000;
+        concealed += damage;
+        incoming.rows = [
+            { id: 'path', type: 'transport', selectedCandidatePairId: 'pair' },
+            { id: 'pair', type: 'candidate-pair', currentRoundTripTime: 0.747 },
+            row('audio', { packetsReceived: samples / 960, packetsLost: 0, totalSamplesReceived: samples, concealedSamples: concealed }),
+            row('video', { packetsReceived: samples / 960, framesDecoded: samples / 1600 }),
+        ];
+        await listener.tick(2000);
+    };
+    for (let i = 0; i < 6; i++) await sample(0);
+    assert.equal(listener.messages.some(m => m.protectVoice), false, 'latency without audible impairment');
+    await sample(11520);
+    const feedback = listener.messages.filter(m => m.protectVoice);
+    assert.equal(feedback.length, 1, '12% impaired samples with a slow path triggers relief before fallback');
+    speaker.receive({ ...feedback[0], attempt: speaker.messages[0].attempt }); await turn();
+    assert.equal(changes.length, 1);
+    assert.ok(encoding.maxBitrate < 850000 && encoding.maxBitrate > 0);
+    assert.equal(encoding.maxFramerate, 30);
+    assert.equal(videoSender.track, camera);
+    await speaker.tick(8000);
+    speaker.receive({ ...feedback[0], attempt: speaker.messages[0].attempt }); await turn();
+    assert.equal(changes.length, 1, 'refresh extends the same temporary budget');
+    await speaker.tick(8000); assert.equal(changes.length, 1);
+    await speaker.tick(4000);
+    assert.deepEqual(encoding, { maxBitrate: 850000, maxFramerate: 30 });
+    assert.equal(outgoing.transceivers[0].sender.track, mic);
+    assert.deepEqual(listener.fallback, []); assert.deepEqual(speaker.fallback, []);
+    listener.endpoint.dispose(); speaker.endpoint.dispose();
+});
+
+test('camera relief respects existing ceilings, older WebKit, old servers and new peer leases', async () => {
+    for (const mode of ['unset', 'lower', 'unsupported', 'older-server', 'reconnected']) {
+        const h = endpoint(true, true, { diagnostics: true, voiceProtection: mode !== 'older-server' });
+        const pc = await h.connected(false, false);
+        await h.endpoint.setAudio(microphone()); await h.endpoint.setCamera(microphone('video'));
+        const output = pc.transceivers[1].sender;
+        let encoding = mode === 'lower' ? { maxBitrate: 120000 } : {};
+        let writes = 0;
+        output.getParameters = () => ({ encodings: [{ ...encoding }] });
+        output.setParameters = async params => {
+            writes++;
+            if (mode === 'unsupported') throw new TypeError('unsupported parameter');
+            encoding = { ...params.encodings[0] };
+        };
+        h.receive({ kind: 'media', video: false, audio: false, protectVoice: true }); await turn();
+        if (mode === 'reconnected') {
+            const oldAttempt = h.messages[0].attempt;
+            h.endpoint.setPeer('p2'); await turn();
+            const fresh = h.peers[1];
+            h.receive({ kind: 'answer', sdp: 'new' }, 'p2', h.messages.at(-1).attempt); await turn();
+            fresh.state('connected');
+            h.receive({ kind: 'media', video: false, audio: false, protectVoice: true }, 'p1', oldAttempt);
+            await turn();
+            assert.equal(writes, 1);
+        }
+        await h.tick(14000);
+        if (mode === 'lower') { assert.equal(encoding.maxBitrate, 120000); assert.equal(writes, 0); }
+        if (mode === 'unset') { assert.equal(Object.hasOwn(encoding, 'maxBitrate'), false); assert.equal(writes, 2); }
+        if (mode === 'older-server') assert.equal(writes, 0);
+        if (mode === 'unsupported' || mode === 'reconnected') assert.equal(writes, 1);
+        assert.deepEqual(h.fallback, []);
+        h.endpoint.dispose();
+    }
+});
+
+test('voice protection never postpones the existing six-second fallback for badly damaged speech', async () => {
+    for (const supported of [true, false]) {
+        const h = endpoint(false, true, { diagnostics: true, voiceProtection: supported });
+        const pc = await h.connected(true, true);
+        for (let i = 0; i <= 3; i++) {
+            pc.rows = [row('audio', { packetsReceived: i * 75, packetsLost: i * 25 }),
+                row('video', { packetsReceived: i * 100, framesDecoded: i * 60 })];
+            await h.tick(2000);
+            if (i === 1) assert.equal(h.messages.some(m => m.protectVoice), supported);
+            if (i < 3) assert.deepEqual(h.fallback, []);
+        }
+        assert.deepEqual(h.fallback, ['quality']);
+        assert.equal(h.evidence[0].trigger, 'audio-continuous');
+        assert.equal(h.evidence[0].badMs, 6000);
+        h.endpoint.dispose();
+    }
 });

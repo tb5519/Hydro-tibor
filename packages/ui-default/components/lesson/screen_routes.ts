@@ -39,6 +39,7 @@ export function createScreenRoutes(options: Options) {
   let supported = false;
   let peerSupports = false;
   let peerSupportsPreview = false;
+  let pathDiagnostics = false;
   let ice: RTCIceServer[] = [];
   let pressureUntil = 0;
   function removeVideo(route: Route) {
@@ -115,7 +116,7 @@ export function createScreenRoutes(options: Options) {
     if (!route.connection) {
       const current = () => routes.get(publisher) === route && route.mode === 'direct';
       const connection = (options.factory || createDirectScreen)({
-        publisher: options.publishing(publisher), profile: route.profile, iceServers: ice,
+        publisher: options.publishing(publisher), profile: route.profile, iceServers: ice, pathDiagnostics,
         send: (signal) => current() && options.send({ ...signal, type: 'screen-signal', publisher, screenId: route.id }),
         onRemoteTrack(incoming) {
           if (!current()) return;
@@ -159,11 +160,12 @@ export function createScreenRoutes(options: Options) {
   }
   return {
     canDirect() { return supported && !!peer && peerSupports; },
-    configure(enabled: boolean, ownLease: string, servers: RTCIceServer[]) {
+    configure(enabled: boolean, ownLease: string, servers: RTCIceServer[], diagnosePath = false) {
       if (ownLease !== lease || enabled !== supported) reset();
       lease = ownLease;
       supported = enabled && !!lease;
       ice = servers;
+      pathDiagnostics = diagnosePath;
     },
     peer(id: string, capable?: boolean, previewCapable?: boolean) {
       if (id !== peer) {

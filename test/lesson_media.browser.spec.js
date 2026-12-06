@@ -6,6 +6,7 @@ const { before, after, it } = require('node:test');
 const esbuild = require('esbuild');
 const stylus = require('stylus');
 const { chromium, webkit } = require('playwright');
+const dropInitialIce = require('./helpers/drop_initial_ice');
 
 const root = path.resolve(__dirname, '..');
 const executablePath = [process.env.HERO_CHROMIUM_PATH, chromium.executablePath(),
@@ -1353,6 +1354,7 @@ for (const { pair, late, screenDirect, failedPublisher } of screenCases) {
             const requests = [];
             const handoffs = [];
             const previewIds = new Set();
+            const missingIce = failedPublisher === 'teacher' ? dropInitialIce() : null;
             let running = true;
             const pump = (async () => {
                 while (running) {
@@ -1360,7 +1362,10 @@ for (const { pair, late, screenDirect, failedPublisher } of screenCases) {
                         const { packets, reports } = await from.evaluate(() => ({
                             packets: sent.splice(0), reports: peerReports.splice(0),
                         }));
-                        for (const msg of packets) {
+                        for (const packet of packets) {
+                            const msg = missingIce && packet.type === 'screen-signal' && !previewIds.has(packet.screenId)
+                                ? missingIce.deliver(packet.uid, packet) : packet;
+                            if (!msg) continue;
                             requests.push({ uid: msg.uid, type: msg.type, kind: msg.kind, publisher: msg.publisher, screenId: msg.screenId });
                             if (msg.type === 'screen-view' && msg.mode === 'preview' && msg.screenId) previewIds.add(msg.screenId);
                             if (msg.type === 'screen-fallback') {
@@ -1449,6 +1454,10 @@ for (const { pair, late, screenDirect, failedPublisher } of screenCases) {
                 const energyBefore = await Promise.all(peers.map(p => p.evaluate(() => receivedVoiceEnergy())));
                 for (const publisher of ['teacher', 'student']) assert(requests.some(m => m.type === 'screen-signal'
                     && m.publisher === publisher && m.kind === 'offer'), 'separate direct ' + publisher + ' desktop');
+                if (missingIce) {
+                    assert.equal(missingIce.attempts.size, 2, 'both HD desktops saw an initial signaling interruption');
+                    for (const attempt of missingIce.attempts.values()) assert(attempt.replayed.size > 0);
+                }
                 const failedTeacher = failedPublisher === 'teacher';
                 const [sender, receiver] = failedTeacher ? [teacher, student] : [student, teacher];
                 await sender.evaluate(() => {

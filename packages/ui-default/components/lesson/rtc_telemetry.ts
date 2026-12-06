@@ -34,7 +34,7 @@ export function createRtpBitrateMeter() {
 
 // max-bundle carries classroom audio and camera on the same ICE path. Only use the
 // selected pair or an unambiguous nominated pair when an older browser omits its ID.
-export function selectedPathRttMs(report: RTCStatsReport): number | undefined {
+function selectedPath(report: RTCStatsReport): RTCIceCandidatePairStats | undefined {
   let selectedId: string | undefined;
   let selected: RTCIceCandidatePairStats | undefined;
   let nominated: RTCIceCandidatePairStats | undefined;
@@ -49,6 +49,44 @@ export function selectedPathRttMs(report: RTCStatsReport): number | undefined {
     }
   });
   const pair = selectedId ? report.get(selectedId) : selected || (nominatedCount === 1 && nominated);
-  const rtt = pair?.currentRoundTripTime;
-  return pair?.type === 'candidate-pair' && Number.isFinite(rtt) && rtt >= 0 ? Math.round(rtt * 1000) : undefined;
+  return pair?.type === 'candidate-pair' ? pair : undefined;
+}
+
+export function createDirectPathMeter() {
+  let pathId: string | undefined;
+  let history: { at: number, rttMs: number }[] = [];
+  function reset() { pathId = undefined; history = []; }
+  return { reset, sample(report: RTCStatsReport, now: number) {
+    const pair = selectedPath(report);
+    if (pathId !== pair?.id) { reset(); pathId = pair?.id; }
+    const rtt = pair?.currentRoundTripTime;
+    if (!pair || !Number.isFinite(rtt) || rtt < 0) return {};
+    const rttMs = Math.round(rtt * 1000);
+    const protocol = report.get(pair.localCandidateId)?.protocol;
+    const pathProtocol: 'tcp' | 'udp' | undefined = protocol === 'udp' || protocol === 'tcp' ? protocol : undefined;
+    history = history.filter(sample => now - sample.at <= 60000);
+    const recentMinRttMs = history.length ? Math.min(rttMs, ...history.map(sample => sample.rttMs)) : undefined;
+    history.push({ at: now, rttMs });
+    return { rttMs, recentMinRttMs, pathProtocol };
+  } };
+}
+
+// The live descriptions include accepted trickle candidates. Keep only their
+// types in incident reports; SDP, addresses, ports and ICE credentials stay local.
+function candidateScope(sdp = '') {
+  if (/^a=candidate:[^\r\n]*\btyp (?:srflx|prflx)\b/im.test(sdp)) return 'mapped';
+  if (/^a=candidate:[^\r\n]*\btyp host\b/im.test(sdp)) return 'host';
+  return 'none';
+}
+
+export function directSetupSnapshot(connection: RTCPeerConnection, offerer: boolean, elapsedMs: number) {
+  const local = connection.localDescription;
+  const remote = connection.remoteDescription;
+  let stage: 'waiting-offer' | 'making-offer' | 'waiting-answer' | 'making-answer' | 'checking-path' | 'securing-path';
+  if (!remote) stage = offerer ? (local ? 'waiting-answer' : 'making-offer') : 'waiting-offer';
+  else if (!local) stage = 'making-answer';
+  else if (connection.iceConnectionState === 'connected' || connection.iceConnectionState === 'completed') stage = 'securing-path';
+  else stage = 'checking-path';
+  return { stage, localCandidates: candidateScope(local?.sdp), remoteCandidates: candidateScope(remote?.sdp),
+    elapsedMs: Math.min(86400000, Math.max(0, Math.round(elapsedMs))) };
 }
