@@ -279,6 +279,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
   let pathDiagnostics = false;
   let audioDiagnostics = false;
   let videoDiagnostics = false;
+  let cameraReliefDiagnostics = false;
   let fallbackContext: ReturnType<typeof incidentContext>;
   let pendingQuality: { targetStreamId: string; evidence: DirectQualityEvidence; context?: ReturnType<typeof incidentContext> } | undefined;
   let fallbackTimer = 0;
@@ -657,8 +658,10 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
         return { mode: rate.mode, kbps: metric(rate.kbps, 1000000) };
       };
       const rttMs = metric(av?.rttMs, 60000);
+      const cameraReliefKbps = cameraReliefDiagnostics && metric(av?.cameraReliefKbps, 1000000);
       return { at: av?.at ?? Date.now(), targetStreamId: authoritativePeer, audioSendKbps: metric(av?.audioSendKbps, 1000000), rttMs,
         ...(videoDiagnostics && { cameraSendKbps: metric(av?.cameraSendKbps, 1000000) }),
+        ...(cameraReliefKbps && { cameraReliefKbps }),
         ...(pathDiagnostics && rttMs !== undefined && { recentMinRttMs: metric(av?.recentMinRttMs, rttMs), pathProtocol: av?.pathProtocol }),
         teacherScreen: screenRate('teacher'), studentScreen: screenRate('student') };
     } catch { return undefined; } // A disappearing track must not interrupt a heartbeat or a media handoff.
@@ -743,7 +746,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     win.clearTimeout(rtcGrace); rtcGrace = 0;
     screenRoutes.configure(false, '', []); screenRoutesEnabled = false; screenPreviewEnabled = false;
     supportsTeacherScreen = false; teacherShareVersion = 0; lastShareSignal = 0; stopRetries = 0; teacherDesktop.reset();
-    cloudScreenNeeded = false; cloudScreenTrack = null; cloudLocked = false; diagnosticsEnabled = false; audioDiagnostics = false; videoDiagnostics = false; directLease = '';
+    cloudScreenNeeded = false; cloudScreenTrack = null; cloudLocked = false; diagnosticsEnabled = false; audioDiagnostics = false; videoDiagnostics = false; cameraReliefDiagnostics = false; directLease = '';
     screen?.setTrtc(null); closeDirect(); closeCloud();
     beautyTrack?.stop(); beautyTrack = null; triedBeautyCapture = false; sentCamera = null;
   }
@@ -838,7 +841,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     ensureCloud(); render();
   }
   function configureTransport(next: 'legacy' | 'trtc', ticket?: TrtcTicket,
-    routing?: { avTransport: 'direct' | 'trtc'; ownStreamId?: string; iceServers?: RTCIceServer[]; avDiagnostics?: boolean; audioDiagnostics?: boolean; videoDiagnostics?: boolean; pathDiagnostics?: boolean; voiceProtection?: boolean; cameraLossRelief?: boolean; screenDirect?: boolean; screenPreviewDirect?: boolean }) {
+    routing?: { avTransport: 'direct' | 'trtc'; ownStreamId?: string; iceServers?: RTCIceServer[]; avDiagnostics?: boolean; audioDiagnostics?: boolean; videoDiagnostics?: boolean; cameraReliefDiagnostics?: boolean; pathDiagnostics?: boolean; voiceProtection?: boolean; cameraLossRelief?: boolean; screenDirect?: boolean; screenPreviewDirect?: boolean }) {
     if (!current || disposed) return;
     win.clearTimeout(rtcGrace); rtcGrace = 0;
     const changed = provider !== next;
@@ -853,6 +856,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
       diagnosticsEnabled = routing.avDiagnostics === true;
       audioDiagnostics = diagnosticsEnabled && routing.audioDiagnostics === true;
       videoDiagnostics = audioDiagnostics && routing.videoDiagnostics === true;
+      cameraReliefDiagnostics = videoDiagnostics && routing.cameraReliefDiagnostics === true;
       pathDiagnostics = routing.pathDiagnostics === true;
       screenRoutesEnabled = routing.screenDirect === true;
       screenPreviewEnabled = screenRoutesEnabled && routing.screenPreviewDirect === true;

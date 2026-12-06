@@ -37,7 +37,10 @@ async function startPeer(teacher) {
     const oscillator = audio.createOscillator();
     const output = audio.createMediaStreamDestination(); oscillator.connect(output); oscillator.start();
     const video = document.querySelector('video');
-    window.diagnostics = { fallback: [], quality: [], states: [], audio: null };
+    const remoteAudio = window.exerciseVoiceBeforeCamera ? document.createElement('audio') : null;
+    if (remoteAudio) document.body.append(remoteAudio);
+    window.diagnostics = { fallback: [], quality: [], states: [], audio: null, voiceFeedback: 0 };
+    window.testCamera = camera;
     const NativePeer = window.RTCPeerConnection;
     window.RTCPeerConnection = class extends NativePeer {
         constructor(config) { super(config); window.classPeer = this; }
@@ -57,15 +60,22 @@ async function startPeer(teacher) {
         send(signal) {
             window.attempt = signal.attempt; window.remoteId = signal.targetStreamId;
             if (diagnostics.cameraLoss && signal.cameraLossRelief) diagnostics.cameraLoss.push('requested-camera-relief');
+            if (signal.protectVoice) diagnostics.voiceFeedback++;
             void window.deliver(signal); return true;
         },
         onConnection(state) { diagnostics.states.push(state); },
-        onQuality(evidence) { diagnostics.quality.push({ trigger: evidence.trigger, sample: engine.diagnosticSample() }); },
+        onQuality(evidence) { diagnostics.quality.push({ ...evidence, sample: engine.diagnosticSample() }); },
         onFallback(reason, evidence) {
             diagnostics.fallback.push({ reason, trigger: evidence?.trigger, setup: evidence?.setup, sample: engine.diagnosticSample() });
         },
         onRemoteTrack(kind, track) {
-            if (kind === 'audio') diagnostics.audio = track;
+            if (kind === 'audio') {
+                diagnostics.audio = track;
+                if (remoteAudio) {
+                    remoteAudio.srcObject = track ? new MediaStream([track]) : null;
+                    if (track) void remoteAudio.play().catch(() => {});
+                }
+            }
             else {
                 video.srcObject = track ? new MediaStream([track]) : null;
                 if (track) void video.play().catch(() => {});
@@ -94,6 +104,8 @@ async function lossyPath(t, mode) {
     let received = 0;
     let dropped = 0;
     let firstCameraTimestamp;
+    let teacherAudioPackets = 0;
+    let audioTypes = new Set();
     let videoTypes = new Set();
     let retransmissionTypes = new Set();
     socket.on('message', (bytes, origin) => {
@@ -109,7 +121,10 @@ async function lossyPath(t, mode) {
             // This leaves complete frames between bursts, including recovery keyframes.
             if (video && firstCameraTimestamp === undefined) firstCameraTimestamp = bytes.readUInt32BE(4);
             const inCameraBurst = video && ((bytes.readUInt32BE(4) - firstCameraTimestamp) >>> 0) % 45000 < 13500;
-            const drop = mode === 'camera-only' ? video && (retransmissionTypes.has(payloadType) || inCameraBurst)
+            const teacherAudio = role === 0 && bytes[0] >> 6 === 2 && !(bytes[1] >= 192 && bytes[1] <= 223)
+                && audioTypes.has(payloadType);
+            const drop = mode === 'audio-only' ? teacherAudio && (++teacherAudioPackets % 10 < 2)
+                : mode === 'camera-only' ? video && (retransmissionTypes.has(payloadType) || inCameraBurst)
                 : mode === 'one-way' ? role === 0 && congested && (received * 73) % 100 < 35
                 : (received * 73) % 100 < 72;
             if (drop) { dropped++; return; }
@@ -119,6 +134,10 @@ async function lossyPath(t, mode) {
     return {
         rewrite(role, message) {
             if (message.kind === 'offer' || message.kind === 'answer') {
+                if (mode === 'audio-only' && role === 0) {
+                    const audio = message.sdp.split(/(?=^m=)/m).find(section => section.startsWith('m=audio '));
+                    if (audio) audioTypes = new Set(audio.split(/\r?\n/, 1)[0].split(/\s+/).slice(3).map(Number));
+                }
                 if (mode === 'camera-only' && role === 0) {
                     const media = message.sdp.split(/(?=^m=)/m).find(section => section.startsWith('m=video '));
                     if (media) {
@@ -140,8 +159,44 @@ async function lossyPath(t, mode) {
             return { ...message, candidate: { ...message.candidate, candidate: fields.join(' ') } };
         },
         impair() { assert(received > 0, 'the test link must actually carry media'); impairedSince = Date.now(); },
+        restore() { impairedSince = undefined; },
         get dropped() { return dropped; },
     };
+}
+
+async function verifyVoiceBeforeCamera(t, link, pages) {
+    const [teacher, student] = pages;
+    const original = await Promise.all(pages.map(page => page.evaluate(() => cameraBudget())));
+    await teacher.evaluate(() => engine.setCamera(null));
+    await student.waitForFunction(() => !document.querySelector('video').srcObject);
+    await student.waitForFunction(async () => [...(await classPeer.getStats()).values()].some(row =>
+        row.type === 'inbound-rtp' && row.kind === 'audio' && row.totalSamplesReceived > 24000 && row.totalAudioEnergy > 0));
+    assert.deepEqual(await Promise.all(pages.map(page => page.evaluate(() => diagnostics.voiceFeedback))), [0, 0]);
+    // Only the teacher's audio RTP is impaired. The teacher camera comes back after the learner hears damage.
+    link.impair();
+    await student.waitForFunction(() => diagnostics.voiceFeedback > 0, null, { timeout: 9000 }).catch(async error => {
+        t.diagnostic(JSON.stringify({ dropped: link.dropped, receiver: await student.evaluate(async () => ({
+            fallback: diagnostics.fallback, quality: diagnostics.quality,
+            audio: [...(await classPeer.getStats()).values()].filter(r => r.type === 'inbound-rtp' && r.kind === 'audio')
+                .map(r => ({ packets: r.packetsReceived, lost: r.packetsLost, conceal: r.concealedSamples,
+                    silent: r.silentConcealedSamples, samples: r.totalSamplesReceived })),
+        })) }));
+        throw error;
+    });
+    link.restore();
+    assert(link.dropped > 0);
+    await teacher.evaluate(() => engine.setCamera(testCamera));
+    await teacher.waitForFunction(() => cameraBudget() === 220000, null, { timeout: 3500 });
+    await teacher.waitForFunction(() => engine.diagnosticSample()?.cameraReliefKbps === 220, null, { timeout: 5000 });
+    assert.equal(await student.evaluate(() => cameraBudget()), original[1]);
+    await student.waitForFunction(() => playback());
+    await teacher.waitForFunction(budget => cameraBudget() === budget, original[0], { timeout: 20000 });
+    await teacher.waitForFunction(() => engine.diagnosticSample()?.cameraReliefKbps === undefined, null, { timeout: 5000 });
+    for (const page of pages) {
+        assert.deepEqual(await page.evaluate(() => diagnostics.fallback), []);
+        assert(await page.evaluate(() => playback() && !diagnostics.audio.muted));
+    }
+    t.diagnostic('One-way loss on the audio RTP path requested relief before the teacher camera reopened. Only the teacher encoder was capped and its healthy budget was restored.');
 }
 
 async function verifyCameraLoss(t, link, pages) {
@@ -226,6 +281,7 @@ async function paired(t, withWebKit, lossMode) {
         });
         await page.goto(url);
         if (lossMode === 'camera-only') await page.evaluate(() => { window.exerciseCameraLoss = true; });
+        if (lossMode === 'audio-only') await page.evaluate(() => { window.exerciseVoiceBeforeCamera = true; });
         await page.evaluate(teacher => {
             document.querySelector('button').onclick = () => { window.started = window.startTestPeer(teacher); };
         }, i === 0);
@@ -262,8 +318,9 @@ async function paired(t, withWebKit, lossMode) {
         + endpointSamples.map(s => s.audioSendKbps + '/' + s.rttMs).join(', '));
     if (link) {
         await Promise.all(pages.map(page => page.waitForFunction(() => diagnostics.states.includes('connected'))));
-        if (lossMode === 'camera-only') {
-            await verifyCameraLoss(t, link, pages);
+        if (lossMode === 'camera-only' || lossMode === 'audio-only') {
+            if (lossMode === 'audio-only') await verifyVoiceBeforeCamera(t, link, pages);
+            else await verifyCameraLoss(t, link, pages);
             assert.deepEqual(errors, []);
             await Promise.all(pages.map(page => page.evaluate(() => engine.dispose())));
             return;
@@ -329,6 +386,8 @@ if (process.env.LESSON_MAC_BROWSERS === '1') {
 }
 
 if (process.env.LESSON_RTC_PACKET_LOSS === '1') {
+    it('one-way voice damage protects the teacher camera when it opens after receiver feedback',
+        t => paired(t, false, 'audio-only'));
     it('one-way camera packet loss reduces only its sender budget, restores it, and preserves the severe fallback',
         t => paired(t, false, 'camera-only'));
     it('an unreachable direct route still triggers the original timeout with a redacted reason on both ends',

@@ -1142,6 +1142,27 @@ it('includes the two media bitrates on a camera fallback only if the server supp
     }
 });
 
+it('only attaches the applied camera relief limit to a pulse or incident negotiated with the server', async t => {
+    for (const supported of [true, false]) {
+        const { f, peers } = fixtureWithDirect(t, lesson.teacherUid);
+        await connectDirect(f, { ...directSettings, avDiagnostics: true, audioDiagnostics: true, videoDiagnostics: true,
+            cameraReliefDiagnostics: supported });
+        const peer = peers[0];
+        for (const cap of [undefined, 0, Infinity, 220]) {
+            peer.diagnosticSample = () => ({ at: f.now, cameraSendKbps: 190, cameraReliefKbps: cap });
+            const pulse = f.media.diagnosticEndpoint();
+            peer.callbacks.onQuality({ trigger: 'sample', badMs: 2000, windowMs: 24000 });
+            const incident = f.media.takeDirectQuality();
+            for (const endpoint of [pulse, incident.endpoint]) {
+                assert.equal(endpoint.cameraSendKbps, 190);
+                assert.equal(Object.hasOwn(endpoint, 'cameraReliefKbps'), supported && cap === 220);
+                if (supported && cap === 220) assert.equal(endpoint.cameraReliefKbps, 220);
+            }
+        }
+        f.media.stop();
+    }
+});
+
 it('keeps a direct classroom out of Tencent until both endpoints have the cloud decision, then preserves the route on reconnect', async t => {
     const { f, peers } = fixtureWithDirect(t, lesson.teacherUid);
     await connectDirect(f);

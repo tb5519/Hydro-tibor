@@ -79,7 +79,7 @@ describe('lesson media protocol', () => {
     });
     it('accepts only peer-bound relative-time numeric endpoint measurements and known screen modes', () => {
         const targetStreamId = 'teacher-socket';
-        const endpoint = { targetStreamId, ageMs: 1200, audioSendKbps: 32, cameraSendKbps: 720, rttMs: 80,
+        const endpoint = { targetStreamId, ageMs: 1200, audioSendKbps: 32, cameraSendKbps: 720, cameraReliefKbps: 220, rttMs: 80,
             teacherScreen: { mode: 'off' }, studentScreen: { mode: 'preview', kbps: 280 } };
         const quality = { targetStreamId, ageMs: 2100, evidence: { trigger: 'sample' }, endpoint };
         protocol.validateLessonMessage({ type: 'pulse', endpoint, quality });
@@ -87,7 +87,8 @@ describe('lesson media protocol', () => {
             ageMs: 100000, evidence: { trigger: 'audio-stalled' }, endpoint });
         protocol.validateLessonMessage({ type: 'av-fallback', lessonId: 'lesson-id', targetStreamId,
             reason: 'quality', ageMs: 0, evidence: { trigger: 'video-missing' }, endpoint });
-        for (const extra of [{ audioSendKbps: -1 }, { cameraSendKbps: -1 }, { cameraSendKbps: 1000001 }, { rttMs: 70000 }, { ageMs: 15001 }, { timestamp: 100 }, { ip: 'hidden' },
+        for (const extra of [{ audioSendKbps: -1 }, { cameraSendKbps: -1 }, { cameraSendKbps: 1000001 },
+            { cameraReliefKbps: 0 }, { cameraReliefKbps: -1 }, { cameraReliefKbps: 1000001 }, { cameraReliefKbps: 7.1 }, { rttMs: 70000 }, { ageMs: 15001 }, { timestamp: 100 }, { ip: 'hidden' },
             { teacherScreen: { mode: 'directly' } }, { teacherScreen: { mode: 'trtc', secret: 'text' } }, { studentScreen: { mode: 'off', kbps: 2 } }]) {
             assert.throws(() => protocol.validateLessonMessage({ type: 'pulse', endpoint: { ...endpoint, ...extra } }), code('INVALID_MESSAGE'));
         }

@@ -542,6 +542,121 @@ test('camera relief respects existing ceilings, older WebKit, old servers and ne
     }
 });
 
+test('loss and audible concealment reserve camera bandwidth before its first publication, with normal RTT', async () => {
+    const options = { diagnostics: true, voiceProtection: true };
+    const viewer = endpoint(false, true, options);
+    const publisher = endpoint(true, true, options);
+    await publisher.endpoint.setAudio(microphone());
+    const outgoing = await publisher.connected(false, false);
+    const incoming = await viewer.connected(true, false);
+    const video = outgoing.transceivers[1].sender;
+    let budget = 856000;
+    video.getParameters = () => ({ encodings: [{ maxBitrate: budget }] });
+    video.setParameters = async p => { budget = p.encodings[0].maxBitrate; };
+    const selected = { id: 'p', type: 'candidate-pair', selected: true, currentRoundTripTime: 0.08 };
+    for (let i = 0; i <= 2; i++) {
+        incoming.rows = [selected, row('audio', { timestamp: i * 2000, packetsLost: i * 8, packetsReceived: i * 92,
+            totalSamplesReceived: i * 96000, concealedSamples: i * 8350, silentConcealedSamples: i * 100 })];
+        await viewer.tick(2000);
+        if (i === 1) assert.equal(viewer.messages.at(-1).protectVoice, true, 'first corroborated interval');
+    }
+    const signals = viewer.messages.filter(m => m.protectVoice);
+    assert.equal(signals.length, 1, 'repeated damage is rate limited');
+    publisher.receive({ ...signals[0], attempt: publisher.messages[0].attempt }); await turn();
+    outgoing.rows = [selected]; await publisher.tick(2000);
+    assert.equal(publisher.endpoint.diagnosticSample().cameraReliefKbps, undefined, 'a pending reservation is not an applied limit');
+    const camera = microphone('video');
+    await publisher.endpoint.setCamera(camera);
+    assert.equal(video.track, camera);
+    assert.equal(budget, 220000);
+    assert.equal(publisher.endpoint.diagnosticSample().cameraReliefKbps, undefined, 'do not annotate an older sample');
+    await publisher.tick(2000);
+    assert.equal(publisher.endpoint.diagnosticSample().cameraReliefKbps, 220);
+    await publisher.tick(8000);
+    assert.equal(budget, 856000);
+    assert.equal(publisher.endpoint.diagnosticSample().cameraReliefKbps, undefined);
+    assert.deepEqual(viewer.fallback, []); assert.deepEqual(publisher.fallback, []);
+    viewer.endpoint.dispose(); publisher.endpoint.dispose();
+});
+
+test('a late camera respects the reservation deadline and browser or track readiness without stale diagnostics', async () => {
+    for (const mode of ['unmute', 'temporary-error', 'expired', 'replace', 'replace-error', 'lower', 'closed', 'new-peer']) {
+        const h = endpoint(true, true, { diagnostics: true, voiceProtection: true });
+        await h.endpoint.setAudio(microphone());
+        const pc = await h.connected(false, false);
+        const video = pc.transceivers[1].sender;
+        let budget = mode === 'lower' ? 140000 : 700000;
+        let writes = 0;
+        video.getParameters = () => ({ encodings: [{ maxBitrate: budget }] });
+        video.setParameters = async p => {
+            writes++;
+            if ((writes === 1 && mode === 'temporary-error') || (writes === 2 && mode === 'replace-error')) throw Error('encoder starting');
+            budget = p.encodings[0].maxBitrate;
+        };
+        pc.rows = [{ id: 'p', type: 'candidate-pair', selected: true, currentRoundTripTime: 0.08 }];
+        h.receive({ kind: 'media', audio: false, video: false, protectVoice: true }); await turn();
+        if (mode === 'expired') await h.tick(12000);
+        if (mode === 'new-peer') h.endpoint.setPeer('p2');
+        const camera = microphone('video');
+        if (mode === 'unmute') camera.pause(true);
+        await h.endpoint.setCamera(camera);
+        if (mode === 'unmute') {
+            assert.equal(budget, 700000);
+            camera.pause(false); await turn();
+        }
+        if (mode === 'temporary-error') {
+            assert.equal(budget, 700000);
+            assert.equal(h.endpoint.diagnosticSample()?.cameraReliefKbps, undefined);
+            await h.tick(2000);
+        }
+        if (mode === 'new-peer' || mode === 'expired') {
+            assert.equal(writes, 0);
+        } else if (mode === 'lower') {
+            assert.equal(writes, 0); await h.tick(2000);
+            assert.equal(h.endpoint.diagnosticSample().cameraReliefKbps, undefined);
+        } else {
+            assert.equal(budget, 220000);
+            await h.tick(2000);
+            assert.equal(h.endpoint.diagnosticSample().cameraReliefKbps, 220);
+            if (mode === 'replace' || mode === 'replace-error') {
+                budget = 600000; // Some encoders reset their parameters during a camera change.
+                await h.endpoint.setCamera(microphone('video'));
+                assert.equal(h.endpoint.diagnosticSample().cameraReliefKbps, undefined);
+                if (mode === 'replace-error') {
+                    assert.equal(budget, 600000);
+                    await h.tick(2000);
+                }
+                assert.equal(budget, 220000);
+                await h.tick(2000);
+                assert.equal(h.endpoint.diagnosticSample().cameraReliefKbps, 220);
+            }
+            if (mode === 'closed') {
+                await h.endpoint.setCamera(null);
+                assert.equal(h.endpoint.diagnosticSample().cameraReliefKbps, undefined);
+            }
+            await h.tick(12000);
+            assert.equal(budget, mode.startsWith('replace') ? 600000 : 700000, mode);
+        }
+        assert.deepEqual(h.fallback, [], mode); h.endpoint.dispose();
+    }
+});
+
+test('weak, stale or silent audio alone never reserves bandwidth for an unpublished camera', async () => {
+    for (const mode of ['loss-only', 'conceal-only', 'silent', 'unknown-silence', 'short', 'older-server']) {
+        const h = endpoint(false, true, { diagnostics: true, voiceProtection: mode !== 'older-server' });
+        const pc = await h.connected(true, false);
+        for (let i = 0; i < 2; i++) {
+            pc.rows = [row('audio', { packetsReceived: i * 92, packetsLost: mode === 'conceal-only' ? 0 : i * 8,
+                timestamp: i * (mode === 'short' ? 200 : 2000), totalSamplesReceived: i * 96000,
+                concealedSamples: mode === 'loss-only' ? 0 : i * 10000,
+                ...(mode !== 'unknown-silence' && { silentConcealedSamples: mode === 'silent' ? i * 10000 : 0 }) })];
+            await h.tick(2000);
+        }
+        assert.equal(h.messages.some(m => m.protectVoice), false, mode);
+        assert.deepEqual(h.fallback, []); h.endpoint.dispose();
+    }
+});
+
 test('screen pressure follows current speech damage between diagnostic reports and stops on recovery', async () => {
     for (const diagnostics of [true, false]) {
         const pressure = [];

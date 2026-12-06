@@ -919,7 +919,7 @@ export class LessonConnectionHandler extends ConnectionHandler {
                 this.send({ type: 'ready', mediaProvider: this.mediaConfig.provider, ...(trtc ? { trtc, screenSnapshots: true, teacherScreen: true,
                     ...(this.peer.p2p && { screenDirect: true, peerScreenDirect: !!other?.screenDirect,
                         screenPreviewDirect: true, peerScreenPreviewDirect: !!other?.screenPreviewDirect, avDiagnostics: true, audioDiagnostics: true, videoDiagnostics: true,
-                        voiceProtection: true, cameraLossRelief: true, pathDiagnostics: true,
+                        voiceProtection: true, cameraLossRelief: true, cameraReliefDiagnostics: true, pathDiagnostics: true,
                         avTransport: this.cloudAv ? 'trtc' : 'direct', ownStreamId: this.connectionId,
                         iceServers: lessonIceServers(this.mediaConfig) }) } : { displayStats: true, cameraFlow: true, cameraVp8: true, screenFlow: true, screenTiles: true, screenVp8: true, screenSharp: true }),
                     screenModes: true, screenMarks: true, mediaUsage: true, lesson: snapshot, peerOnline: !!other, ...(other ? { peerStreamId: other.connectionId } : {}) });

@@ -133,7 +133,8 @@ function measure(current: InboundStats, previous: InboundStats, seconds: number)
     const impaired = severe || (lost >= 3 && loss >= 0.06) || conceal >= 0.08;
     // A receiver can be playing concealed speech out of a long queue even after its network RTT recovers.
     const queuedSpeech = received > 0 && validWindow && silent !== undefined && conceal >= 0.08 && delay >= 0.25;
-    return { severe, impaired, metrics, queuedSpeech };
+    const lostSpeech = received > 0 && validWindow && silent !== undefined && conceal >= 0.08 && lost >= 3 && loss >= 0.06;
+    return { severe, impaired, metrics, queuedSpeech, lostSpeech };
   }
   const decoded = elapsedCounter(current, previous, 'framesDecoded');
   const frames = decoded ?? elapsedCounter(current, previous, 'framesReceived');
@@ -146,7 +147,7 @@ function measure(current: InboundStats, previous: InboundStats, seconds: number)
     if (highLoss) cameraLoss = 'high';
     else if (lost > 0 && decoded === 0) cameraLoss = 'stalled';
   }
-  return { severe, impaired: severe, metrics, cameraLoss, queuedSpeech: false };
+  return { severe, impaired: severe, metrics, cameraLoss, queuedSpeech: false, lostSpeech: false };
 }
 
 function mergePeaks(peaks: QualityMetrics, sample: QualityMetrics) {
@@ -182,7 +183,7 @@ export function createLessonDirect(options: DirectOptions) {
   const audioRate = createRtpBitrateMeter();
   const cameraRate = createRtpBitrateMeter();
   const pathMeter = createDirectPathMeter();
-  let latestDiagnostic: { at: number, audioSendKbps?: number, cameraSendKbps?: number, rttMs?: number, recentMinRttMs?: number, pathProtocol?: 'udp' | 'tcp' } | undefined;
+  let latestDiagnostic: { at: number, audioSendKbps?: number, cameraSendKbps?: number, cameraReliefKbps?: number, rttMs?: number, recentMinRttMs?: number, pathProtocol?: 'udp' | 'tcp' } | undefined;
   let badFor = { audio: 0, video: 0 };
   let videoMissingFor = 0;
   let videoPeaks: QualityMetrics = {};
@@ -198,7 +199,7 @@ export function createLessonDirect(options: DirectOptions) {
   let nextQualityReport = 0;
   let nextVoiceFeedback = 0;
   let cameraReliefUntil = 0;
-  let nextCameraRestore = 0;
+  let nextCameraBudgetCheck = 0;
   let cameraBudgetBeforeRelief: { maxBitrate?: number } | null = null;
   let remote = emptyTracks();
   let advertised = { audio: false, video: false };
@@ -285,7 +286,7 @@ export function createLessonDirect(options: DirectOptions) {
     pc = null;
     cameraBudgetBeforeRelief = null;
     cameraReliefUntil = 0;
-    nextCameraRestore = 0;
+    nextCameraBudgetCheck = 0;
     if (timer !== undefined) clearInterval(timer);
     timer = undefined;
     if (old) {
@@ -329,6 +330,8 @@ export function createLessonDirect(options: DirectOptions) {
     const output = sender(connection, kind);
     if (!output || output.track === local[kind]) return;
     await output.replaceTrack(local[kind]);
+    if (connection !== pc) return;
+    if (kind === 'video') await updateCameraBudget(connection, true);
     if (kind === 'audio' && local.audio) {
       // Some WebKit versions reject encoding priorities; ordinary audio publication still succeeds.
       try {
@@ -345,9 +348,18 @@ export function createLessonDirect(options: DirectOptions) {
 
   // Feedback from the viewer applies only to the camera sent to that viewer.
   // Retain the negotiated track, and restore the original encoder budget on expiry.
-  async function updateCameraBudget(connection: RTCPeerConnection) {
+  function cappedCamera(connection: RTCPeerConnection) {
+    if (!cameraBudgetBeforeRelief || !active(local.video)) return null;
+    const output = sender(connection, 'video');
+    try {
+      if (output?.track === local.video && output.getParameters().encodings[0]?.maxBitrate === CAMERA_RELIEF_BPS) return output.track;
+    } catch { /* No verified encoder budget for this sample. */ }
+    return null;
+  }
+
+  async function updateCameraBudget(connection: RTCPeerConnection, trackChanged = false) {
     const protect = performance.now() < cameraReliefUntil;
-    if (protect === !!cameraBudgetBeforeRelief) return;
+    if (protect === !!cameraBudgetBeforeRelief && !(protect && trackChanged)) return;
     const output = sender(connection, 'video');
     if (!output || (protect && !active(output.track))) return;
     try {
@@ -356,15 +368,25 @@ export function createLessonDirect(options: DirectOptions) {
       if (!encoding) return;
       const original = { maxBitrate: encoding.maxBitrate };
       if (protect) {
-        if (encoding.maxBitrate !== undefined && encoding.maxBitrate <= CAMERA_RELIEF_BPS) return;
+        if (encoding.maxBitrate === CAMERA_RELIEF_BPS) return;
+        cameraBudgetBeforeRelief = null; // A replacement encoder may start with a different budget.
+        if (encoding.maxBitrate !== undefined && encoding.maxBitrate < CAMERA_RELIEF_BPS) return;
         encoding.maxBitrate = CAMERA_RELIEF_BPS;
+      } else if (encoding.maxBitrate !== CAMERA_RELIEF_BPS) {
+        // A later encoder setting owns this budget (e.g. a replacement track with a lower limit).
+        cameraBudgetBeforeRelief = null;
+        if (latestDiagnostic) delete latestDiagnostic.cameraReliefKbps;
+        return;
       } else if (cameraBudgetBeforeRelief?.maxBitrate === undefined) {
         delete encoding.maxBitrate;
       } else {
         encoding.maxBitrate = cameraBudgetBeforeRelief.maxBitrate;
       }
       await output.setParameters(parameters);
-      if (connection === pc) cameraBudgetBeforeRelief = protect ? original : null;
+      if (connection === pc) {
+        cameraBudgetBeforeRelief = protect ? original : null;
+        if (!protect && latestDiagnostic) delete latestDiagnostic.cameraReliefKbps;
+      }
     } catch { /* Unsupported encoders keep their browser-managed quality. */ }
   }
 
@@ -502,6 +524,7 @@ export function createLessonDirect(options: DirectOptions) {
     if (sampling || !connection.getStats) return;
     sampling = true;
     try {
+      const cappedAtStart = options.diagnostics && cappedCamera(connection);
       const report = await connection.getStats();
       if (pc !== connection || fallbackRequested || lastState !== 'connected') return;
       const now = performance.now();
@@ -514,8 +537,10 @@ export function createLessonDirect(options: DirectOptions) {
         const audioSendKbps = audioRate.sample(report, 'outbound-rtp', 'audio');
         const cameraSendKbps = cameraRate.sample(report, 'outbound-rtp', 'video');
         const path = pathMeter.sample(report, now);
-        latestDiagnostic = audioSendKbps === undefined && cameraSendKbps === undefined && path.rttMs === undefined ? undefined : {
-          at: Date.now(), ...(audioSendKbps !== undefined && { audioSendKbps }), ...(cameraSendKbps !== undefined && { cameraSendKbps }), ...path,
+        const cameraCapped = cappedAtStart && cappedAtStart === cappedCamera(connection);
+        latestDiagnostic = audioSendKbps === undefined && cameraSendKbps === undefined && path.rttMs === undefined && !cameraCapped ? undefined : {
+          at: Date.now(), ...(audioSendKbps !== undefined && { audioSendKbps }), ...(cameraSendKbps !== undefined && { cameraSendKbps }),
+          ...(cameraCapped && { cameraReliefKbps: CAMERA_RELIEF_BPS / 1000 }), ...path,
         };
       }
       const rows = new Map<string, InboundStats>();
@@ -525,6 +550,7 @@ export function createLessonDirect(options: DirectOptions) {
       const lossyCameras = new Map<string, CameraLoss>();
       let audioImpaired = false;
       let queuedSpeech = false;
+      let lostSpeech = false;
       let audioArrived = false;
       let audioObserved = false;
       let outboundAudio: RTCOutboundRtpStreamStats | undefined;
@@ -549,6 +575,7 @@ export function createLessonDirect(options: DirectOptions) {
           if (kind === 'audio') {
             audioImpaired ||= measured.impaired;
             queuedSpeech ||= measured.queuedSpeech;
+            lostSpeech ||= measured.lostSpeech;
             const packets = elapsedCounter(row, past, 'packetsReceived');
             audioObserved ||= packets !== undefined;
             audioArrived ||= packets > 0;
@@ -592,8 +619,10 @@ export function createLessonDirect(options: DirectOptions) {
           fallback('quality', evidence);
           return;
         }
-        if (options.voiceProtection && advertised.video && impaired && now >= nextVoiceFeedback
-          && (bad.audio || stalled || evidence.badMs >= 4000 || (visible && queuedSpeech) || (latestDiagnostic?.rttMs ?? 0) >= 350)) {
+        // Corroborated speech damage can precede the camera's first publication at lesson start.
+        const cameraCompeting = advertised.video && (bad.audio || stalled || evidence.badMs >= 4000
+          || (visible && queuedSpeech) || (latestDiagnostic?.rttMs ?? 0) >= 350);
+        if (options.voiceProtection && impaired && now >= nextVoiceFeedback && (lostSpeech || cameraCompeting)) {
           nextVoiceFeedback = now + VOICE_FEEDBACK_INTERVAL;
           signalMedia({ protectVoice: true });
         }
@@ -630,8 +659,9 @@ export function createLessonDirect(options: DirectOptions) {
       state('connected');
       disconnectedAt = null;
       connectedEver = true;
-      if (cameraBudgetBeforeRelief && now >= cameraReliefUntil && now >= nextCameraRestore) {
-        nextCameraRestore = now + STATS_INTERVAL;
+      const needsBudgetUpdate = now < cameraReliefUntil ? !cameraBudgetBeforeRelief && active(local.video) : !!cameraBudgetBeforeRelief;
+      if (needsBudgetUpdate && now >= nextCameraBudgetCheck) {
+        nextCameraBudgetCheck = now + STATS_INTERVAL;
         enqueue(connection, () => updateCameraBudget(connection));
       }
       if (now >= nextSample) {
@@ -696,15 +726,28 @@ export function createLessonDirect(options: DirectOptions) {
     } catch { fallback('unsupported', { trigger: 'unsupported' }); }
   }
 
+  function cameraStateChanged() {
+    publishStatus();
+    if (latestDiagnostic) delete latestDiagnostic.cameraReliefKbps;
+    const connection = pc;
+    if (connection && active(local.video) && performance.now() < cameraReliefUntil) {
+      enqueue(connection, () => updateCameraBudget(connection, true));
+    }
+  }
+
   function watchCapture(kind: Kind, track: MediaStreamTrack | null) {
     if (local[kind] === track) return;
     if (kind === 'video') {
       cameraRate.reset();
-      if (latestDiagnostic) delete latestDiagnostic.cameraSendKbps;
+      if (latestDiagnostic) {
+        delete latestDiagnostic.cameraSendKbps;
+        delete latestDiagnostic.cameraReliefKbps;
+      }
     }
+    const changed = kind === 'video' ? cameraStateChanged : publishStatus;
     for (const event of ['mute', 'unmute', 'ended']) {
-      local[kind]?.removeEventListener(event, publishStatus);
-      track?.addEventListener(event, publishStatus);
+      local[kind]?.removeEventListener(event, changed);
+      track?.addEventListener(event, changed);
     }
     local[kind] = track;
   }
@@ -723,6 +766,7 @@ export function createLessonDirect(options: DirectOptions) {
   return {
     setPeer, receive,
     diagnosticSample() {
+      if (latestDiagnostic?.cameraReliefKbps && (!pc || !cappedCamera(pc))) delete latestDiagnostic.cameraReliefKbps;
       return latestDiagnostic && sampleAt !== null && lastState === 'connected' && performance.now() - sampleAt <= 5000
         ? latestDiagnostic : undefined;
     },

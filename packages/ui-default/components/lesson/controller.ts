@@ -854,7 +854,7 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
           media.configureTransport?.(message.mediaProvider || 'legacy', message.trtc, {
             avTransport: message.avTransport || 'trtc', ownStreamId: message.ownStreamId, iceServers: message.iceServers,
             avDiagnostics: message.avDiagnostics === true, audioDiagnostics: message.audioDiagnostics === true,
-            videoDiagnostics: message.videoDiagnostics === true,
+            videoDiagnostics: message.videoDiagnostics === true, cameraReliefDiagnostics: message.cameraReliefDiagnostics === true,
             voiceProtection: message.voiceProtection === true, cameraLossRelief: message.cameraLossRelief === true,
             pathDiagnostics: message.pathDiagnostics === true,
             screenDirect: message.screenDirect === true, screenPreviewDirect: message.screenPreviewDirect === true,

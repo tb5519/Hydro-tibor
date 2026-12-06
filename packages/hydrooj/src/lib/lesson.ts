@@ -178,7 +178,7 @@ export type LessonQualityEvidence = { trigger: typeof qualityTriggers[number]; s
 const diagnosticScreenModes = ['off', 'pending', 'preview', 'detail', 'trtc', 'snapshot'] as const;
 type DiagnosticScreen = { mode: typeof diagnosticScreenModes[number], kbps?: number };
 interface EndpointMetrics {
-    audioSendKbps?: number; cameraSendKbps?: number; rttMs?: number; recentMinRttMs?: number; pathProtocol?: 'udp' | 'tcp';
+    audioSendKbps?: number; cameraSendKbps?: number; cameraReliefKbps?: number; rttMs?: number; recentMinRttMs?: number; pathProtocol?: 'udp' | 'tcp';
     teacherScreen?: DiagnosticScreen; studentScreen?: DiagnosticScreen;
 }
 export type LessonEndpointReport = EndpointMetrics & { targetStreamId: string, ageMs: number };
@@ -202,10 +202,11 @@ function validDiagnosticScreen(s: any) {
 
 function validEndpointReport(v: any) {
     return v && typeof v === 'object' && !Array.isArray(v) && lessonId(v.targetStreamId) && boundedInteger(v.ageMs, 15000)
-        && Object.keys(v).every(k => ['targetStreamId', 'ageMs', 'audioSendKbps', 'cameraSendKbps', 'rttMs', 'recentMinRttMs', 'pathProtocol', 'teacherScreen', 'studentScreen'].includes(k))
-        && [v.audioSendKbps, v.cameraSendKbps, v.rttMs, v.teacherScreen, v.studentScreen].some(item => item !== undefined)
+        && Object.keys(v).every(k => ['targetStreamId', 'ageMs', 'audioSendKbps', 'cameraSendKbps', 'cameraReliefKbps', 'rttMs', 'recentMinRttMs', 'pathProtocol', 'teacherScreen', 'studentScreen'].includes(k))
+        && [v.audioSendKbps, v.cameraSendKbps, v.cameraReliefKbps, v.rttMs, v.teacherScreen, v.studentScreen].some(item => item !== undefined)
         && (v.audioSendKbps === undefined || boundedInteger(v.audioSendKbps, 1000000))
         && (v.cameraSendKbps === undefined || boundedInteger(v.cameraSendKbps, 1000000))
+        && (v.cameraReliefKbps === undefined || boundedInteger(v.cameraReliefKbps, 1000000) && v.cameraReliefKbps > 0)
         && (v.rttMs === undefined || boundedInteger(v.rttMs, 60000))
         && (v.recentMinRttMs === undefined || boundedInteger(v.recentMinRttMs, 60000) && v.recentMinRttMs <= v.rttMs)
         && (v.pathProtocol === undefined || ['tcp', 'udp'].includes(v.pathProtocol))

@@ -118,7 +118,7 @@ async function check() {
     const reason = { at: traceTime(40), uid: pupil, role: 'student', reason: 'quality',
         evidence: { trigger: 'audio-intermittent', lossPct: 18, jitterMs: 110, badMs: 8000, windowMs: 24000 },
         diagnostics: { at: traceTime(40),
-            teacher: { at: traceTime(40), audioSendKbps: 39, cameraSendKbps: 217, rttMs: 91, recentMinRttMs: 31, pathProtocol: 'udp',
+            teacher: { at: traceTime(40), audioSendKbps: 39, cameraSendKbps: 217, cameraReliefKbps: 220, rttMs: 91, recentMinRttMs: 31, pathProtocol: 'udp',
                 teacherScreen: { mode: 'detail', kbps: 1094 }, studentScreen: { mode: 'preview', kbps: 72 } },
             student: { at: traceTime(40), rttMs: 130, teacherScreen: { mode: 'detail', kbps: 980 } } } };
     await rooms.insertMany([{ ...traceRoom, _id: 'test-switched', avFallback: reason }, { ...traceRoom, _id: 'test-sampled' },
@@ -160,7 +160,7 @@ async function check() {
     assert.match(detail.querySelector('.pu-checkpoints li').textContent, /主音视频切换腾讯/);
     const endpoints = detail.querySelector('.pu-endpoints');
     assert.deepEqual([...endpoints.querySelectorAll('dt')].map(n => n.textContent), ['老师端', '学员端']);
-    assert.match(endpoints.textContent, /语音发送 39 kbps · 摄像头发送 217 kbps · 往返延迟 91 毫秒/);
+    assert.match(endpoints.textContent, /语音发送 39 kbps · 摄像头发送 217 kbps · 摄像头保护上限 220 kbps · 往返延迟 91 毫秒/);
     assert.match(endpoints.textContent, /发送老师屏幕（高清直连）1094 kbps · 接收学员屏幕（直连小窗）72 kbps/);
     assert.match(endpoints.textContent, /语音发送 未测得 · 往返延迟 130 毫秒/);
     assert.match(endpoints.textContent, /接收老师屏幕（高清直连）980 kbps/);
