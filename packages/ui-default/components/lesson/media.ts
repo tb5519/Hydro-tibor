@@ -278,6 +278,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
   let diagnosticsEnabled = false;
   let pathDiagnostics = false;
   let audioDiagnostics = false;
+  let videoDiagnostics = false;
   let fallbackContext: ReturnType<typeof incidentContext>;
   let pendingQuality: { targetStreamId: string; evidence: DirectQualityEvidence; context?: ReturnType<typeof incidentContext> } | undefined;
   let fallbackTimer = 0;
@@ -657,6 +658,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
       };
       const rttMs = metric(av?.rttMs, 60000);
       return { at: av?.at ?? Date.now(), targetStreamId: authoritativePeer, audioSendKbps: metric(av?.audioSendKbps, 1000000), rttMs,
+        ...(videoDiagnostics && { cameraSendKbps: metric(av?.cameraSendKbps, 1000000) }),
         ...(pathDiagnostics && rttMs !== undefined && { recentMinRttMs: metric(av?.recentMinRttMs, rttMs), pathProtocol: av?.pathProtocol }),
         teacherScreen: screenRate('teacher'), studentScreen: screenRate('student') };
     } catch { return undefined; } // A disappearing track must not interrupt a heartbeat or a media handoff.
@@ -668,7 +670,8 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     return ageMs >= 0 && ageMs <= 10000 ? { ...fields, ageMs } : undefined;
   }
   function incidentContext(evidence?: DirectQualityEvidence) {
-    if (audioDiagnostics && (evidence?.trigger === 'sample' || evidence?.trigger.startsWith('audio-'))) {
+    if (audioDiagnostics && evidence && (evidence.trigger === 'sample' || evidence.trigger.startsWith('audio-')
+      || videoDiagnostics && evidence.trigger.startsWith('video-'))) {
       return { at: Date.now(), endpoint: endpointSample() };
     }
     return undefined;
@@ -685,10 +688,10 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
       ...(diagnosticsEnabled && fallbackEvidence && { evidence: fallbackEvidence, ...incidentMessage(fallbackContext) }) });
     fallbackTimer = win.setTimeout(requestCloud, 2500);
   }
-  function startDirect(iceServers: RTCIceServer[], voiceProtection: boolean) {
+  function startDirect(iceServers: RTCIceServer[], voiceProtection: boolean, cameraLossRelief: boolean) {
     if (!current || direct) return;
     const owner = (options.directFactory || createLessonDirect)({
-      teacher: config.uid === current.teacherUid, iceServers, diagnostics: diagnosticsEnabled, pathDiagnostics, voiceProtection, isCameraVisible: visibleCamera,
+      teacher: config.uid === current.teacherUid, iceServers, diagnostics: diagnosticsEnabled, pathDiagnostics, voiceProtection, cameraLossRelief, isCameraVisible: visibleCamera,
       send: signal => !!current && connected && options.send({ ...signal, type: 'av-signal', lessonId: current._id }),
       onRemoteTrack(kind, track) {
         if (direct !== owner) return;
@@ -738,7 +741,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     win.clearTimeout(rtcGrace); rtcGrace = 0;
     screenRoutes.configure(false, '', []); screenRoutesEnabled = false; screenPreviewEnabled = false;
     supportsTeacherScreen = false; teacherShareVersion = 0; lastShareSignal = 0; stopRetries = 0; teacherDesktop.reset();
-    cloudScreenNeeded = false; cloudScreenTrack = null; cloudLocked = false; diagnosticsEnabled = false; audioDiagnostics = false; directLease = '';
+    cloudScreenNeeded = false; cloudScreenTrack = null; cloudLocked = false; diagnosticsEnabled = false; audioDiagnostics = false; videoDiagnostics = false; directLease = '';
     screen?.setTrtc(null); closeDirect(); closeCloud();
     beautyTrack?.stop(); beautyTrack = null; triedBeautyCapture = false; sentCamera = null;
   }
@@ -833,7 +836,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     ensureCloud(); render();
   }
   function configureTransport(next: 'legacy' | 'trtc', ticket?: TrtcTicket,
-    routing?: { avTransport: 'direct' | 'trtc'; ownStreamId?: string; iceServers?: RTCIceServer[]; avDiagnostics?: boolean; audioDiagnostics?: boolean; pathDiagnostics?: boolean; voiceProtection?: boolean; screenDirect?: boolean; screenPreviewDirect?: boolean }) {
+    routing?: { avTransport: 'direct' | 'trtc'; ownStreamId?: string; iceServers?: RTCIceServer[]; avDiagnostics?: boolean; audioDiagnostics?: boolean; videoDiagnostics?: boolean; pathDiagnostics?: boolean; voiceProtection?: boolean; cameraLossRelief?: boolean; screenDirect?: boolean; screenPreviewDirect?: boolean }) {
     if (!current || disposed) return;
     win.clearTimeout(rtcGrace); rtcGrace = 0;
     const changed = provider !== next;
@@ -847,6 +850,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     if (routing) {
       diagnosticsEnabled = routing.avDiagnostics === true;
       audioDiagnostics = diagnosticsEnabled && routing.audioDiagnostics === true;
+      videoDiagnostics = audioDiagnostics && routing.videoDiagnostics === true;
       pathDiagnostics = routing.pathDiagnostics === true;
       screenRoutesEnabled = routing.screenDirect === true;
       screenPreviewEnabled = screenRoutesEnabled && routing.screenPreviewDirect === true;
@@ -855,7 +859,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     if (routing?.avTransport === 'direct' && !cloudLocked) {
       avTransport = 'direct';
       if (directLease !== routing.ownStreamId) { closeDirect(); directLease = routing.ownStreamId || ''; }
-      startDirect(routing.iceServers || [], routing.voiceProtection === true);
+      startDirect(routing.iceServers || [], routing.voiceProtection === true, routing.cameraLossRelief === true);
     } else if (routing || changed) switchToCloud();
     screen?.setTrtc(screenTransport);
     if (avTransport === 'trtc' || needsCloudScreen()) ensureCloud(!!existing);

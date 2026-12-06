@@ -413,6 +413,7 @@ test('captures the endpoint audio payload rate and selected-path RTT from the sa
     const camera = { id: 'cam', type: 'outbound-rtp', kind: 'video', bytesSent: 500000, timestamp: 5000 };
     pc.rows = [transport, selected, inactive, out, camera]; await h.tick(2000);
     assert.equal(h.endpoint.diagnosticSample().audioSendKbps, undefined);
+    assert.equal(h.endpoint.diagnosticSample().cameraSendKbps, undefined);
     assert.equal(h.endpoint.diagnosticSample().rttMs, 71);
     assert.ok(Number.isFinite(h.endpoint.diagnosticSample().at));
     // Independent RTC monotonic timestamps, incl. subsecond interval unrelated to the 2s JS timer.
@@ -420,6 +421,7 @@ test('captures the endpoint audio payload rate and selected-path RTT from the sa
         { ...camera, bytesSent: 518000, timestamp: 6250 }];
     await h.tick(2000);
     assert.equal(h.endpoint.diagnosticSample().audioSendKbps, 32);
+    assert.equal(h.endpoint.diagnosticSample().cameraSendKbps, 115);
     assert.equal(h.endpoint.diagnosticSample().recentMinRttMs, 71);
     assert.equal(h.endpoint.diagnosticSample().rttMs, 720);
     assert.equal(h.endpoint.diagnosticSample().pathProtocol, 'udp');
@@ -427,6 +429,7 @@ test('captures the endpoint audio payload rate and selected-path RTT from the sa
     await h.tick(2000);
     assert.equal(h.endpoint.diagnosticSample().rttMs, undefined);
     assert.equal(h.endpoint.diagnosticSample().audioSendKbps, 0);
+    assert.equal(h.endpoint.diagnosticSample().cameraSendKbps, undefined);
     pc.rows = [inactive, { ...out, ssrc: 52, bytesSent: 194000, timestamp: 10250 }];
     await h.tick(2000);
     assert.equal(h.endpoint.diagnosticSample().audioSendKbps, undefined, 'new SSRC needs its own baseline');
@@ -553,6 +556,119 @@ test('voice protection never postpones the existing six-second fallback for badl
         assert.deepEqual(h.fallback, ['quality']);
         assert.equal(h.evidence[0].trigger, 'audio-continuous');
         assert.equal(h.evidence[0].badMs, 6000);
+        h.endpoint.dispose();
+    }
+});
+
+test('one interval of queued and concealed speech protects the audible direction even with zero packet loss and normal RTT', async () => {
+    const scenarios = ['queued-speech', 'buffer-only', 'concealment-only', 'silent', 'unknown-silence', 'stale-packets',
+        'healthy-replacement', 'short-rtc-sample', 'hidden-camera', 'no-camera', 'muted-mic', 'sleep'];
+    for (const mode of scenarios) {
+        const h = endpoint(false, true, { diagnostics: true, voiceProtection: true });
+        const pc = await h.connected(mode !== 'muted-mic', mode !== 'no-camera');
+        const report = i => {
+            const audio = row('audio', { packetsLost: 0, packetsReceived: mode === 'stale-packets' ? 100 : 100 + i * 100,
+                timestamp: 10000 + i * (mode === 'short-rtc-sample' ? 350 : 2003), totalSamplesReceived: 96000 * i,
+                concealedSamples: mode === 'buffer-only' ? 0 : i * 8640, silentConcealedSamples: mode === 'silent' ? i * 8640 : 0,
+                jitterBufferDelay: i * (mode === 'concealment-only' ? 1 : 32.5), jitterBufferEmittedCount: i * 100, jitter: 0.02 });
+            if (mode === 'unknown-silence') delete audio.silentConcealedSamples;
+            const rows = [audio, row('video', { packetsLost: 0, packetsReceived: i * 200, framesDecoded: i * 60 }),
+                { id: 'pair', type: 'candidate-pair', selected: true, currentRoundTripTime: 0.052 }];
+            if (mode === 'healthy-replacement') rows.push(row('audio', { id: 'current-mic', packetsLost: 0, packetsReceived: i * 100 }));
+            return rows;
+        };
+        if (mode === 'hidden-camera') h.document.visibilityState = 'hidden';
+        pc.rows = report(0); await h.tick(2000);
+        pc.rows = report(1); await h.tick(mode === 'sleep' ? 8000 : 2003);
+        assert.equal(h.messages.some(m => m.protectVoice), mode === 'queued-speech', mode);
+        assert.deepEqual(h.fallback, []);
+        h.endpoint.dispose();
+    }
+});
+
+test('two lossy camera samples reduce only that publisher even with mic off; recovery restores the budget, persistent loss still switches on time', async () => {
+    for (const persistent of [true, false]) {
+        const viewer = endpoint(!persistent, true, { cameraLossRelief: true });
+        const publisher = endpoint(persistent, true, { cameraLossRelief: true });
+        const incoming = await viewer.connected(false, true);
+        const outgoing = await publisher.connected(false, false);
+        const camera = microphone('video');
+        await publisher.endpoint.setCamera(camera);
+        const output = outgoing.transceivers[1].sender;
+        let encoding = { maxBitrate: 900000, maxFramerate: 30 };
+        output.getParameters = () => ({ encodings: [{ ...encoding }] });
+        output.setParameters = async params => { encoding = { ...params.encodings[0] }; };
+        let lost = 0; let received = 0; let frames = 0;
+        const sample = async loss => {
+            lost += loss; received += 100 - loss; frames += 60;
+            incoming.rows = [row('video', { packetsLost: lost, packetsReceived: received, framesDecoded: frames })];
+            await viewer.tick(2000);
+        };
+        await sample(0);
+        await sample(54);
+        assert.ok(!viewer.messages.some(m => m.cameraLossRelief), 'a single burst does not change the camera');
+        await sample(25);
+        const signals = viewer.messages.filter(m => m.cameraLossRelief);
+        assert.equal(signals.length, 1);
+        publisher.receive({ ...signals[0], attempt: publisher.messages[0].attempt }); await turn();
+        assert.deepEqual(encoding, { maxBitrate: 220000, maxFramerate: 30 });
+        assert.equal(output.track, camera);
+        await sample(persistent ? 14 : 0);
+        if (persistent) {
+            assert.deepEqual(viewer.fallback, ['quality']);
+            assert.equal(viewer.evidence[0].trigger, 'video-continuous');
+            assert.equal(viewer.evidence[0].lossPct, 54, 'peak of the whole incident, not only the last sample');
+            assert.equal(viewer.evidence[0].badMs, 6000);
+        } else {
+            await publisher.tick(12000);
+            assert.deepEqual(encoding, { maxBitrate: 900000, maxFramerate: 30 });
+            assert.deepEqual(viewer.fallback, []);
+        }
+        assert.deepEqual(publisher.fallback, []);
+        viewer.endpoint.dispose(); publisher.endpoint.dispose();
+    }
+});
+
+test('camera relief ignores a retired stream beside a healthy one, muted or hidden cameras, missing frames without packet loss, and old servers', async () => {
+    for (const mode of ['replaced', 'hidden', 'disabled', 'missing', 'frozen', 'older-server']) {
+        const h = endpoint(true, true, { cameraLossRelief: mode !== 'older-server' });
+        const p = await h.connected(false, mode !== 'disabled');
+        if (mode === 'hidden') h.document.visibilityState = 'hidden';
+        for (let i = 0; i <= 2; i++) {
+            p.rows = mode === 'missing' ? [] : [row('video', {
+                packetsLost: mode === 'frozen' ? 0 : i * 54, packetsReceived: i * 46, framesDecoded: mode === 'frozen' ? 20 : 20 + i * 60,
+            })];
+            if (mode === 'replaced') p.rows.push(row('video', { id: 'current', packetsLost: 0, packetsReceived: i * 100, framesDecoded: i * 60 }));
+            await h.tick(2000);
+        }
+        assert.equal(h.messages.some(m => m.cameraLossRelief), false, mode);
+        h.endpoint.dispose();
+    }
+});
+
+test('camera relief recognizes an encoder backoff followed by a lossy decoding stall on the same stream', async () => {
+    const burst = { lost: 54, packets: 46, decoded: 10 };
+    const stalled = { lost: 1, packets: 6, decoded: 0 };
+    const scenarios = [
+        [burst, stalled, true], [stalled, burst, true],
+        [stalled, stalled, false], [burst, { ...stalled, lost: 0 }, false], [burst, { ...stalled, packets: 0 }, false],
+        [burst, { ...stalled, decoded: 1 }, false], [burst, { ...stalled, decoded: undefined }, false],
+        [burst, { ...stalled, interval: 200 }, false], [burst, { ...stalled, ssrc: 2 }, false],
+    ];
+    for (const [first, second, expected] of scenarios) {
+        const h = endpoint(false, true, { cameraLossRelief: true });
+        const p = await h.connected(false, true);
+        let frames = 0; let packets = 0; let lost = 0; let timestamp = 10000;
+        const sample = async piece => {
+            frames += piece.decoded || 0; packets += piece.packets; lost += piece.lost; timestamp += piece.interval || 2000;
+            p.rows = [row('video', { ssrc: piece.ssrc || 1, timestamp, framesReceived: frames, packetsReceived: packets, packetsLost: lost,
+                ...(piece.decoded !== undefined && { framesDecoded: frames }) })];
+            await h.tick(2000);
+        };
+        await sample({ packets: 100, lost: 0, decoded: 60 });
+        await sample(first); await sample(second);
+        assert.equal(h.messages.some(m => m.cameraLossRelief), expected, JSON.stringify([first, second]));
+        assert.deepEqual(h.fallback, []);
         h.endpoint.dispose();
     }
 });

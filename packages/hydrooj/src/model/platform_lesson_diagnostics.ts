@@ -58,10 +58,11 @@ function endpointDetails(diagnostics?: LessonAudioDiagnostics) {
             screenText(reading.studentScreen, role === 'student' ? '发送学员屏幕' : '接收学员屏幕')].filter(Boolean);
         if (reading.teacherScreen?.mode === 'off' && reading.studentScreen?.mode === 'off') screens.push('双方未共享屏幕');
         const bitrate = reading.audioSendKbps === undefined ? '未测得' : `${reading.audioSendKbps} kbps`;
+        const camera = reading.cameraSendKbps === undefined ? '' : ` · 摄像头发送 ${reading.cameraSendKbps} kbps`;
         const latency = reading.rttMs === undefined ? '未测得' : `${reading.rttMs} 毫秒`;
         const baseline = reading.recentMinRttMs === undefined ? '' : ` · 同一路径近一分钟最低 ${reading.recentMinRttMs} 毫秒`;
         const protocol = reading.pathProtocol ? ` · ${reading.pathProtocol.toUpperCase()}` : '';
-        return { label, time: localTime(reading.at), summary: `语音发送 ${bitrate} · 往返延迟 ${latency}${baseline}${protocol}`, screens: screens.join(' · ') };
+        return { label, time: localTime(reading.at), summary: `语音发送 ${bitrate}${camera} · 往返延迟 ${latency}${baseline}${protocol}`, screens: screens.join(' · ') };
     });
 }
 

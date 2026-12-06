@@ -22,6 +22,13 @@ async function startPeer(teacher) {
     function paint() {
         ctx.fillStyle = teacher ? '#943721' : '#266ad0'; ctx.fillRect(0, 0, 320, 180);
         ctx.fillStyle = 'white'; ctx.fillRect(++frame % 100, 8, 8, 8);
+        // A moving checkerboard on half the frame gives the camera-loss fixture meaningful RTP traffic.
+        if (window.exerciseCameraLoss && teacher) {
+            ctx.fillStyle = '#f6bc7a';
+            for (let x = 180; x < 320; x += 12) {
+                for (let y = 0; y < 180; y += 12) ctx.fillRect(x + frame % 4, y + frame % 5, 6, 6);
+            }
+        }
     }
     paint(); setInterval(paint, 50);
     const camera = canvas.captureStream(20).getVideoTracks()[0];
@@ -34,11 +41,22 @@ async function startPeer(teacher) {
     const NativePeer = window.RTCPeerConnection;
     window.RTCPeerConnection = class extends NativePeer {
         constructor(config) { super(config); window.classPeer = this; }
+        async getStats(...args) {
+            const report = await super.getStats(...args);
+            if (diagnostics.cameraLoss) {
+                diagnostics.cameraLoss.push([...report.values()].filter(r => r.type === 'inbound-rtp' && r.kind === 'video')
+                    .map(r => ({ lost: r.packetsLost, received: r.packetsReceived, decoded: r.framesDecoded })));
+            }
+            return report;
+        }
     };
+    window.cameraBudget = () => classPeer.getSenders().find(s => s.track?.kind === 'video')
+        .getParameters().encodings[0].maxBitrate ?? null;
     window.engine = Direct.createLessonDirect({
-        teacher, iceServers: [], diagnostics: true, pathDiagnostics: true, voiceProtection: true,
+        teacher, iceServers: [], diagnostics: true, pathDiagnostics: true, voiceProtection: true, cameraLossRelief: true,
         send(signal) {
             window.attempt = signal.attempt; window.remoteId = signal.targetStreamId;
+            if (diagnostics.cameraLoss && signal.cameraLossRelief) diagnostics.cameraLoss.push('requested-camera-relief');
             void window.deliver(signal); return true;
         },
         onConnection(state) { diagnostics.states.push(state); },
@@ -75,13 +93,24 @@ async function lossyPath(t, mode) {
     let impairedSince;
     let received = 0;
     let dropped = 0;
+    let firstCameraTimestamp;
+    let videoTypes = new Set();
+    let retransmissionTypes = new Set();
     socket.on('message', (bytes, origin) => {
         const role = originalPorts.indexOf(origin.port);
         if (origin.address !== host || role < 0 || !originalPorts[1 - role]) return;
         received++;
         if (impairedSince) {
             const congested = (Date.now() - impairedSince) % 6000 < 4000;
-            const drop = mode === 'one-way' ? role === 0 && congested && (received * 73) % 100 < 35
+            const payloadType = bytes[1] & 0x7f;
+            const video = role === 0 && bytes[0] >> 6 === 2 && !(bytes[1] >= 192 && bytes[1] <= 223)
+                && videoTypes.has(payloadType);
+            // Drop contiguous 150-ms spans per 500 ms on the negotiated 90-kHz video clock.
+            // This leaves complete frames between bursts, including recovery keyframes.
+            if (video && firstCameraTimestamp === undefined) firstCameraTimestamp = bytes.readUInt32BE(4);
+            const inCameraBurst = video && ((bytes.readUInt32BE(4) - firstCameraTimestamp) >>> 0) % 45000 < 13500;
+            const drop = mode === 'camera-only' ? video && (retransmissionTypes.has(payloadType) || inCameraBurst)
+                : mode === 'one-way' ? role === 0 && congested && (received * 73) % 100 < 35
                 : (received * 73) % 100 < 72;
             if (drop) { dropped++; return; }
         }
@@ -90,6 +119,14 @@ async function lossyPath(t, mode) {
     return {
         rewrite(role, message) {
             if (message.kind === 'offer' || message.kind === 'answer') {
+                if (mode === 'camera-only' && role === 0) {
+                    const media = message.sdp.split(/(?=^m=)/m).find(section => section.startsWith('m=video '));
+                    if (media) {
+                        videoTypes = new Set(media.split(/\r?\n/, 1)[0].split(/\s+/).slice(3).map(Number));
+                        retransmissionTypes = new Set([...media.matchAll(/^a=rtpmap:(\d+) (?:rtx|ulpfec|flexfec)/gim)]
+                            .map(match => Number(match[1])));
+                    }
+                }
                 return { ...message, sdp: message.sdp.replace(/^a=candidate:.*\r?\n/gmi, '') };
             }
             if (message.kind !== 'ice') return message;
@@ -105,6 +142,49 @@ async function lossyPath(t, mode) {
         impair() { assert(received > 0, 'the test link must actually carry media'); impairedSince = Date.now(); },
         get dropped() { return dropped; },
     };
+}
+
+async function verifyCameraLoss(t, link, pages) {
+    const [teacher, student] = pages;
+    const initial = await Promise.all(pages.map(page => page.evaluate(() => cameraBudget())));
+    const received = () => Promise.all(pages.map(page => page.evaluate(async () => {
+        const inbound = [...(await classPeer.getStats()).values()].filter(r => r.type === 'inbound-rtp');
+        return { audio: inbound.find(r => r.kind === 'audio').packetsReceived, video: inbound.find(r => r.kind === 'video').framesDecoded };
+    })));
+    // A healthy receiver sends camera feedback over the same signaling path, so browser encoder
+    // restoration can be verified independently of a decoder's recovery time after real RTP loss.
+    await student.evaluate(() => window.deliver({ kind: 'media', attempt, targetStreamId: remoteId,
+        audio: true, video: true, cameraLossRelief: true }));
+    await teacher.waitForFunction(() => cameraBudget() === 220000, null, { timeout: 3500 });
+    assert.equal(await student.evaluate(() => cameraBudget()), initial[1]);
+    await teacher.waitForFunction(budget => cameraBudget() === budget, initial[0], { timeout: 20000 });
+    for (const page of pages) {
+        assert.deepEqual(await page.evaluate(() => diagnostics.fallback), []);
+        assert(await page.evaluate(() => playback() && !diagnostics.audio.muted));
+    }
+    // Impair only actual teacher-to-student video RTP. Forward audio, RTCP and the opposite video.
+    const lastSample = await student.evaluate(() => engine.diagnosticSample()?.at);
+    await student.waitForFunction(at => engine.diagnosticSample()?.at > at, lastSample);
+    const beforeLoss = await received();
+    await student.evaluate(() => { diagnostics.cameraLoss = []; });
+    link.impair();
+    await teacher.waitForFunction(() => cameraBudget() === 220000, null, { timeout: 12000 }).catch(async error => {
+        t.diagnostic(JSON.stringify({ dropped: link.dropped,
+            receiver: await student.evaluate(() => ({ fallback: diagnostics.fallback, samples: diagnostics.cameraLoss })) }));
+        throw error;
+    });
+    assert(link.dropped > 0);
+    assert.equal(await student.evaluate(() => cameraBudget()), initial[1]);
+    assert.equal(await student.evaluate(() => diagnostics.fallback.length), 0);
+    await student.waitForFunction(() => diagnostics.fallback.length, null, { timeout: 25000 });
+    const failure = await student.evaluate(() => diagnostics.fallback[0]);
+    assert.equal(failure.trigger, 'video-continuous');
+    assert.equal(await teacher.evaluate(() => diagnostics.fallback.length), 0);
+    assert(failure.sample.audioSendKbps > 0);
+    const afterLoss = await received();
+    assert(afterLoss.every((peer, i) => peer.audio > beforeLoss[i].audio), 'both audio receivers progressed during video loss');
+    assert(afterLoss[0].video > beforeLoss[0].video, 'the opposite camera kept decoding');
+    t.diagnostic('The encoder restored its original budget on a healthy link. Real one-way camera loss then capped only the impaired sender before sustained loss triggered video fallback.');
 }
 
 async function paired(t, withWebKit, lossMode) {
@@ -145,6 +225,7 @@ async function paired(t, withWebKit, lossMode) {
             if (delivered) return pages[1 - i].evaluate(packet => window.engine?.receive(packet), { ...delivered, streamId: ids[i] });
         });
         await page.goto(url);
+        if (lossMode === 'camera-only') await page.evaluate(() => { window.exerciseCameraLoss = true; });
         await page.evaluate(teacher => {
             document.querySelector('button').onclick = () => { window.started = window.startTestPeer(teacher); };
         }, i === 0);
@@ -181,6 +262,12 @@ async function paired(t, withWebKit, lossMode) {
         + endpointSamples.map(s => s.audioSendKbps + '/' + s.rttMs).join(', '));
     if (link) {
         await Promise.all(pages.map(page => page.waitForFunction(() => diagnostics.states.includes('connected'))));
+        if (lossMode === 'camera-only') {
+            await verifyCameraLoss(t, link, pages);
+            assert.deepEqual(errors, []);
+            await Promise.all(pages.map(page => page.evaluate(() => engine.dispose())));
+            return;
+        }
         if (lossMode === 'one-way') {
             await Promise.all(pages.map(page => page.evaluate(() => engine.setCamera(null))));
             await Promise.all(pages.map(page => page.waitForFunction(() => !document.querySelector('video').srcObject)));
@@ -242,6 +329,8 @@ if (process.env.LESSON_MAC_BROWSERS === '1') {
 }
 
 if (process.env.LESSON_RTC_PACKET_LOSS === '1') {
+    it('one-way camera packet loss reduces only its sender budget, restores it, and preserves the severe fallback',
+        t => paired(t, false, 'camera-only'));
     it('an unreachable direct route still triggers the original timeout with a redacted reason on both ends',
         t => paired(t, false, 'unreachable'));
     it('sustained 72% datagram loss in an established browser call requests a room-wide fallback', t => paired(t, false, 'severe'));

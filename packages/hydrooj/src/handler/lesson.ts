@@ -587,9 +587,12 @@ export class LessonConnectionHandler extends ConnectionHandler {
             .catch(error => this.ctx.logger?.warn?.('Cannot attach classroom endpoint sample: %s', error.name));
     }
 
-    private audioDiagnostics(payload: { evidence?: LessonQualityEvidence, ageMs?: number, targetStreamId: string, endpoint?: LessonEndpointReport },
+    private incidentDiagnostics(payload: { evidence?: LessonQualityEvidence, ageMs?: number, targetStreamId: string, endpoint?: LessonEndpointReport },
         receivedAt: number): LessonAudioDiagnostics | undefined {
-        if (!payload.evidence || !(payload.evidence.trigger === 'sample' || payload.evidence.trigger.startsWith('audio-'))
+        const trigger = payload.evidence?.trigger;
+        // Older browsers retry camera fallbacks without the original incident age.
+        // They can switch, but a later retry cannot identify a contemporaneous reading.
+        if (!trigger || !(trigger === 'sample' || trigger.startsWith('audio-') || trigger.startsWith('video-') && payload.ageMs !== undefined)
             || payload.ageMs > 15000) return undefined;
         if (payload.endpoint) this.rememberEndpoint(payload.endpoint, receivedAt);
         const eventAt = receivedAt - (payload.ageMs || 0);
@@ -614,7 +617,7 @@ export class LessonConnectionHandler extends ConnectionHandler {
         this.lastQualityReport = at;
         try {
             if (await lesson.currentAvPair(this.room, this.peer, quality.targetStreamId) && !this.cloudAv && !this.closing) {
-                const diagnostics = this.audioDiagnostics(quality, at);
+                const diagnostics = this.incidentDiagnostics(quality, at);
                 const id = await recordQuality(this.room, this.peer._id, at, quality.evidence, diagnostics);
                 if (id && diagnostics) this.requestRemoteDiagnostics(diagnostics, id, quality.targetStreamId, false);
             }
@@ -637,7 +640,7 @@ export class LessonConnectionHandler extends ConnectionHandler {
         if (!await this.authorizedAvPeer(payload.targetStreamId, payload.type === 'av-fallback')) return;
         if (payload.type === 'av-fallback') {
             const reason = ['unsupported', 'timeout', 'failed', 'quality'].includes(payload.reason) ? payload.reason : 'unspecified';
-            const diagnostics = this.audioDiagnostics(payload, receivedAt);
+            const diagnostics = this.incidentDiagnostics(payload, receivedAt);
             const switched = await lesson.switchAvToTrtc(this.room, emitLesson, this.peer._id, reason, payload.evidence, diagnostics);
             if (switched && diagnostics) this.requestRemoteDiagnostics(diagnostics, this.room._id, payload.targetStreamId, true);
         }
@@ -915,8 +918,8 @@ export class LessonConnectionHandler extends ConnectionHandler {
             if (announce) {
                 this.send({ type: 'ready', mediaProvider: this.mediaConfig.provider, ...(trtc ? { trtc, screenSnapshots: true, teacherScreen: true,
                     ...(this.peer.p2p && { screenDirect: true, peerScreenDirect: !!other?.screenDirect,
-                        screenPreviewDirect: true, peerScreenPreviewDirect: !!other?.screenPreviewDirect, avDiagnostics: true, audioDiagnostics: true,
-                        voiceProtection: true, pathDiagnostics: true,
+                        screenPreviewDirect: true, peerScreenPreviewDirect: !!other?.screenPreviewDirect, avDiagnostics: true, audioDiagnostics: true, videoDiagnostics: true,
+                        voiceProtection: true, cameraLossRelief: true, pathDiagnostics: true,
                         avTransport: this.cloudAv ? 'trtc' : 'direct', ownStreamId: this.connectionId,
                         iceServers: lessonIceServers(this.mediaConfig) }) } : { displayStats: true, cameraFlow: true, cameraVp8: true, screenFlow: true, screenTiles: true, screenVp8: true, screenSharp: true }),
                     screenModes: true, screenMarks: true, mediaUsage: true, lesson: snapshot, peerOnline: !!other, ...(other ? { peerStreamId: other.connectionId } : {}) });

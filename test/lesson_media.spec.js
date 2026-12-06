@@ -1084,6 +1084,32 @@ it('preserves the receiver readings at the audio incident while later pulses rep
     f.media.stop();
 });
 
+it('includes the two media bitrates on a camera fallback only if the server supports camera diagnostics', async t => {
+    for (const enabled of [true, false]) {
+        const { f, peers } = fixtureWithDirect(t, lesson.teacherUid);
+        await connectDirect(f, { ...directSettings, avDiagnostics: true, audioDiagnostics: true, videoDiagnostics: enabled });
+        const peer = peers[0];
+        peer.diagnosticSample = () => ({ at: f.now - 500, audioSendKbps: 30, cameraSendKbps: 192, rttMs: 240 });
+        const pulse = f.media.diagnosticEndpoint();
+        assert.equal(pulse.cameraSendKbps, enabled ? 192 : undefined);
+        assert.equal(pulse.audioSendKbps, 30);
+        peer.callbacks.onFallback('quality', { trigger: 'video-continuous', lossPct: 11 });
+        const request = f.sent.at(-1);
+        assert.equal(request.type, 'av-fallback');
+        assert.equal(request.evidence.trigger, 'video-continuous');
+        if (enabled) {
+            assert.equal(request.endpoint.targetStreamId, peer.id);
+            assert.equal(request.endpoint.cameraSendKbps, 192);
+            assert.equal(request.endpoint.rttMs, 240);
+            assert.ok(request.endpoint.ageMs >= 500 && request.ageMs < 500);
+        } else {
+            assert.equal(request.endpoint, undefined);
+            assert.equal(request.ageMs, undefined);
+        }
+        f.media.stop();
+    }
+});
+
 it('keeps a direct classroom out of Tencent until both endpoints have the cloud decision, then preserves the route on reconnect', async t => {
     const { f, peers } = fixtureWithDirect(t, lesson.teacherUid);
     await connectDirect(f);

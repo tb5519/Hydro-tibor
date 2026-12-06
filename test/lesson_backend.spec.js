@@ -1121,6 +1121,32 @@ describe('direct classroom audio and video', () => {
         ['student', 201, 240, 11, 'trtc', undefined, 74]);
         assert(!teacher.sent.concat(student.sent).some(m => m.type === 'endpoint-reading' || m.diagnostics));
     });
+    it('correlates camera loss with the exact sender and receiving teacher before switching to Tencent', async () => {
+        const { room, teacher, student } = await activePair('hybrid');
+        assert.equal(ready(teacher).videoDiagnostics, true);
+        const tId = ready(teacher).ownStreamId, sId = ready(student).ownStreamId;
+        await student.instance.message({ type: 'pulse', endpoint: { ageMs: 0, targetStreamId: tId, cameraSendKbps: 182, rttMs: 51 } });
+        await student.instance.message({ type: 'pulse', endpoint: { ageMs: 0, targetStreamId: 'retired-teacher', cameraSendKbps: 999 } });
+        await teacher.instance.message({ type: 'av-fallback', lessonId: room._id, targetStreamId: sId, reason: 'quality', ageMs: 100,
+            evidence: { trigger: 'video-continuous', lossPct: 12 },
+            endpoint: { ageMs: 120, targetStreamId: sId, audioSendKbps: 25, rttMs: 97, studentScreen: { mode: 'preview', kbps: 78 } } });
+        await settle();
+        const result = await model.rooms.findOne({ _id: room._id });
+        assert.equal(result.avTransport, 'trtc');
+        const { diagnostics, role } = result.avFallback;
+        assert.deepEqual([role, diagnostics.student.cameraSendKbps, diagnostics.student.rttMs, diagnostics.teacher.audioSendKbps,
+            diagnostics.teacher.rttMs, diagnostics.teacher.studentScreen.kbps], ['teacher', 182, 51, 25, 97, 78]);
+        assert(!teacher.sent.concat(student.sent).some(m => m.type === 'endpoint-reading' || m.diagnostics));
+    });
+    it('honors a legacy camera fallback without assigning a sample to an unknown incident time', async () => {
+        const { room, teacher, student } = await activePair('hybrid');
+        await student.instance.message({ type: 'av-fallback', lessonId: room._id, targetStreamId: ready(teacher).ownStreamId,
+            reason: 'quality', evidence: { trigger: 'video-missing' } });
+        const result = await model.rooms.findOne({ _id: room._id });
+        assert.equal(result.avTransport, 'trtc');
+        assert.equal(result.avFallback.evidence.trigger, 'video-missing');
+        assert.equal(result.avFallback.diagnostics, undefined);
+    });
     it('can fill a fallback with a late pre-switch pulse but does not attach post-switch measurements', async () => {
         const { room, teacher, student } = await activePair('hybrid');
         const tId = ready(teacher).ownStreamId, sId = ready(student).ownStreamId;

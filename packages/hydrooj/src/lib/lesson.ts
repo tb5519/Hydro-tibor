@@ -178,7 +178,7 @@ export type LessonQualityEvidence = { trigger: typeof qualityTriggers[number]; s
 const diagnosticScreenModes = ['off', 'pending', 'preview', 'detail', 'trtc', 'snapshot'] as const;
 type DiagnosticScreen = { mode: typeof diagnosticScreenModes[number], kbps?: number };
 interface EndpointMetrics {
-    audioSendKbps?: number; rttMs?: number; recentMinRttMs?: number; pathProtocol?: 'udp' | 'tcp';
+    audioSendKbps?: number; cameraSendKbps?: number; rttMs?: number; recentMinRttMs?: number; pathProtocol?: 'udp' | 'tcp';
     teacherScreen?: DiagnosticScreen; studentScreen?: DiagnosticScreen;
 }
 export type LessonEndpointReport = EndpointMetrics & { targetStreamId: string, ageMs: number };
@@ -202,9 +202,10 @@ function validDiagnosticScreen(s: any) {
 
 function validEndpointReport(v: any) {
     return v && typeof v === 'object' && !Array.isArray(v) && lessonId(v.targetStreamId) && boundedInteger(v.ageMs, 15000)
-        && Object.keys(v).every(k => ['targetStreamId', 'ageMs', 'audioSendKbps', 'rttMs', 'recentMinRttMs', 'pathProtocol', 'teacherScreen', 'studentScreen'].includes(k))
-        && [v.audioSendKbps, v.rttMs, v.teacherScreen, v.studentScreen].some(item => item !== undefined)
+        && Object.keys(v).every(k => ['targetStreamId', 'ageMs', 'audioSendKbps', 'cameraSendKbps', 'rttMs', 'recentMinRttMs', 'pathProtocol', 'teacherScreen', 'studentScreen'].includes(k))
+        && [v.audioSendKbps, v.cameraSendKbps, v.rttMs, v.teacherScreen, v.studentScreen].some(item => item !== undefined)
         && (v.audioSendKbps === undefined || boundedInteger(v.audioSendKbps, 1000000))
+        && (v.cameraSendKbps === undefined || boundedInteger(v.cameraSendKbps, 1000000))
         && (v.rttMs === undefined || boundedInteger(v.rttMs, 60000))
         && (v.recentMinRttMs === undefined || boundedInteger(v.recentMinRttMs, 60000) && v.recentMinRttMs <= v.rttMs)
         && (v.pathProtocol === undefined || ['tcp', 'udp'].includes(v.pathProtocol))
@@ -222,13 +223,14 @@ function validEvidence(value: any): value is LessonQualityEvidence {
 
 function validAvSignal(value: any) {
     if (typeof value.attempt !== 'string' || !/^[a-zA-Z0-9_-]{1,96}$/.test(value.attempt)) return false;
-    if (value.kind !== 'media' && ('speaking' in value || 'speechCheck' in value || 'protectVoice' in value)) return false;
+    if (value.kind !== 'media' && ('speaking' in value || 'speechCheck' in value || 'protectVoice' in value || 'cameraLossRelief' in value)) return false;
     if (value.kind === 'offer' || value.kind === 'answer') {
         return typeof value.sdp === 'string' && /^v=0\r?\n/.test(value.sdp) && value.sdp.length <= 65536
             && !('candidate' in value || 'audio' in value || 'video' in value);
     }
     if (value.kind === 'media') return typeof value.audio === 'boolean' && typeof value.video === 'boolean'
         && (value.protectVoice === undefined || value.protectVoice === true)
+        && (value.cameraLossRelief === undefined || value.cameraLossRelief === true)
         && (value.speaking === undefined || typeof value.speaking === 'boolean')
         && (value.speechCheck === undefined || value.speechCheck === true && value.speaking === undefined)
         && !('candidate' in value || 'sdp' in value);
@@ -265,7 +267,7 @@ export function validateLessonMessage(value: any) {
     if (!value || typeof value !== 'object' || Array.isArray(value)) invalid();
     const fields: Record<string, string[]> = {
         join: ['type', 'lessonId', 'tabId', 'trtc', 'p2p'], pulse: ['type', 'display', 'usage', 'quality', 'screenDirect', 'screenPreviewDirect', 'endpoint'],
-        'av-signal': ['type', 'lessonId', 'targetStreamId', 'attempt', 'kind', 'sdp', 'candidate', 'audio', 'video', 'speaking', 'speechCheck', 'protectVoice'],
+        'av-signal': ['type', 'lessonId', 'targetStreamId', 'attempt', 'kind', 'sdp', 'candidate', 'audio', 'video', 'speaking', 'speechCheck', 'protectVoice', 'cameraLossRelief'],
         'av-fallback': ['type', 'lessonId', 'targetStreamId', 'reason', 'evidence', 'ageMs', 'endpoint'],
         'screen-signal': ['type', 'lessonId', 'targetStreamId', 'publisher', 'screenId', 'attempt', 'kind', 'sdp', 'candidate', 'frames', 'stressed', ...progressFields],
         'screen-fallback': ['type', 'lessonId', 'targetStreamId', 'publisher', 'screenId', 'reason', ...fallbackFields],
