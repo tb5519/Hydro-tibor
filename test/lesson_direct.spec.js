@@ -542,6 +542,41 @@ test('camera relief respects existing ceilings, older WebKit, old servers and ne
     }
 });
 
+test('screen pressure follows current speech damage between diagnostic reports and stops on recovery', async () => {
+    for (const diagnostics of [true, false]) {
+        const pressure = [];
+        let at = 0;
+        const h = endpoint(false, true, { diagnostics, onAudioPressure: () => pressure.push(at) });
+        const pc = await h.connected(true, false);
+        let concealed = 0;
+        for (at = 2000; at <= 16000; at += 2000) {
+            if (at === 4000 || at === 12000) concealed += 8640;
+            pc.rows = [row('audio', { packetsReceived: at / 20, packetsLost: 0, totalSamplesReceived: at * 48,
+                concealedSamples: concealed, silentConcealedSamples: 0, jitterBufferDelay: at * 0.325, jitterBufferEmittedCount: at })];
+            await h.tick(2000);
+        }
+        assert.deepEqual(pressure, [4000, 12000]);
+        assert.equal(h.quality.length, diagnostics ? 1 : 0, 'the second impairment is inside the 10-second reporting throttle');
+        assert.deepEqual(h.fallback, []);
+        h.endpoint.dispose();
+    }
+});
+
+test('the final damaged audio sample protects independent screens even if their update fails during handoff', async () => {
+    let calls = 0;
+    const h = endpoint(false, true, { diagnostics: true, onAudioPressure() { calls++; throw Error('screen ended'); } });
+    const pc = await h.connected(true, false);
+    for (let i = 0; i <= 3; i++) {
+        pc.rows = [row('audio', { packetsReceived: i * 75, packetsLost: i * 25 })];
+        await h.tick(2000);
+        if (i < 3) assert.deepEqual(h.fallback, []);
+    }
+    assert.equal(calls, 3);
+    assert.equal(h.evidence[0].trigger, 'audio-continuous');
+    assert.equal(h.evidence[0].badMs, 6000);
+    h.endpoint.dispose();
+});
+
 test('voice protection never postpones the existing six-second fallback for badly damaged speech', async () => {
     for (const supported of [true, false]) {
         const h = endpoint(false, true, { diagnostics: true, voiceProtection: supported });

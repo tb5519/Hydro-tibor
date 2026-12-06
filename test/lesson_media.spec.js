@@ -1010,9 +1010,9 @@ async function connectCloudFixture(f, ticket) {
 const ticket = { sdkAppId: 123456, userId: 'learner', peerUserId: 'teacher', userSig: 'short-ticket',
     privateMapKey: 'private-room-ticket', strRoomId: 'lesson_123', expiresAt: Date.now() + 600000 };
 
-function fixtureWithDirect(t, uid) {
+function fixtureWithDirect(t, uid, options = {}) {
     const peers = [];
-    const f = fixture(t, { trtc: true, uid, manualClock: true, directFactory(callbacks) {
+    const f = fixture(t, { trtc: true, uid, manualClock: true, ...options, directFactory(callbacks) {
         const peer = { callbacks, disposed: false,
             setPeer(id) { this.id = id; }, setCamera(track) { this.camera = track; },
             setAudio(track) { this.audio = track; }, receive(signal) { this.signal = signal; },
@@ -1053,6 +1053,38 @@ it('sends diagnostics only when negotiated and scopes samples and fallback retri
         assert.equal(f.sent.filter(m => m.type === 'av-fallback').length, 1);
         f.media.stop();
     }
+});
+
+it('keeps the learner desktop under voice protection until ten seconds after the latest impairment even between quality reports', async t => {
+    const pressure = [];
+    const { f, peers } = fixtureWithDirect(t, lesson.studentUid, { screenDirectFactory(options) {
+        assert.equal(options.publisher, true);
+        return { setTrack() {}, setPeer() {}, receive() {}, confirmFrame() {}, dispose() {},
+            setAudioPressure(value) { pressure.push(value); } };
+    } });
+    await connectDirect(f, { ...directSettings, screenDirect: true, avDiagnostics: true });
+    f.media.receive({ type: 'peer', online: true, streamId: 'teacher-screen-tab', screenModes: true, screenDirect: true });
+    f.media.receive(screenMessage('screen-view', { watching: true, mode: 'detail', screenId: 'learner-desktop' }));
+    f.document.querySelector('[data-lesson-screen-share]').click();
+    await tick();
+    assert.deepEqual(pressure, [false]);
+
+    const { callbacks } = peers[0];
+    callbacks.onAudioPressure();
+    callbacks.onQuality({ trigger: 'sample', badMs: 2000, windowMs: 24000, concealPct: 9, bufferMs: 325 });
+    assert.ok(f.media.takeDirectQuality());
+    f.advance(8000);
+    callbacks.onAudioPressure();
+    assert.equal(f.media.takeDirectQuality(), undefined);
+    f.advance(2000);
+    f.advance(7999);
+    assert(pressure.length > 1 && pressure.slice(1).every(Boolean), 'the initial deadline cannot release or cycle the encoder');
+    f.advance(1);
+    assert.equal(pressure.at(-1), false);
+    const count = pressure.length;
+    f.advance(10000);
+    assert.equal(pressure.length, count, 'the expired protection is cleared once');
+    assert.equal(f.rtcInstances.length, 0);
 });
 
 it('preserves the receiver readings at the audio incident while later pulses report the latest measurements', async t => {

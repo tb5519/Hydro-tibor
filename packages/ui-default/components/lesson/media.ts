@@ -706,10 +706,12 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
         if (stream) void playDirect(kind);
       },
       onConnection(state) { if (direct === owner) { directState = state; render(); } },
+      onAudioPressure() {
+        if (direct === owner && avTransport === 'direct' && connected && authoritativePeer) screenRoutes.protectAudio();
+      },
       onQuality(evidence) {
         if (direct === owner && diagnosticsEnabled && avTransport === 'direct' && connected && authoritativePeer) {
           pendingQuality = { targetStreamId: authoritativePeer, evidence, context: incidentContext(evidence) };
-          if (evidence.trigger === 'sample' || evidence.trigger.startsWith('audio-')) screenRoutes.protectAudio();
         }
       },
       onFallback(reason, evidence) {

@@ -32,6 +32,7 @@ interface DirectOptions {
   voiceProtection?: boolean;
   cameraLossRelief?: boolean;
   pathDiagnostics?: boolean;
+  onAudioPressure?: () => void;
   onQuality?: (sample: DirectQualityEvidence) => void;
   onConnection?: (state: Connection) => void;
   onFallback: (reason: Fallback, evidence?: DirectQualityEvidence) => void;
@@ -579,6 +580,10 @@ export function createLessonDirect(options: DirectOptions) {
         const stalled = noAudio && now <= remoteSpeechUntil;
         stalledFor = stalled ? stalledFor + interval : 0;
         const impaired = (audioImpaired && !healthy.audio) || stalled;
+        if (impaired) {
+          // Refresh screen protection from the latest damage, including the sample that triggers a handoff.
+          try { options.onAudioPressure?.(); } catch { /* A disappearing screen must not interrupt the AV fallback. */ }
+        }
         const evidence = recordAudio(now, interval, impaired, metrics.audio);
         if (stalledFor >= BAD_MEDIA_TIME) evidence.trigger = 'audio-stalled';
         else if (badFor.audio >= BAD_MEDIA_TIME) evidence.trigger = 'audio-continuous';
