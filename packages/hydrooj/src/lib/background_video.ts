@@ -8,6 +8,7 @@ import assetStorage from './asset_storage';
 import {
     BACKGROUND_POSTER_MAX_SIZE, BACKGROUND_VIDEO_MAX_SIZE, backgroundVideoMediaType, isBackgroundVideoPrefix,
 } from './background_video_path';
+import { isQuickTimeAvcBackground } from './quicktime_background';
 
 export { BACKGROUND_VIDEO_MAX_SIZE, isBackgroundVideoPath } from './background_video_path';
 interface Upload { filepath: string; originalFilename?: string; size?: number }
@@ -31,8 +32,19 @@ export async function storeBackgroundVideo(file: Upload, poster: Upload, owner: 
     if (!isBackgroundVideoPrefix(prefix)) throw new ValidationError('video', null, '无效的视频背景位置。');
     const extension = extname(file?.originalFilename || '').toLowerCase();
     const video = await uploadHeader(file, BACKGROUND_VIDEO_MAX_SIZE);
-    const mp4 = extension === '.mp4' && video.toString('ascii', 4, 8) === 'ftyp'
-        && /(?:isom|iso[2-9]|mp4[12]|avc1|M4V |dash)/.test(video.toString('ascii', 8, 80));
+    let mp4 = false;
+    if (extension === '.mp4' && video.toString('latin1', 4, 8) === 'ftyp') {
+        const typeSize = video.readUInt32BE(0);
+        if (typeSize >= 16 && typeSize % 4 === 0 && typeSize <= video.length) {
+            if (video.toString('latin1', 8, 12) === 'qt  ') {
+                mp4 = await isQuickTimeAvcBackground(file.filepath);
+            } else {
+                for (let i = 8; i < typeSize; i += 4) {
+                    if (i !== 12 && /^(?:isom|iso[2-9]|mp4[12]|avc1|M4V |dash)$/.test(video.toString('latin1', i, i + 4))) mp4 = true;
+                }
+            }
+        }
+    }
     const webm = extension === '.webm' && video.subarray(0, 4).equals(Buffer.from([0x1a, 0x45, 0xdf, 0xa3]))
         && video.subarray(0, 1024).includes(Buffer.from('webm'));
     if (!mp4 && !webm) throw new ValidationError('file', null, '请上传浏览器可播放的 MP4 或 WebM 视频。');

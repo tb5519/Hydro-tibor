@@ -209,7 +209,8 @@ export function bindLoopBackground(root: HTMLElement, win = root.ownerDocument.d
 
 function validateVideo(file: File) {
   if (!file.size || file.size > MAX_VIDEO_BYTES) throw new Error('请选择不超过 40 MB 的视频。');
-  if (!/\.(mp4|webm)$/i.test(file.name) || (file.type && !['video/mp4', 'video/webm'].includes(file.type))) {
+  const quickTimeMp4 = /\.mp4$/i.test(file.name) && file.type === 'video/quicktime';
+  if (!/\.(mp4|webm)$/i.test(file.name) || (file.type && !['video/mp4', 'video/webm'].includes(file.type) && !quickTimeMp4)) {
     throw new Error('请选择 MP4 或 WebM 视频。');
   }
 }
@@ -339,13 +340,24 @@ export function bindBackgroundVideoUpload(
         headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' }, body: data,
       });
       if (disposed || controller.signal.aborted) return;
-      if ([401, 403].includes(response.status)) throw new Error('登录验证已过期，请刷新页面并重新验证后上传。');
-      if (!response.ok) throw new Error('上传失败，原来的背景仍然保留，请稍后重试。');
-      const result = await response.json().catch(() => { throw new Error('未收到保存结果，请刷新页面并确认登录状态。'); });
-      if (result?.error) throw new Error('上传失败，原来的背景仍然保留，请检查文件后重试。');
+      const result = await response.json().catch(() => null);
       if (disposed || controller.signal.aborted) return;
       const redirect = typeof result?.url === 'string' ? httpUrl(result.url, win, true) : null;
-      if (!redirect && result?.saved !== true) throw new Error('未收到保存结果，请刷新页面后重试。');
+      const error = result?.error;
+      if (response.status === 401 || (redirect && /\/login\/?$/.test(new URL(redirect).pathname))) {
+        throw new Error('请先登录，再上传视频。');
+      }
+      if (error?.name === 'CsrfTokenError') throw new Error('页面验证失败，请刷新编辑页后重试。');
+      if (error?.name === 'FileTooLargeError' || response.status === 413) throw new Error('上传文件过大，请选择较小的视频后重试。');
+      if (error?.name === 'ValidationError') {
+        const detail = error.params?.[2];
+        if (!detail && error.params?.[0] === 'backgroundVideo') throw new Error('背景视频刚刚被更新，请刷新页面后重试。');
+        throw new Error(typeof detail === 'string' && detail ? detail : '视频或封面未通过校验，请检查文件后重试。');
+      }
+      if (error?.name === 'PermissionError' || error?.name === 'PrivilegeError') throw new Error('当前账号没有修改此背景的权限。');
+      if (response.status === 403) throw new Error('服务器拒绝了本次上传。请检查当前账号的管理权限。');
+      if (!response.ok || error) throw new Error('视频上传失败，请稍后重试。');
+      if (result?.success !== true && result?.saved !== true) throw new Error('未收到视频保存成功的确认，请刷新页面核对。');
       showStatus('视频已保存。');
       (services.navigate || ((url) => win.location.assign(url)))(redirect || win.location.href);
     } catch (error) {

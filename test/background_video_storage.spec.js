@@ -26,6 +26,7 @@ function load(relative, dependencies = {}) {
     return module.exports;
 }
 const paths = load('packages/hydrooj/src/lib/background_video_path.ts');
+const quickTime = load('packages/hydrooj/src/lib/quicktime_background.ts', { 'fs/promises': require('node:fs/promises') });
 function fixture(t, options = {}) {
     const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'hydro-background-video-'));
     t.after(() => fs.rmSync(temporary, { recursive: true, force: true }));
@@ -65,6 +66,7 @@ function fixture(t, options = {}) {
         crypto: { randomUUID }, 'fs/promises': require('node:fs/promises'), path: require('node:path'),
         '../error': { ValidationError, NotFoundError }, '../model/storage': { __esModule: true, default: storage },
         './background_video_path': paths,
+        './quicktime_background': quickTime,
         './asset_storage': { __esModule: true, default: assetStorage },
         './asset_delivery': { tryRedirectAsset: (handler, source) => {
             calls.delivery.push(source);
@@ -111,6 +113,47 @@ describe('generated background media paths', () => {
 });
 
 describe('object-storage-only background upload', () => {
+    it('recognizes Apple H.264 exports by their track, even when movie metadata follows the media bytes', async (t) => {
+        const f = fixture(t);
+        const u32 = (number) => { const buffer = Buffer.alloc(4); buffer.writeUInt32BE(number); return buffer; };
+        const box = (name, ...parts) => {
+            const payload = Buffer.concat(parts);
+            return Buffer.concat([u32(8 + payload.length), Buffer.from(name), payload]);
+        };
+        const ftyp = box('ftyp', Buffer.from('qt  '), u32(0), Buffer.from('qt  '));
+        const wide = box('wide');
+        const chunk = ftyp.length + wide.length + 8;
+        const mdat = box('mdat', u32(12), Buffer.from([0x65]), Buffer.alloc(8187));
+        const sampleEntry = Buffer.alloc(78);
+        sampleEntry.writeUInt16BE(1, 6);
+        sampleEntry.writeUInt16BE(640, 24);
+        sampleEntry.writeUInt16BE(480, 26);
+        const avcC = box('avcC', Buffer.from('0164001fffe100046764001f01000268ee', 'hex'));
+        const entry = box('avc1', sampleEntry, avcC);
+        const hdlr = box('hdlr', Buffer.alloc(8), Buffer.from('vide'));
+        const movie = (type = hdlr, desc = entry, firstOffset = chunk) => box('moov', box('trak', box('mdia', type, box('minf', box('stbl',
+            box('stsd', u32(0), u32(1), desc), box('stsz', u32(0), u32(16), u32(1)), box('stco', u32(0), u32(1), u32(firstOffset)),
+        )))));
+        const poster = f.file('frame.jpg', f.jpeg);
+        const valid = f.file('apple.mp4', Buffer.concat([ftyp, wide, mdat, movie()]));
+        await f.helper.storeBackgroundVideo(valid, poster, 20, 'badge/7/profile-video');
+        assert.equal(f.calls.put[0][1], valid.filepath);
+        assert.match(f.calls.put[0][0], /\.mp4$/);
+        const wrongConfig = Buffer.from(avcC);
+        wrongConfig[wrongConfig.length - 2] = 0x07;
+        for (const invalid of [
+            Buffer.concat([ftyp, Buffer.from('isom avc1 not a movie')]),
+            Buffer.concat([ftyp, mdat, movie(box('hdlr', Buffer.alloc(8), Buffer.from('soun')))]),
+            Buffer.concat([ftyp, wide, mdat, movie(hdlr, box('apch', sampleEntry, avcC))]),
+            Buffer.concat([ftyp, wide, mdat, movie(hdlr, box('avc1', sampleEntry, wrongConfig))]),
+            Buffer.concat([ftyp, wide, mdat, movie(hdlr, entry, chunk - 1)]),
+            Buffer.concat([ftyp, wide, box('mdat', Buffer.alloc(8192)), movie()]),
+            Buffer.concat([ftyp, wide, mdat, movie().subarray(0, -1)]),
+        ]) {
+            await assert.rejects(f.helper.storeBackgroundVideo(f.file('invalid.mp4', invalid), poster, 20, prefix), ValidationError);
+        }
+        assert.equal(f.calls.put.length, 2);
+    });
     it('stores validated video and generated poster with remoteOnly and unique paired names', async (t) => {
         const f = fixture(t);
         const result = await f.helper.storeBackgroundVideo(f.file('upload.mp4', f.mp4), f.file('frame.jpg', f.jpeg), 20, prefix);

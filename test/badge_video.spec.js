@@ -176,7 +176,11 @@ function loadProfileFunctions() {
     const module = { exports: {} };
     vm.runInNewContext(transformSync(`${relevant}\nexport { attachOwnedBadges, getBadgeProfileBackground };`, {
         loader: 'ts', format: 'cjs',
-    }).code, { module, exports: module.exports, getBadgeIconUrl: require('../packages/hydrooj/src/lib/badge_image').getBadgeIconUrl });
+    }).code, {
+        module, exports: module.exports,
+        getBadgeIconUrl: require('../packages/hydrooj/src/lib/badge_image').getBadgeIconUrl,
+        normalizeBadgeSoundVolume: require('../packages/hydrooj/src/lib/badge_sound_volume').normalizeBadgeSoundVolume,
+    });
     return module.exports;
 }
 

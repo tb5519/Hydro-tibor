@@ -222,7 +222,7 @@ test('video upload creates a local poster and uploads both together; double subm
     const capture = deferred(); const requests = []; const redirects = [];
     try {
         const u = setupUpload(h, async (url, init) => {
-            requests.push({ url, init }); return { ok: true, status: 200, json: async () => ({ url: '/manage/media?saved=1' }) };
+            requests.push({ url, init }); return { ok: true, status: 200, json: async () => ({ success: true, url: '/manage/media?saved=1' }) };
         }, { capture: () => capture.promise, navigate: (url) => redirects.push(url) });
         u.submit(); u.submit(); assert.match(u.status(), /首帧/); assert.equal(requests.length, 0);
         capture.resolve(new h.win.Blob(['poster'], { type: 'image/jpeg' })); await flush();
@@ -241,17 +241,40 @@ test('failed capture or expired login makes no redirect and restores controls', 
     for (const failCapture of [true, false]) {
         const h = harness(formMarkup); const requests = []; const redirects = [];
         try {
-            const u = setupUpload(h, async () => { requests.push(1); return { ok: false, status: 403 }; }, {
+            const u = setupUpload(h, async () => { requests.push(1); return { ok: false, status: 401, json: async () => null }; }, {
                 capture: async () => { if (failCapture) throw new Error('首帧读取失败'); return new h.win.Blob(['poster']); },
                 navigate: (url) => redirects.push(url),
             });
             u.submit(); await flush();
             assert.equal(requests.length, failCapture ? 0 : 1);
             assert.equal(redirects.length, 0);
-            assert.match(u.status(), failCapture ? /首帧读取失败/ : /登录验证已过期/);
+            assert.match(u.status(), failCapture ? /首帧读取失败/ : /请先登录/);
             assert.equal(u.input.disabled, false);
             assert.equal(u.input.files[0].name, 'seamless.mp4');
             u.binding.dispose();
+        } finally { h.close(); }
+    }
+});
+
+test('reports upload validation, permissions and login redirects separately and preserves the selected file', async () => {
+    for (const [status, body, expected] of [
+        [403, { error: { name: 'ValidationError', params: ['file', null, '视频格式不受支持。'] } }, /视频格式不受支持/],
+        [403, { error: { name: 'PermissionError' } }, /没有修改此背景的权限/],
+        [403, { error: { name: 'CsrfTokenError' } }, /页面验证失败/],
+        [413, null, /文件过大/],
+        [200, { url: '/d/C0001/login?redirect=%2Fbadge' }, /请先登录/],
+        [200, { url: '/manage' }, /未收到视频保存成功的确认/],
+    ]) {
+        const h = harness(formMarkup);
+        try {
+            const upload = setupUpload(h, async () => ({ ok: status === 200, status, json: async () => body }), {
+                capture: async () => new h.win.Blob(['poster']), navigate: () => assert.fail('failed upload must stay on the form'),
+            });
+            upload.submit(); await flush();
+            assert.match(upload.status(), expected);
+            assert.equal(upload.input.files[0], upload.file);
+            assert.equal(upload.input.disabled, false);
+            upload.binding.dispose();
         } finally { h.close(); }
     }
 });
