@@ -116,32 +116,6 @@ test('five badges decorate the existing image, preserving avatar shape, portrait
     } finally { await page.close(); }
 });
 
-test('normal motion moves the gold highlight; reduced motion keeps a visible stationary rim', async () => {
-    for (const motion of ['no-preference', 'reduce']) {
-        const h = await harness(motion);
-        try {
-            await h.start();
-            const decoration = await h.page.locator('#square').evaluate(async (img) => {
-                const state = () => getComputedStyle(img).boxShadow;
-                const animations = img.getAnimations();
-                if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
-                    const initial = state();
-                    if (animations.some((anim) => anim.playState === 'running')) throw new Error('Reduced motion still animates the frame');
-                    await new Promise((resolve) => setTimeout(resolve, 160));
-                    return { initial, later: state() };
-                }
-                animations.forEach((anim) => { anim.pause(); anim.currentTime = 0; });
-                const initial = state();
-                animations.forEach((anim) => { anim.currentTime = Number(anim.effect.getTiming().duration) * 0.375; });
-                return { initial, later: state() };
-            });
-            assert.notEqual(decoration.initial, 'none');
-            if (motion === 'reduce') assert.equal(decoration.initial, decoration.later);
-            else assert.notEqual(decoration.initial, decoration.later);
-        } finally { await h.page.close(); }
-    }
-});
-
 test('new and recycled avatars use cached eligibility; dialogs, hidden images and disposal follow the page', async () => {
     const h = await harness('reduce');
     const { page } = h;
@@ -154,9 +128,19 @@ test('new and recycled avatars use cached eligibility; dialogs, hidden images an
             document.querySelector('#outside').append(img);
         });
         await page.waitForSelector('#added[' + active + ']');
+        assert.equal(await page.locator('#outside canvas[data-avatar-gold-rim]').count(), 1);
+        await page.evaluate(() => {
+            const holder = document.createElement('div');
+            holder.id = 'moved';
+            document.querySelector('#outside').after(holder);
+            holder.append(document.querySelector('#added'));
+        });
+        await page.waitForFunction(() => document.querySelector('#moved canvas[data-avatar-gold-rim]')
+            && !document.querySelector('#outside canvas[data-avatar-gold-rim]'));
         assert.deepEqual(h.requests, [[1, 2]]);
         await page.locator('#added').evaluate((img) => { img.dataset.badgeAvatarUid = '2'; });
         await page.waitForFunction((attr) => !document.querySelector('#added').hasAttribute(attr), active);
+        assert.equal(await page.locator('#moved canvas[data-avatar-gold-rim]').count(), 0);
         assert.deepEqual(h.requests, [[1, 2]]);
         await page.evaluate(() => { document.querySelector('dialog').showModal(); });
         await page.waitForSelector('#dialog-avatar[' + active + ']');
@@ -165,6 +149,7 @@ test('new and recycled avatars use cached eligibility; dialogs, hidden images an
         const background = await patch(page, '#square', edge);
         await page.evaluate(() => cleanupGold());
         assert.equal(await page.locator('img[' + active + ']').count(), 0);
+        assert.equal(await page.locator('canvas[data-avatar-gold-rim]').count(), 0);
         assert(!foreground.equals(await patch(page, '#dialog-avatar', edge)), 'the dialog rim was visible');
         assert(background.equals(await patch(page, '#square', edge)), 'the covered background did not bleed through the modal');
         await page.evaluate(() => { document.querySelector('dialog').close(); document.querySelector('#square').style.visibility = 'hidden'; });
@@ -194,6 +179,7 @@ test('the next eligibility refresh revokes an expired badge and cleanup stops ob
         });
         await h.page.waitForTimeout(150);
         assert.equal(await h.page.locator('img[' + active + ']').count(), 0);
+        assert.equal(await h.page.locator('canvas[data-avatar-gold-rim]').count(), 0);
         assert.equal(h.requests.length, 2);
     } finally { await h.page.close(); }
 });

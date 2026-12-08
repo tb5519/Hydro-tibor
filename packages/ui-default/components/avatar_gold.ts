@@ -1,3 +1,5 @@
+import { createAvatarRims } from './avatar_gold_rims';
+
 interface AvatarEligibility {
   uid: number;
   badgeCount: number;
@@ -8,8 +10,6 @@ interface AvatarEligibility {
 const SELECTOR = 'img[data-badge-avatar-uid], img[src*="#badge-avatar-uid="]';
 const CACHE_MS = 60_000;
 
-const ACTIVE = 'data-avatar-gold-active';
-
 export function avatarEffectUid(image: HTMLImageElement): number | null {
   const raw = image.dataset.badgeAvatarUid || image.getAttribute('src')?.match(/#badge-avatar-uid=(\d+)$/)?.[1];
   if (!raw || !/^[1-9]\d*$/.test(raw)) return null;
@@ -18,6 +18,7 @@ export function avatarEffectUid(image: HTMLImageElement): number | null {
 }
 
 export function installAvatarGoldEffects(endpoint: string) {
+  const rims = createAvatarRims();
   const avatars = new Map<HTMLImageElement, number>();
   const cache = new Map<number, { eligible: boolean; until: number }>();
   const pending = new Set<number>();
@@ -28,7 +29,7 @@ export function installAvatarGoldEffects(endpoint: string) {
   function updateImage(image: HTMLImageElement) {
     const uid = avatars.get(image);
     const eligible = uid !== undefined && uid === avatarEffectUid(image) && cache.get(uid)?.eligible;
-    image.toggleAttribute(ACTIVE, !!eligible && image.complete && image.naturalWidth > 0);
+    rims.update(image, !!eligible && image.complete && image.naturalWidth > 0);
   }
 
   async function refreshEligibility() {
@@ -84,7 +85,7 @@ export function installAvatarGoldEffects(endpoint: string) {
       previous.delete(image);
       updateImage(image);
     }
-    for (const image of previous) image.removeAttribute(ACTIVE);
+    for (const image of previous) rims.remove(image);
     void refreshEligibility();
   }
 
@@ -126,7 +127,7 @@ export function installAvatarGoldEffects(endpoint: string) {
     document.removeEventListener('load', imageSettled, true);
     document.removeEventListener('error', imageSettled, true);
     document.removeEventListener('visibilitychange', refreshEligibility);
-    for (const image of avatars.keys()) image.removeAttribute(ACTIVE);
+    rims.dispose();
     avatars.clear();
   };
 }

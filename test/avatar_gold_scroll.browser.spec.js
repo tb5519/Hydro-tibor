@@ -14,11 +14,14 @@ const engines = process.env.AVATAR_MAC_BROWSERS === '1' ? { chromium, webkit } :
 const browsers = {};
 const navBottom = 88;
 let program;
+let reference;
 let styles;
 
 before(async () => {
     program = esbuild.buildSync({ entryPoints: [path.join(ui, 'components/avatar_gold.ts')],
         bundle: true, format: 'iife', globalName: 'Gold', write: false }).outputFiles[0].text;
+    reference = esbuild.buildSync({ entryPoints: [path.join(ui, 'components/avatar_gold_drawing.ts')],
+        bundle: true, format: 'iife', globalName: 'ClassicRim', write: false }).outputFiles[0].text;
     styles = productionCss() + stylus.render(fs.readFileSync(path.join(ui, 'components/avatar_gold.page.styl'), 'utf8'));
     for (const [name, engine] of Object.entries(engines)) {
         browsers[name] = await engine.launch({ executablePath: name === 'chromium' ? process.env.AVATAR_CHROMIUM_PATH : undefined });
@@ -48,6 +51,7 @@ function renderProfile() {
 
 async function avatarPage(t, engine, kind) {
     const page = await browsers[engine].newPage({ viewport: { width: 1280, height: 600 }, deviceScaleFactor: 2, reducedMotion: 'reduce' });
+    page.setDefaultTimeout(5000);
     t.after(() => page.close());
     const content = kind === 'ranking' ? renderRankingFixture('ranking') : renderProfile();
     await page.route('https://avatar.test/**', route => {
@@ -112,73 +116,119 @@ for (const engine of Object.keys(engines)) {
     }
 }
 
-// Average the painted luminance in narrow sectors of the rim. Comparing each
-// sector to itself at other times excludes the background, portrait and text.
-function rimLuminance(shot, box, dpr) {
-    const sectors = Array.from({ length: 24 }, () => ({ sum: 0, count: 0 }));
-    const cx = box.x + box.width / 2;
-    const cy = box.y + box.height / 2;
-    const r = box.width / 2;
-    const outer = r + 3.5;
-    for (let y = Math.floor((cy - outer) * dpr); y <= (cy + outer) * dpr; y++) {
-        for (let x = Math.floor((cx - outer) * dpr); x <= (cx + outer) * dpr; x++) {
-            const dx = (x + 0.5) / dpr - cx;
-            const dy = (y + 0.5) / dpr - cy;
-            const radius = Math.hypot(dx, dy);
-            if (radius < r + 0.5 || radius > outer) continue;
-            const sector = sectors[Math.floor((Math.atan2(dy, dx) / (2 * Math.PI) + 1) * 24) % 24];
-            const i = (y * shot.width + x) * 4;
-            sector.sum += 0.21 * shot.data[i] + 0.72 * shot.data[i + 1] + 0.07 * shot.data[i + 2];
-            sector.count++;
-        }
-    }
-    return sectors.map(s => s.sum / s.count);
-}
 
 for (const engine of Object.keys(engines)) {
     for (const kind of ['user_detail', 'ranking']) {
-        it(`${engine} paints a bright arc that travels around the ${kind} portrait`, async t => {
+        it(`${engine} paints the original ${kind} rim at every quarter turn and its stationary phase`, async t => {
             const { page, image } = await avatarPage(t, engine, kind);
             await image.scrollIntoViewIfNeeded();
+            await page.addScriptTag({ content: reference });
+            // Hand the renderer exact RAF timestamps while letting layout, network
+            // and native paints run normally in each browser.
+            await page.evaluate(() => {
+                // A series of getImageData calls makes Chromium switch only the
+                // repeatedly sampled canvas to a different raster backend.
+                // Use the same readback backend for the reference and live rim.
+                const nativeContext = HTMLCanvasElement.prototype.getContext;
+                HTMLCanvasElement.prototype.getContext = function (kind, options) {
+                    return nativeContext.call(this, kind, kind === '2d' ? { ...options, willReadFrequently: true } : options);
+                };
+                window.rimTime = 4800;
+                const nativeFrame = window.requestAnimationFrame.bind(window);
+                window.requestAnimationFrame = cb => nativeFrame(() => cb(window.rimTime));
+                Object.defineProperty(performance, 'now', { configurable: true, value: () => window.rimTime });
+                window.removeRims = Gold.installAvatarGoldEffects('/effects');
+            });
             const box = await image.boundingBox();
-            const dpr = await page.evaluate(() => devicePixelRatio);
-            await page.evaluate(() => { Gold.installAvatarGoldEffects('/effects'); });
-            await page.waitForFunction(() => document.querySelector('img[data-avatar-gold-active]'));
-            const captureRim = async () => rimLuminance(PNG.sync.read(await page.screenshot()), box, dpr);
-            const staticRim = await captureRim();
-            await page.waitForTimeout(220);
-            const laterRim = await captureRim();
-            assert.ok(laterRim.every((value, i) => Math.abs(value - staticRim[i]) < 1),
-                'reduced motion freezes the painted rim within rounding noise');
-            await page.emulateMedia({ reducedMotion: 'no-preference' });
-            const phases = [];
-            for (const phase of [0, 0.25, 0.5, 0.75]) {
-                await page.evaluate(async phase => {
-                    const effects = document.getAnimations().filter(a => a.animationName?.includes('avatar-gold'));
-                    if (!effects.length) throw Error('No gold animation for the eligible portrait');
-                    for (const effect of effects) {
-                        effect.pause();
-                        effect.currentTime = phase * Number(effect.effect.getTiming().duration);
+            const dpr = await page.evaluate(() => Math.min(devicePixelRatio, 2));
+            await page.waitForFunction(() => [...document.querySelectorAll('canvas[data-avatar-gold-rim]')].some(c => c.getBoundingClientRect().width));
+            const phases = [{ millis: 4800, seconds: 2.8 }, { millis: 6000, seconds: 2.8 },
+                ...[9600, 10800, 12000, 13200, 14400].map(millis => ({ millis, seconds: millis / 1000 }))];
+            for (const [index, { millis, seconds }] of phases.entries()) {
+                if (index === 2) await page.emulateMedia({ reducedMotion: 'no-preference' });
+                const diff = await image.evaluate(async (img, { millis, seconds, dpr }) => {
+                    window.rimTime = millis;
+                    await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(done))));
+                    const rect = img.getBoundingClientRect();
+                    const pad = ClassicRim.GOLD_AVATAR_PADDING;
+                    const target = [...document.querySelectorAll('canvas[data-avatar-gold-rim]')].find(c => {
+                        const b = c.getBoundingClientRect();
+                        return Math.abs((b.left + b.right - rect.left - rect.right) / 2) < 1
+                            && Math.abs((b.top + b.bottom - rect.top - rect.bottom) / 2) < 1;
+                    });
+                    if (!target) throw Error('Missing local rim canvas for the portrait');
+                    const expected = document.createElement('canvas');
+                    expected.width = Math.ceil((rect.width + 2 * pad) * dpr);
+                    expected.height = Math.ceil((rect.height + 2 * pad) * dpr);
+                    const ctx = expected.getContext('2d');
+                    ctx.scale(dpr, dpr);
+                    ctx.translate(pad, pad);
+                    ClassicRim.drawGoldAvatarBorder(ctx, seconds, { width: rect.width, height: rect.height,
+                        radii: Array.from({ length: 4 }, () => ({ x: rect.width / 2, y: rect.height / 2 })) });
+                    window.classicSample = expected;
+                    const actual = target.getContext('2d').getImageData(0, 0, target.width, target.height).data;
+                    const wanted = ctx.getImageData(0, 0, expected.width, expected.height).data;
+                    let mismatch = 0;
+                    let visible = 0;
+                    for (let i = 0; i < wanted.length; i += 4) {
+                        if (wanted[i + 3] > 0) visible++;
+                        if (wanted[i] !== actual[i] || wanted[i + 1] !== actual[i + 1]
+                            || wanted[i + 2] !== actual[i + 2] || wanted[i + 3] !== actual[i + 3]) mismatch++;
                     }
-                    await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
-                }, phase);
-                phases.push(await captureRim());
+                    return { mismatch, visible, actualSize: [target.width, target.height], expectedSize: [expected.width, expected.height] };
+                }, { millis, seconds, dpr });
+                assert.deepEqual(diff.actualSize, diff.expectedSize);
+                assert.ok(diff.visible > box.width * dpr, 'the reference contains a visible rim');
+                assert.equal(diff.mismatch, 0, `original colors, alpha, outline and highlights at ${seconds}s`);
             }
-            const contrast = phases[0].map((_, i) => {
-                const times = phases.map(p => p[i]);
-                return Math.max(...times) - Math.min(...times);
-            }).sort((a, b) => b - a);
-            // Multiple sectors must change visibly, not just a subpixel edge.
-            assert.ok(contrast[5] >= 65, `sixth strongest sector changed by only ${contrast[5].toFixed(1)} luminance levels`);
-            const moving = phases.map((p, t) => p.map((value, i) => value - phases[(t + 2) % 4][i]));
-            for (let t = 0; t < moving.length; t++) {
-                const curr = moving[t];
-                const next = moving[(t + 1) % 4];
-                const alignment = shift => curr.reduce((sum, v, i) => sum + v * next[(i + shift) % curr.length], 0);
-                const quarterTurn = Math.max(alignment(6), alignment(18));
-                assert.ok(quarterTurn > Math.abs(alignment(0)) && quarterTurn > 0,
-                    'bright and dark sectors travel around the rim rather than flashing in place');
-            }
+            // Also check the composited result: an accurate bitmap with a stray
+            // shadow, visual offset or incorrect opacity is still the wrong rim.
+            const actual = PNG.sync.read(await page.screenshot({ scale: 'css' }));
+            await image.evaluate(img => {
+                window.removeRims();
+                const rect = img.getBoundingClientRect();
+                const pad = ClassicRim.GOLD_AVATAR_PADDING;
+                Object.assign(window.classicSample.style, { position: 'fixed', pointerEvents: 'none', zIndex: '100',
+                    left: (rect.left - pad) + 'px', top: (rect.top - pad) + 'px',
+                    width: (rect.width + 2 * pad) + 'px', height: (rect.height + 2 * pad) + 'px' });
+                document.body.append(window.classicSample);
+            });
+            const original = PNG.sync.read(await page.screenshot({ scale: 'css' }));
+            assert.equal(difference(actual, original, box.x - 6, box.y - 6, box.x + box.width + 6, box.y + box.height + 6),
+                0, 'the original rim lands at the same visible pixels');
         });
     }
+}
+
+for (const engine of Object.keys(engines)) {
+    it(`${engine} follows all four edges of a fractional-size avatar while scrolling`, async t => {
+        const { page, image } = await avatarPage(t, engine, 'ranking');
+        await image.evaluate(img => {
+            const host = document.createElement('div');
+            Object.assign(host.style, { position: 'absolute', width: '100px', top: '260px', left: '120px' });
+            document.body.append(host);
+            host.append(img);
+            Object.assign(img.style, { display: 'block', width: '24.49px', height: '24.49px', margin: '.49px' });
+            Gold.installAvatarGoldEffects('/effects');
+        });
+        await page.waitForFunction(img => img.parentElement.querySelector('canvas[data-avatar-gold-rim]')?.style.visibility === 'visible',
+            await image.elementHandle());
+        const measurements = [];
+        for (const scroll of [0, 96]) {
+            await page.evaluate(y => window.scrollTo(0, y), scroll);
+            await page.waitForFunction(y => Math.abs(window.scrollY - y) < 1, scroll);
+            measurements.push(await image.evaluate(img => {
+                const rect = img.getBoundingClientRect();
+                const rim = img.parentElement.querySelector('canvas[data-avatar-gold-rim]').getBoundingClientRect();
+                return { top: rect.top, width: rect.width, padding: [
+                    rect.left - rim.left, rect.top - rim.top, rim.right - rect.right, rim.bottom - rect.bottom,
+                ] };
+            }));
+        }
+        assert.ok(Math.abs(measurements[0].top - measurements[1].top - 96) <= 1 / 32, 'the avatar moved during the check');
+        for (const { width, padding } of measurements) {
+            assert.ok(Math.abs(width - 24.49) <= 1 / 32, 'the browser laid out a fractional width');
+            assert.ok(padding.every(edge => Math.abs(edge - 6) <= 1 / 32), `expected 6px at every edge, found ${padding}`);
+        }
+    });
 }
