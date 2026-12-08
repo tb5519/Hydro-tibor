@@ -1,22 +1,37 @@
-// Shadows follow the image's own border radius and travel with its scroll layer.
-gold-rim(x, y)
-  box-shadow: 0 0 0 1px #ba934d, x y 0 1.7px #fff0be, (-1 * x) (-1 * y) 0 1.7px #ecc16c, 0 0 0 2.6px #bb8e48
+// Each offset shadow has a negative spread: only a crescent extends outside
+// the portrait. The white tip leads the amber trail along the existing radius.
+gold-rim(dx, dy)
+  trail-x = (dx + dy) * 0.7071
+  trail-y = (dy - dx) * 0.7071
+  head = (dx * 8px) (dy * 8px) 0 -4.5px #fff9da
+  tail = (trail-x * 5px) (trail-y * 5px) 0 -2px #ffcb55
+  reflection = (dx * -5px) (dy * -5px) 0 -2.4px #eab45d
+  halo = (dx * 4px) (dy * 4px) 3px 0 rgba(255, 193, 71, .72)
+  box-shadow: head, tail, reflection, 0 0 0 2.7px #956127, 0 0 0 3.4px #cb9a48, halo
 
 @keyframes avatar-gold-shimmer
   0%, 100%
-    gold-rim(-1px, -1px)
+    gold-rim(0, -1)
+  12.5%
+    gold-rim(.7071, -.7071)
   25%
-    gold-rim(1px, -1px)
+    gold-rim(1, 0)
+  37.5%
+    gold-rim(.7071, .7071)
   50%
-    gold-rim(1px, 1px)
+    gold-rim(0, 1)
+  62.5%
+    gold-rim(-.7071, .7071)
   75%
-    gold-rim(-1px, 1px)
+    gold-rim(-1, 0)
+  87.5%
+    gold-rim(-.7071, -.7071)
 
 // The honor wall and quiz controls crop the image, so their rim goes on the control.
 img[data-avatar-gold-active],
 .honor-wall__avatar:has(> img[data-avatar-gold-active]),
 .dqd-avatar:not(:focus-visible):has(> img[data-avatar-gold-active])
-  animation: avatar-gold-shimmer 4.8s linear infinite
+  animation: avatar-gold-shimmer 3s linear infinite
   animation-composition: add
 
 .honor-wall__avatar > img[data-avatar-gold-active],

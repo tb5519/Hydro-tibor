@@ -27,6 +27,33 @@ before(async () => {
 });
 after(() => Promise.all(Object.values(browsers).map(browser => browser.close())));
 
+const mask = (element) => getComputedStyle(element).maskImage || getComputedStyle(element).webkitMaskImage;
+
+async function checkEdgeBlend(page, strip) {
+    // Solid contrasting colors let us measure the actual opacity at each edge on either rendering engine.
+    const style = await page.addStyleTag({ content: `
+        [data-test-edge-sample] { background:blue !important }
+        [data-test-edge-sample] > * { visibility:hidden }
+        :has(> [data-test-edge-sample]) { background:red !important }
+    ` });
+    await strip.evaluate(el => el.setAttribute('data-test-edge-sample', ''));
+    try {
+        const image = PNG.sync.read(await strip.screenshot());
+        const blue = (x) => image.data[4 * (Math.floor(image.height / 2) * image.width + x) + 2];
+        const fade = Math.min(18, image.width * 0.12);
+        for (const x of [n => n, n => image.width - 1 - n]) {
+            const edge = blue(x(1));
+            const middle = blue(x(Math.floor(fade / 2)));
+            const interior = blue(x(Math.ceil(fade) + 1));
+            assert.ok(edge < 65 && middle > edge + 30 && interior > middle + 35 && interior > 245,
+                `badges must blend into the row across each edge: ${[edge, middle, interior]}`);
+        }
+    } finally {
+        await strip.evaluate(el => el.removeAttribute('data-test-edge-sample'));
+        await style.evaluate(el => el.remove());
+    }
+}
+
 for (const engine of Object.keys(engines)) {
     for (const kind of ['ranking', 'homepage']) {
         it(`${engine} displays all five ${kind} badges, looping only when the row overflows`, async t => {
@@ -57,6 +84,7 @@ for (const engine of Object.keys(engines)) {
             await page.waitForFunction(el => !el.querySelector('[data-ranking-badge-copy]'), await strip.elementHandle());
             assert.ok(await contained(), 'wide row must show every badge at once');
             assert.equal(await copy.count(), 0);
+            assert.equal(await strip.evaluate(mask), 'none', 'a static row shows full badge colors at its edges');
 
             await page.setViewportSize({ width: 600, height: 900 });
             // Very long badge titles also occur on the full ranking, whose table
@@ -69,6 +97,9 @@ for (const engine of Object.keys(engines)) {
             assert.equal(await strip.getByRole('link').count(), 5, 'only the five originals are accessible links');
             const track = strip.locator('[data-ranking-badge-list]');
             await strip.scrollIntoViewIfNeeded();
+            assert.match(await strip.evaluate(mask), /linear-gradient/);
+            assert.equal(await strip.locator('xpath=parent::*').evaluate(mask), 'none', 'the learner and level stay outside the mask');
+            await checkEdgeBlend(page, strip);
             const coverage = await strip.evaluate(el => {
                 const real = el.querySelector('[data-ranking-badge-list]');
                 const duplicate = el.querySelector('[data-ranking-badge-copy]');
@@ -108,9 +139,12 @@ for (const engine of Object.keys(engines)) {
             assert.ok(await copy.locator('a').evaluateAll(items => items.every(a => a.tabIndex < 0)));
             await page.mouse.click(coverage.x, coverage.y);
             assert.equal(await strip.getAttribute('data-clicked'), coverage.href, 'a visible copy opens the correct badge');
+            assert.match(await strip.evaluate(mask), /linear-gradient/, 'pausing the loop on hover keeps the border soft');
+            await page.mouse.move(0, 0);
             await page.emulateMedia({ reducedMotion: 'reduce' });
             await page.waitForFunction(el => !el.getAnimations({ subtree: true }).some(a => a.animationName === 'ranking-badges-to-right'),
                 await strip.elementHandle());
+            assert.equal(await strip.evaluate(mask), 'none', 'manual scrolling under reduced motion has no faded links');
             await links.first().focus();
             // macOS WebKit's default keyboard access reaches links with Option+Tab.
             const nextLink = engine === 'webkit' && process.platform === 'darwin' ? 'Alt+Tab' : 'Tab';
@@ -123,6 +157,7 @@ for (const engine of Object.keys(engines)) {
             }, await links.last().elementHandle());
             assert.equal(await links.last().getAttribute('href'), hrefs.at(-1));
             await page.emulateMedia({ reducedMotion: 'no-preference' });
+            assert.equal(await strip.evaluate(mask), 'none', 'keyboard focus overrides the animation and edge fade');
             await links.last().evaluate(link => link.blur());
             await page.waitForFunction(el => el.scrollLeft === 0
                 && el.querySelector('[data-ranking-badge-list]').getAnimations().some(a => a.animationName === 'ranking-badges-to-right'),
@@ -131,6 +166,7 @@ for (const engine of Object.keys(engines)) {
             await track.evaluate((el, values) => el.querySelectorAll('a').forEach((a, i) => { a.textContent = values[i]; }), titles);
             await page.waitForFunction(el => !el.querySelector('[data-ranking-badge-copy]'), await strip.elementHandle());
             assert.ok(await contained(), 'resizing back restores the static list');
+            assert.equal(await strip.evaluate(mask), 'none');
         });
     }
 

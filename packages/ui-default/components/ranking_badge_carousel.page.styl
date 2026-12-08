@@ -32,6 +32,10 @@
 [data-ranking-badge-strip][data-ranking-badge-overflow]
   --ranking-badge-scroll: clip
   --ranking-badge-scroll-y: clip
+  --ranking-badge-fade: unquote('min(18px, 12%)')
+  --ranking-badge-mask: linear-gradient(to right, transparent, black var(--ranking-badge-fade), black calc(100% - var(--ranking-badge-fade)), transparent)
+  -webkit-mask-image: var(--ranking-badge-mask)
+  mask-image: var(--ranking-badge-mask)
 
   > [data-ranking-badge-list], > [data-ranking-badge-copy]
     animation: ranking-badges-to-right var(--ranking-badge-period) linear infinite
@@ -48,6 +52,7 @@
 manual-badge-scroll()
   --ranking-badge-scroll: auto
   --ranking-badge-scroll-y: hidden
+  --ranking-badge-mask: none
 
   > [data-ranking-badge-copy]
     display: none
