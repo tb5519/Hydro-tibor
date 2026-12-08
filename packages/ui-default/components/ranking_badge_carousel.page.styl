@@ -1,0 +1,63 @@
+.ranking-table.section__table-header, .homepage-ranking-table.section__table-header
+  background-color: #fff
+
+.theme--dark .ranking-table.section__table-header, .theme--dark .homepage-ranking-table.section__table-header
+  background-color: #000
+
+.ranking-table .ranking-user__custom-badges[data-ranking-badge-strip],
+.homepage-ranking-table .homepage-ranking-user__badges[data-ranking-badge-strip]
+  --ranking-badge-gap: 4px
+  display: flex
+  flex: 1 1 0%
+  min-width: 0
+  column-gap: var(--ranking-badge-gap)
+  overflow-x: var(--ranking-badge-scroll, auto)
+  overflow-y: var(--ranking-badge-scroll-y, hidden)
+  scrollbar-width: none
+  padding-block: 3px
+
+  &::-webkit-scrollbar
+    display: none
+
+[data-ranking-badge-list], [data-ranking-badge-copy]
+  display: inline-flex
+  flex: none
+  width: max-content
+  align-items: center
+  gap: var(--ranking-badge-gap)
+
+  > .user-profile-badge
+    flex: none
+
+[data-ranking-badge-strip][data-ranking-badge-overflow]
+  --ranking-badge-scroll: clip
+  --ranking-badge-scroll-y: clip
+
+  > [data-ranking-badge-list], > [data-ranking-badge-copy]
+    animation: ranking-badges-to-right var(--ranking-badge-period) linear infinite
+
+  &:hover > *
+    animation-play-state: paused
+
+@keyframes ranking-badges-to-right
+  from
+    transform: translateX(calc(-100% - var(--ranking-badge-gap)))
+  to
+    transform: translateX(0)
+
+manual-badge-scroll()
+  --ranking-badge-scroll: auto
+  --ranking-badge-scroll-y: hidden
+
+  > [data-ranking-badge-copy]
+    display: none
+
+  > [data-ranking-badge-list]
+    animation: none
+
+[data-ranking-badge-strip][data-ranking-badge-overflow]:has(:focus-visible)
+  manual-badge-scroll()
+
+@media (prefers-reduced-motion: reduce)
+  [data-ranking-badge-strip][data-ranking-badge-overflow]
+    manual-badge-scroll()

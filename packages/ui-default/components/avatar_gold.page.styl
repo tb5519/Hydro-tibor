@@ -1,0 +1,30 @@
+// Shadows follow the image's own border radius and travel with its scroll layer.
+gold-rim(x, y)
+  box-shadow: 0 0 0 1px #ba934d, x y 0 1.7px #fff0be, (-1 * x) (-1 * y) 0 1.7px #ecc16c, 0 0 0 2.6px #bb8e48
+
+@keyframes avatar-gold-shimmer
+  0%, 100%
+    gold-rim(-1px, -1px)
+  25%
+    gold-rim(1px, -1px)
+  50%
+    gold-rim(1px, 1px)
+  75%
+    gold-rim(-1px, 1px)
+
+// The honor wall and quiz controls crop the image, so their rim goes on the control.
+img[data-avatar-gold-active],
+.honor-wall__avatar:has(> img[data-avatar-gold-active]),
+.dqd-avatar:not(:focus-visible):has(> img[data-avatar-gold-active])
+  animation: avatar-gold-shimmer 4.8s linear infinite
+  animation-composition: add
+
+.honor-wall__avatar > img[data-avatar-gold-active],
+.dqd-avatar > img[data-avatar-gold-active]
+  animation: none
+
+@media (prefers-reduced-motion: reduce)
+  img[data-avatar-gold-active],
+  .honor-wall__avatar:has(> img[data-avatar-gold-active]),
+  .dqd-avatar:has(> img[data-avatar-gold-active])
+    animation-play-state: paused

@@ -124,7 +124,7 @@
       {% endif %}
     </a>
     <span class="ranking-user__short-badges">{{ render_short_badges(udoc) }}</span>
-    <span class="ranking-user__custom-badges">{{ render_custom_badges(udoc, 4, 'ranking-user__badge', image_priority) }}</span>
+    <span class="ranking-user__custom-badges" data-ranking-badge-strip><span data-ranking-badge-list>{{ render_custom_badges(udoc, 0, 'ranking-user__badge', image_priority) }}</span></span>
   </div>
 </div>
 {% else %}

@@ -40,6 +40,17 @@ function assertLoading(icon, priority) {
     assert.equal(icon.getAttribute('crossorigin'), null, 'match the credential mode of the existing authenticated image route');
 }
 
+function assertFullBadgeStrip(document, badges) {
+    const strip = document.querySelector('[data-ranking-badge-strip]');
+    assert.ok(strip, 'a ranking row has a badge viewport');
+    const list = strip.querySelector(':scope > [data-ranking-badge-list]');
+    assert.ok(list, 'originals are in a dedicated list');
+    const links = [...list.querySelectorAll(':scope > a')];
+    assert.deepEqual(links.map((link) => link.getAttribute('href')), badges.map((item) => item.href));
+    assert.equal(strip.querySelector('.user-profile-badge--more'), null);
+}
+const sixBadges = Array.from({ length: 6 }, (_, index) => ({ ...badge, id: index + 1, href: '/badge/' + (index + 1) }));
+
 describe('badge image markup priority and first-paint contract', () => {
     for (const templateRoot of ['packages/ui-default/templates', 'addons/badge-for-hydrooj/templates']) {
         it(`renders a named loading placeholder before JavaScript runs in ${templateRoot}`, () => {
@@ -58,6 +69,13 @@ describe('badge image markup priority and first-paint contract', () => {
                 assert.equal(text.hasAttribute('aria-busy'), false);
                 assertLoading(dom.window.document.querySelector('[data-badge-icon]'), 'auto');
             } finally { dom.window.close(); }
+        });
+
+        it(`renders all original badge links for the full leaderboard in ${templateRoot}`, () => {
+            const dom = render("{% import 'components/user.html' as user with context %}{{ user.render_ranking(udoc, 'high') }}",
+                { udoc: { ...user(10), ownedBadges: sixBadges } }, templateRoot);
+            try { assertFullBadgeStrip(dom.window.document, sixBadges); }
+            finally { dom.window.close(); }
         });
     }
 
@@ -81,6 +99,14 @@ describe('badge image markup priority and first-paint contract', () => {
             assert.equal(icons.length, users.length);
             icons.forEach((icon, index) => assertLoading(icon, index < 8 ? 'high' : 'auto'));
         } finally { dom.window.close(); }
+    });
+
+    it('retains every badge when the homepage ranking rows are refreshed', () => {
+        const dom = render("<table><tbody>{% include 'partials/homepage/ranking_rows.html' %}</tbody></table>", {
+            payload: [10], udict: { 10: { ...user(10), ownedBadges: sixBadges } },
+        });
+        try { assertFullBadgeStrip(dom.window.document, sixBadges); }
+        finally { dom.window.close(); }
     });
 
     it('gives the current learner’s personal badges high priority without changing their versioned URLs', () => {

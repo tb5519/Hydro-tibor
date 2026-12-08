@@ -4,216 +4,182 @@ const os = require('node:os');
 const path = require('node:path');
 const { before, after, it } = require('node:test');
 const { buildSync } = require('esbuild');
+const stylus = require('stylus');
 
 let playwright;
 for (const location of [process.env.AVATAR_PLAYWRIGHT_MODULE, 'playwright',
     path.join(os.homedir(), '.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright')].filter(Boolean)) {
     try { playwright = require(location); break; } catch { /* Optional local browser runtime. */ }
 }
-const chrome = process.env.AVATAR_CHROMIUM_PATH || (playwright && playwright.chromium.executablePath());
 const macChrome = path.join(os.homedir(), 'Library/Caches/ms-playwright/chromium-1140/chrome-mac/Chromium.app/Contents/MacOS/Chromium');
-const executablePath = [chrome, macChrome].find((entry) => entry && fs.existsSync(entry));
+const executablePath = [process.env.AVATAR_CHROMIUM_PATH, playwright?.chromium.executablePath(), macChrome].find((entry) => entry && fs.existsSync(entry));
 const available = playwright && executablePath;
 const root = path.resolve(__dirname, '..');
-let browser; let bundle; let drawing;
+const avatar = fs.readFileSync(path.join(root, 'packages/ui-default/public/img/avatar.png')).toString('base64');
+const active = 'data-avatar-gold-active';
+let browser; let bundle; let css;
 before(async () => {
     if (!available) return;
-    const compile = (name, globalName) => buildSync({ entryPoints: [path.join(root, `packages/ui-default/components/${name}.ts`)],
-        bundle: true, write: false, format: 'iife', globalName, target: 'es2020' }).outputFiles[0].text;
-    bundle = compile('avatar_gold', 'avatarGold');
-    drawing = compile('avatar_gold_drawing', 'avatarDrawing');
+    const base = path.join(root, 'packages/ui-default/components/avatar_gold');
+    bundle = buildSync({ entryPoints: [base + '.ts'], bundle: true, write: false, format: 'iife', globalName: 'avatarGold', target: 'es2020' }).outputFiles[0].text;
+    css = stylus.render(fs.readFileSync(base + '.page.styl', 'utf8'), { filename: base + '.page.styl' });
     browser = await playwright.chromium.launch({ executablePath, headless: true });
 });
 after(async () => { await browser?.close(); });
 const test = (title, run) => it(title, { skip: !available && 'Install Playwright/Chromium or set AVATAR_PLAYWRIGHT_MODULE and AVATAR_CHROMIUM_PATH' }, run);
-const avatar = fs.readFileSync(path.join(root, 'packages/ui-default/public/img/avatar.png')).toString('base64');
 
-async function harness(reducedMotion = 'no-preference', options = {}) {
-    const { productionCss, ...contextOptions } = options;
-    const page = await browser.newPage({ viewport: { width: 720, height: 500 }, reducedMotion, ...contextOptions });
+async function harness(reducedMotion = 'no-preference') {
+    const page = await browser.newPage({ viewport: { width: 720, height: 500 }, reducedMotion });
     const requests = [];
     let badgeCount = 5;
     await page.route('https://avatar.test/**', async (route) => {
         const url = new URL(route.request().url());
         if (url.pathname === '/effects') {
-            requests.push(url.searchParams.get('uids'));
-            return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ users: url.searchParams.get('uids').split(',').map(Number)
-                .map((uid) => ({ uid, badgeCount: uid === 2 ? 4 : badgeCount, effect: uid === 2 || badgeCount < 5 ? null : 'electric-arc' })) }) });
+            const ids = url.searchParams.get('uids').split(',').map(Number);
+            requests.push(ids);
+            return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ users: ids.map((uid) => ({
+                uid, badgeCount: uid === 2 ? 4 : badgeCount, effect: uid !== 2 && badgeCount >= 5 ? 'electric-arc' : null,
+            })) }) });
         }
-        const css = productionCss ? fs.readFileSync(path.join(root, 'packages/ui-default/public/theme-4.58.0-beta.21.css'), 'utf8') : '';
-        return route.fulfill({ contentType: 'text/html', body: `<!doctype html><head><style>${css}</style></head><body style="margin:40px;background:#f4f7fb;font-family:sans-serif">
-            <div style="display:flex;align-items:center;gap:50px"><a href="#clicked" id="link"><img id="square" data-badge-avatar-uid="1" style="width:80px;height:80px;border-radius:14px"></a>
-            <img id="circle" data-badge-avatar-uid="1" style="width:80px;height:80px;border-radius:50%">
-            <img id="small" data-badge-avatar-uid="1" style="width:32px;height:32px;border-radius:50%">
-            <img id="locked" data-badge-avatar-uid="2" style="width:48px;height:48px;border-radius:12px"></div>
-            <div id="dynamic" style="margin-top:70px"></div><dialog><img id="dialog-avatar" data-badge-avatar-uid="1" style="width:48px;height:48px;border-radius:12px"></dialog>
-            <script>document.querySelectorAll('img').forEach(img=>img.src='data:image/png;base64,${avatar}');</script></body>` });
+        const html = `<!doctype html><style>${css}
+            body {margin:40px;background:#f4f7fb} #roster {display:flex;align-items:center;gap:50px}
+            dialog::backdrop { background:#405060 } #outside {margin-top:90px}
+            </style><div id="roster"><a href="#clicked" id="link"><img id="square" data-badge-avatar-uid="1" width="80" height="80" style="border-radius:14px"></a>
+            <img id="circle" data-badge-avatar-uid="1" width="80" height="80" style="border-radius:50%">
+            <img id="small" data-badge-avatar-uid="1" width="32" height="32" style="border-radius:30% 10% / 50% 20%">
+            <img id="locked" data-badge-avatar-uid="2" width="48" height="48"></div>
+            <div id="outside"></div><dialog><img id="dialog-avatar" data-badge-avatar-uid="1" width="48" height="48" style="border-radius:12px"></dialog>
+            <script>document.querySelectorAll('img').forEach(img=>img.src='data:image/png;base64,${avatar}');</script>`;
+        return route.fulfill({ contentType: 'text/html', body: html });
     });
     await page.goto('https://avatar.test/');
     await page.evaluate(() => Promise.all([...document.images].map((img) => img.decode())));
     await page.addScriptTag({ content: bundle });
-    await page.evaluate(() => { window.beforeAvatarRects = [...document.querySelectorAll('img')].map(e=>e.getBoundingClientRect().toJSON()); window.cleanupGold = avatarGold.installAvatarGoldEffects('/effects'); });
-    await page.waitForFunction(() => {
-        const canvas = document.querySelector('.avatar-gold-layer canvas');
-        return canvas && canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data.some((n, i) => i % 4 === 3 && n > 0);
-    });
-    return { page, requests, revoke: () => { badgeCount = 4; } };
-}
-async function regionAlpha(page, id, dx, dy, size = 3) {
-    return page.evaluate(({ id, dx, dy, size }) => {
-        const box = document.getElementById(id).getBoundingClientRect();
-        const canvas = document.querySelector('.avatar-gold-layer canvas');
-        const rect = canvas.getBoundingClientRect();
-        const sx = canvas.width / rect.width; const sy = canvas.height / rect.height;
-        const pixels = canvas.getContext('2d').getImageData(Math.floor((box.left + dx - rect.left) * sx),
-            Math.floor((box.top + dy - rect.top) * sy), Math.ceil(size * sx), Math.ceil(size * sy)).data;
-        return [...pixels].reduce((sum, n, i) => sum + (i % 4 === 3 ? n : 0), 0);
-    }, { id, dx, dy, size });
+    return {
+        page, requests,
+        async start() {
+            await page.evaluate(() => { window.cleanupGold = avatarGold.installAvatarGoldEffects('/effects'); });
+            await page.waitForSelector('#square[' + active + ']');
+        },
+        revoke() { badgeCount = 4; },
+    };
 }
 
-test('gold follows each avatar shape without covering portraits, changing layout or blocking clicks', async () => {
-    const { page, requests } = await harness();
+async function avatarLayout(page) {
+    return page.locator('#roster img').evaluateAll((imgs) => imgs.map((img) => ({
+        rect: img.getBoundingClientRect().toJSON(),
+        parent: img.parentElement.id,
+        corners: ['TopLeft', 'TopRight', 'BottomLeft', 'BottomRight'].map((corner) => getComputedStyle(img)['border' + corner + 'Radius']),
+    })));
+}
+
+// Screenshot only the requested patch. This checks native browser paint even for a hidden or occluded avatar.
+async function patch(page, selector, local) {
+    const rect = await page.locator(selector).boundingBox();
+    return page.screenshot({ clip: { x: rect.x + local.x, y: rect.y + local.y, width: local.width, height: local.height } });
+}
+
+test('five badges decorate the existing image, preserving avatar shape, portrait pixels, layout and link clicks', async () => {
+    const h = await harness('reduce');
+    const { page } = h;
     try {
-        assert.equal(requests.length, 1, 'eligibility is batched across repeated user avatars');
-        assert.equal(requests[0], '1,2');
-        assert(await regionAlpha(page, 'square', 38, -3) > 0);
-        assert(await regionAlpha(page, 'circle', 38, -3) > 0);
-        assert(await regionAlpha(page, 'small', 15, -3) > 0);
-        assert.equal(await regionAlpha(page, 'square', 30, 30, 20), 0, 'portrait remains unpainted');
-        assert.equal(await regionAlpha(page, 'circle', 0, 0), 0, 'circle corners must not reuse rounded-square sprite');
-        assert.equal(await regionAlpha(page, 'locked', 20, -4, 4), 0, 'four badges do not unlock effect');
-        assert.equal(await regionAlpha(page, 'square', 35, -10, 3), 0, 'no distant arcs or particles');
-        assert.equal(await page.evaluate(() => JSON.stringify(beforeAvatarRects) === JSON.stringify([...document.querySelectorAll('img')].map(e=>e.getBoundingClientRect().toJSON()))), true);
+        const layout = await avatarLayout(page);
+        const inside = { x: 16, y: 16, width: 20, height: 20 };
+        const corner = { x: 0, y: 0, width: 3, height: 3 };
+        const edge = { x: 18, y: -5, width: 6, height: 5 };
+        const before = await Promise.all([patch(page, '#square', inside), patch(page, '#circle', corner), patch(page, '#square', edge), patch(page, '#locked', edge)]);
+        await h.start();
+        assert.deepEqual(h.requests, [[1, 2]], 'the repeated UID is requested once');
+        assert.equal(await page.locator('#locked[' + active + ']').count(), 0);
+        assert.deepEqual(await avatarLayout(page), layout);
+        const regions = await Promise.all([patch(page, '#square', inside), patch(page, '#circle', corner), patch(page, '#square', edge), patch(page, '#locked', edge)]);
+        assert(before[0].equals(regions[0]), 'the portrait center stays untouched');
+        assert(before[1].equals(regions[1]), 'the circular frame does not square off corners');
+        assert(!before[2].equals(regions[2]), 'the rounded square gains a visible rim');
+        assert(before[3].equals(regions[3]), 'four badges show no rim');
         await page.locator('#square').click();
         assert(page.url().endsWith('#clicked'));
-        const before = await page.locator('.avatar-gold-layer canvas').evaluate(e=>e.toDataURL());
-        await page.waitForTimeout(220);
-        assert.notEqual(await page.locator('.avatar-gold-layer canvas').evaluate(e=>e.toDataURL()), before, 'gold flows');
-        await page.screenshot({ path: path.join(os.tmpdir(), 'onebyone-avatar-gold-live.png') });
     } finally { await page.close(); }
 });
 
-test('dynamic avatars and dialogs retain decoration; reduced motion is static and revocation removes it', async () => {
-    const h = await harness('reduce'); const { page } = h;
-    try {
-        await page.locator('.avatar-gold-layer canvas').evaluate(e=>{window.goldPixels=[...e.getContext('2d').getImageData(0,0,e.width,e.height).data];});
-        await page.waitForTimeout(220);
-        assert(await page.locator('.avatar-gold-layer canvas').evaluate(e=>{
-            const pixels=e.getContext('2d').getImageData(0,0,e.width,e.height).data;
-            return pixels.every((value,index)=>value===goldPixels[index]);
-        }), 'reduced-motion gold must stay static');
-        await page.evaluate(() => { const img = document.querySelector('#small').cloneNode(); img.id = 'added'; document.querySelector('#dynamic').append(img); });
-        await page.waitForTimeout(220);
-        assert(await regionAlpha(page, 'added', 15, -3) > 0);
-        await page.evaluate(() => document.querySelector('dialog').showModal());
-        await page.waitForTimeout(220);
-        assert(await regionAlpha(page, 'dialog-avatar', 22, -3) > 0, 'dialog avatar is drawn in top layer');
-        assert.equal(await regionAlpha(page, 'square', 38, -3), 0, 'background avatar does not bleed through modal');
-        await page.evaluate(() => document.querySelector('dialog').close());
-        h.revoke();
-        await page.evaluate(() => { const original = Date.now; Date.now = () => original() + 61000; document.dispatchEvent(new Event('visibilitychange')); });
-        await page.waitForTimeout(250);
-        assert.equal(await regionAlpha(page, 'square', 38, -3), 0);
-        await page.evaluate(() => cleanupGold());
-        assert.equal(await page.locator('.avatar-gold-layer').count(), 0);
-    } finally { await page.close(); }
-});
-
-test('window and nested scrolling move the gold before the next screen paint, including reduced motion', async () => {
+test('normal motion moves the gold highlight; reduced motion keeps a visible stationary rim', async () => {
     for (const motion of ['no-preference', 'reduce']) {
-        const { page } = await harness(motion, { productionCss: true });
+        const h = await harness(motion);
         try {
-            await page.evaluate(() => {
-                document.body.style.minHeight = '1800px';
-                document.querySelector('#link').parentElement.style.marginTop = '280px';
-                window.sampleGoldAt = (x, y) => {
-                    const canvas = document.querySelector('.avatar-gold-layer canvas');
-                    const rect = canvas.getBoundingClientRect();
-                    const sx = canvas.width / rect.width; const sy = canvas.height / rect.height;
-                    const pixels = canvas.getContext('2d').getImageData(Math.floor((x - rect.left) * sx),
-                        Math.floor((y - rect.top) * sy), Math.ceil(3 * sx), Math.ceil(3 * sy)).data;
-                    return [...pixels].some((n, i) => i % 4 === 3 && n > 0);
-                };
-                window.sampleGoldEdge = (id) => {
-                    const box = document.getElementById(id).getBoundingClientRect();
-                    return sampleGoldAt(box.left + box.width / 2 - 1, box.top - 3);
-                };
+            await h.start();
+            const decoration = await h.page.locator('#square').evaluate(async (img) => {
+                const state = () => getComputedStyle(img).boxShadow;
+                const animations = img.getAnimations();
+                if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+                    const initial = state();
+                    if (animations.some((anim) => anim.playState === 'running')) throw new Error('Reduced motion still animates the frame');
+                    await new Promise((resolve) => setTimeout(resolve, 160));
+                    return { initial, later: state() };
+                }
+                animations.forEach((anim) => { anim.pause(); anim.currentTime = 0; });
+                const initial = state();
+                animations.forEach((anim) => { anim.currentTime = Number(anim.effect.getTiming().duration) * 0.375; });
+                return { initial, later: state() };
             });
-            await page.waitForFunction(() => sampleGoldEdge('square'));
-            for (const top of [120, 45, 180]) {
-                const aligned = await page.evaluate((top) => new Promise((resolve) => {
-                    const before = document.querySelector('#square').getBoundingClientRect();
-                    window.addEventListener('scroll', () => resolve({ current: sampleGoldEdge('square'),
-                        stale: sampleGoldAt(before.left + before.width / 2 - 1, before.top - 3) }), { once: true });
-                    window.scrollTo(0, top);
-                }), top);
-                assert.deepEqual(aligned, { current: true, stale: false }, `window scroll ${top} must update without ghost borders (${motion})`);
-            }
-            await page.evaluate(() => {
-                const scroller = document.createElement('div');
-                scroller.id = 'gold-scroll-test';
-                scroller.style.cssText = 'position:fixed;left:520px;top:200px;width:120px;height:180px;overflow:auto;background:white;padding:12px';
-                const content = document.createElement('div'); content.style.cssText = 'padding-top:70px;height:500px';
-                const img = document.querySelector('#circle').cloneNode(); img.id = 'scroll-avatar';
-                content.append(img); scroller.append(content); document.body.append(scroller);
-            });
-            await page.waitForFunction(() => sampleGoldEdge('scroll-avatar'));
-            for (const top of [35, 5, 55]) {
-                const aligned = await page.evaluate((top) => new Promise((resolve) => {
-                    const scroller = document.querySelector('#gold-scroll-test');
-                    const before = document.querySelector('#scroll-avatar').getBoundingClientRect();
-                    scroller.addEventListener('scroll', () => resolve({ current: sampleGoldEdge('scroll-avatar'),
-                        stale: sampleGoldAt(before.left + before.width / 2 - 1, before.top - 3) }), { once: true });
-                    scroller.scrollTop = top;
-                }), top);
-                assert.deepEqual(aligned, { current: true, stale: false }, `nested scroll ${top} must update without ghost borders (${motion})`);
-            }
-            await page.screenshot({ path: path.join(os.tmpdir(), `onebyone-avatar-gold-scroll-${motion}.png`) });
-        } finally { await page.close(); }
+            assert.notEqual(decoration.initial, 'none');
+            if (motion === 'reduce') assert.equal(decoration.initial, decoration.later);
+            else assert.notEqual(decoration.initial, decoration.later);
+        } finally { await h.page.close(); }
     }
 });
 
-test('canvas pixels match its displayed box after viewport resize, scrollbar offsets and high DPI', async () => {
-    const { page } = await harness('reduce', { deviceScaleFactor: 2, productionCss: true });
+test('new and recycled avatars use cached eligibility; dialogs, hidden images and disposal follow the page', async () => {
+    const h = await harness('reduce');
+    const { page } = h;
     try {
+        await h.start();
         await page.evaluate(() => {
-            const layer = document.querySelector('.avatar-gold-layer');
-            // Emulate the smaller fixed containing block produced by scrollbars,
-            // and an offset visual viewport/fullscreen host.
-            layer.style.cssText += 'left:9px;top:13px;width:calc(100% - 17px);height:calc(100% - 29px)';
-            window.dispatchEvent(new Event('resize'));
+            const img = new Image(64, 64);
+            img.id = 'added';
+            img.src = document.querySelector('#circle').src + '#badge-avatar-uid=1';
+            document.querySelector('#outside').append(img);
         });
-        assert(await regionAlpha(page, 'square', 38, -3) > 0);
-        assert(await regionAlpha(page, 'circle', 38, -3) > 0);
-        assert.equal(await regionAlpha(page, 'square', 30, 30, 20), 0);
-        await page.setViewportSize({ width: 860, height: 620 });
-        await page.waitForFunction(() => {
-            const canvas = document.querySelector('.avatar-gold-layer canvas'); const rect = canvas.getBoundingClientRect();
-            return canvas.width === Math.ceil(rect.width * 2) && canvas.height === Math.ceil(rect.height * 2);
-        });
-        assert(await regionAlpha(page, 'square', 38, -3) > 0);
-        assert(await regionAlpha(page, 'small', 15, -3) > 0);
+        await page.waitForSelector('#added[' + active + ']');
+        assert.deepEqual(h.requests, [[1, 2]]);
+        await page.locator('#added').evaluate((img) => { img.dataset.badgeAvatarUid = '2'; });
+        await page.waitForFunction((attr) => !document.querySelector('#added').hasAttribute(attr), active);
+        assert.deepEqual(h.requests, [[1, 2]]);
+        await page.evaluate(() => { document.querySelector('dialog').showModal(); });
+        await page.waitForSelector('#dialog-avatar[' + active + ']');
+        const edge = { x: 21, y: -5, width: 7, height: 5 };
+        const foreground = await patch(page, '#dialog-avatar', edge);
+        const background = await patch(page, '#square', edge);
         await page.evaluate(() => cleanupGold());
-        await page.setViewportSize({ width: 720, height: 500 });
-        assert.equal(await page.locator('.avatar-gold-layer').count(), 0);
+        assert.equal(await page.locator('img[' + active + ']').count(), 0);
+        assert(!foreground.equals(await patch(page, '#dialog-avatar', edge)), 'the dialog rim was visible');
+        assert(background.equals(await patch(page, '#square', edge)), 'the covered background did not bleed through the modal');
+        await page.evaluate(() => { document.querySelector('dialog').close(); document.querySelector('#square').style.visibility = 'hidden'; });
+        const hidden = await patch(page, '#square', edge);
+        await page.evaluate(() => { window.cleanupGold = avatarGold.installAvatarGoldEffects('/effects'); });
+        await page.waitForFunction((attr) => document.querySelector('#circle').hasAttribute(attr), active);
+        assert(hidden.equals(await patch(page, '#square', edge)), 'hiding the image also hides its frame');
     } finally { await page.close(); }
 });
 
-test('drawing supports rectangles, asymmetric and elliptical corners plus older canvas gradient fallback', async () => {
-    const page = await browser.newPage();
+test('the next eligibility refresh revokes an expired badge and cleanup stops observing new images', async () => {
+    const h = await harness('reduce');
     try {
-        await page.addScriptTag({ content: drawing });
-        const results = await page.evaluate(() => {
-            const shapes = [[80, 40, [{x:30,y:10},{x:4,y:4},{x:0,y:0},{x:8,y:12}]], [48,48,Array(4).fill({x:24,y:24})], [32,32,Array(4).fill({x:0,y:0})]];
-            return shapes.flatMap(([width,height,radii]) => [false,true].map(fallback => {
-                const canvas=document.createElement('canvas');canvas.width=width+12;canvas.height=height+12;
-                const ctx=canvas.getContext('2d');if(fallback)ctx.createConicGradient=undefined;
-                ctx.translate(6,6);avatarDrawing.drawGoldAvatarBorder(ctx,1.2,{width,height,radii});
-                const center=ctx.getImageData(6+width/2,6+height/2,1,1).data[3];
-                const pixels=ctx.getImageData(0,0,canvas.width,canvas.height).data;
-                return {center, painted:[...pixels].some((n,i)=>i%4===3&&n>0)};
-            }));
+        await h.start();
+        h.revoke();
+        await h.page.evaluate(() => {
+            const now = Date.now;
+            Date.now = () => now() + 61000;
+            document.dispatchEvent(new Event('visibilitychange'));
         });
-        results.forEach(result=>assert.deepEqual(result,{center:0,painted:true}));
-    } finally { await page.close(); }
+        await h.page.waitForFunction((attr) => !document.querySelector('#square').hasAttribute(attr), active);
+        assert.deepEqual(h.requests, [[1, 2], [1, 2]]);
+        await h.page.evaluate(() => {
+            cleanupGold();
+            document.querySelector('#square').dataset.badgeAvatarUid = '77';
+            document.querySelector('#outside').append(document.querySelector('#circle').cloneNode());
+        });
+        await h.page.waitForTimeout(150);
+        assert.equal(await h.page.locator('img[' + active + ']').count(), 0);
+        assert.equal(h.requests.length, 2);
+    } finally { await h.page.close(); }
 });
