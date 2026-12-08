@@ -15,15 +15,17 @@ import {
 import { TokenDoc, Udoc, User } from '../interface';
 import avatar from '../lib/avatar';
 import { getBadgeIconUrl } from '../lib/badge_image';
-import { normalizeBadgeSoundVolume } from '../lib/badge_sound_volume';
+import { badgeChoiceBaseline } from '../lib/badge_theme_choice';
 import { takeClassFlowLoginReturn } from '../lib/classflow_login';
 import { contestLevelQuery } from '../lib/contest_access';
 import { getDefaultDomainLoginRedirect } from '../lib/login_domain';
 import { sendMail } from '../lib/mail';
-import { selectProfileBadgeSound } from '../lib/profile_badge_sound';
+import {
+    profileBackgroundChoice, profileBackgroundProjection, profileBackgroundScopeKey, selectProfileBackground, validProfileVideo,
+} from '../lib/profile_badge_background';
 import { getProfileStatistics } from '../lib/profile_statistics';
 import { getUserAvatarEffects, parseAvatarEffectUids } from '../lib/user_avatar_effects';
-import { getUserBadgeGallery } from '../lib/user_badge_gallery';
+import { badgeGrantProjection, badgeOwnershipDates, resolveBadgeLifetimes } from '../lib/user_badge_gallery';
 import { verifyTFA } from '../lib/verifyTFA';
 import BlackListModel from '../model/blacklist';
 import { PERM, PRIV } from '../model/builtin';
@@ -46,73 +48,47 @@ function normalizeBadgeColor(color: string, fallback: string) {
     return value.startsWith('#') ? value : `#${value}`;
 }
 
-async function attachOwnedBadges(ctx: Context, udocs: any[], currentDomainId: string, badgeDomainId?: string) {
-    const uids = Array.from(new Set(udocs.filter(Boolean).map((udoc) => udoc._id).filter((uid) => typeof uid === 'number')));
-    for (const udoc of udocs) {
-        if (udoc) udoc.ownedBadges = [];
-    }
-    if (!uids.length) return;
-    const selectedScopes = await ctx.db.collection('user').find({ _id: { $in: uids } })
-        .project({ _id: 1, badgeDomainId: 1 }).toArray();
-    const selectedScopeMap = new Map(selectedScopes.map((item: any) => [item._id, item.badgeDomainId]));
-    for (const udoc of udocs) {
-        const selectedScope = selectedScopeMap.get(udoc?._id);
-        if (udoc && (badgeDomainId ? selectedScope !== badgeDomainId : !!selectedScope)) {
-            delete udoc.badge;
-            delete udoc.badgeId;
-        }
-    }
-    const badgeScope = badgeDomainId ? { domainId: badgeDomainId } : { domainId: { $exists: false } };
-    const userBadges = await ctx.db.collection('userBadge').find({ owner: { $in: uids }, ...badgeScope })
-        .sort({ getAt: -1, badgeId: -1 }).toArray();
-    const badgeIds = Array.from(new Set(userBadges.map((doc: any) => doc.badgeId).filter((badgeId) => typeof badgeId === 'number')));
-    if (!badgeIds.length) return;
-    const badges = await ctx.db.collection('badge').find({ _id: { $in: badgeIds }, ...badgeScope }).toArray();
-    const badgeMap = new Map(badges.map((badge: any) => [badge._id, badge]));
-    const ownedBadges: Record<number, any[]> = {};
-    for (const doc of userBadges as any[]) {
-        const badge = badgeMap.get(doc.badgeId) as any;
-        if (!badge) continue;
-        ownedBadges[doc.owner] ||= [];
-        ownedBadges[doc.owner].push({
-            id: badge._id,
-            iconUrl: getBadgeIconUrl(currentDomainId, badge),
-            displayName: badge.short || `${badge._id}`,
-            backgroundColor: normalizeBadgeColor(badge.backgroundColor, 'e5edf5'),
-            fontColor: normalizeBadgeColor(badge.fontColor, '1f2937'),
-            tooltip: badge.title || badge.short || `${badge._id}`,
-            href: `/d/${encodeURIComponent(currentDomainId)}/badge/${badge._id}`,
-            getAt: doc.getAt,
-            backgroundImage: badge.backgroundImagePath
-                ? `/d/${encodeURIComponent(currentDomainId)}/badge/${badge._id}/background`
-                + `?v=${encodeURIComponent(badge.backgroundImageUpdatedAt || '')}`
-                : '',
-            backgroundVideo: badge.backgroundVideoPath
-                ? `/d/${encodeURIComponent(currentDomainId)}/badge/${badge._id}/background-video`
-                + `?v=${encodeURIComponent(badge.backgroundVideoUpdatedAt || '')}`
-                : '',
-            backgroundVideoPoster: badge.backgroundVideoPosterPath
-                ? `/d/${encodeURIComponent(currentDomainId)}/badge/${badge._id}/background-video-poster`
-                + `?v=${encodeURIComponent(badge.backgroundVideoUpdatedAt || '')}`
-                : '',
-            acImage: badge.acImagePath
-                ? `/d/${encodeURIComponent(currentDomainId)}/badge/${badge._id}/ac-image?v=${encodeURIComponent(badge.acImageUpdatedAt || '')}`
-                : '',
-            themeSound: badge.themeSoundPath
-                ? `/d/${encodeURIComponent(currentDomainId)}/badge/${badge._id}/theme-sound?v=${encodeURIComponent(badge.themeSoundUpdatedAt || '')}`
-                : '',
-            themeSoundVolume: normalizeBadgeSoundVolume(badge.themeSoundVolume),
-            isTheme: !!(badge.backgroundImagePath || badge.backgroundVideoPath || badge.acImagePath || badge.themeSoundPath),
-        });
-    }
-    for (const udoc of udocs) {
-        if (udoc) udoc.ownedBadges = ownedBadges[udoc._id] || [];
-    }
+async function getOwnedProfileBadges(ctx: Context, uid: number, currentDomainId: string, badgeDomainId?: string) {
+    const scope = badgeDomainId ? { domainId: badgeDomainId } : { domainId: { $exists: false } };
+    const rows = await ctx.db.collection('userBadge').find({ owner: uid, ...scope }).project({ badgeId: 1, getAt: 1 }).toArray();
+    const dates = badgeOwnershipDates(rows);
+    if (!dates.size) return [];
+    const [badges, grants] = await Promise.all([
+        ctx.db.collection('badge').find({ _id: { $in: [...dates.keys()] }, ...scope }).toArray(),
+        ctx.db.collection('lottery.badgeGrant').find({ uid, ...scope }).project(badgeGrantProjection).toArray(),
+    ]);
+    const valid = resolveBadgeLifetimes(uid, badges, grants, new Date(), dates);
+    return badges.filter((badge: any) => valid.has(badge._id)).map((badge: any) => ({
+        id: badge._id,
+        iconUrl: getBadgeIconUrl(currentDomainId, badge),
+        displayName: badge.short || `${badge._id}`,
+        backgroundColor: normalizeBadgeColor(badge.backgroundColor, 'e5edf5'),
+        fontColor: normalizeBadgeColor(badge.fontColor, '1f2937'),
+        tooltip: badge.title || badge.short || `${badge._id}`,
+        href: `/d/${encodeURIComponent(currentDomainId)}/badge/${badge._id}`,
+        getAt: dates.get(badge._id),
+        backgroundImage: badge.backgroundImagePath
+            ? `/d/${encodeURIComponent(currentDomainId)}/badge/${badge._id}/background`
+            + `?v=${encodeURIComponent(badge.backgroundImageUpdatedAt || '')}`
+            : '',
+        backgroundVideo: validProfileVideo(badge, badgeDomainId)
+            ? `/d/${encodeURIComponent(currentDomainId)}/badge/${badge._id}/background-video`
+            + `?v=${encodeURIComponent(badge.backgroundVideoUpdatedAt || '')}`
+            : '',
+        backgroundVideoPoster: validProfileVideo(badge, badgeDomainId, true)
+            ? `/d/${encodeURIComponent(currentDomainId)}/badge/${badge._id}/background-video-poster`
+            + `?v=${encodeURIComponent(badge.backgroundVideoUpdatedAt || '')}`
+            : '',
+        acImage: badge.acImagePath
+            ? `/d/${encodeURIComponent(currentDomainId)}/badge/${badge._id}/ac-image?v=${encodeURIComponent(badge.acImageUpdatedAt || '')}`
+            : '',
+        isTheme: !!(badge.backgroundImagePath || validProfileVideo(badge, badgeDomainId) || badge.acImagePath || badge.themeSoundPath),
+    })).sort((a, b) => (b.getAt?.getTime() || 0) - (a.getAt?.getTime() || 0) || b.id - a.id);
 }
 
-function getBadgeProfileBackground(udoc: any) {
-    const themes = (udoc?.ownedBadges || [])
-        .filter((badge: any) => badge.isTheme)
+function getBadgeProfileBackground(owned: Awaited<ReturnType<typeof getOwnedProfileBadges>>, preference?: ReturnType<typeof profileBackgroundChoice>) {
+    const themes = owned
+        .filter((badge: any) => badge.backgroundImage || badge.backgroundVideo)
         .map((badge: any) => ({
             id: badge.id,
             name: badge.displayName,
@@ -120,26 +96,16 @@ function getBadgeProfileBackground(udoc: any) {
             video: badge.backgroundVideo,
             videoPoster: badge.backgroundVideoPoster,
             backgroundColor: badge.backgroundColor,
-            acImage: badge.acImage,
-            themeSound: badge.themeSound,
-            themeSoundVolume: badge.themeSoundVolume,
             getAt: badge.getAt,
-        }))
-        .sort((a: any, b: any) => {
-            const getTime = (badge: any) => new Date(badge.getAt || 0).getTime() || 0;
-            return getTime(b) - getTime(a) || b.id - a.id;
-        });
-    const selectedId = Number(udoc?.badgeProfileBackgroundBadgeId);
-    // A member's newest themed badge is the default. Once they choose a
-    // theme, the profile-specific selection takes precedence permanently.
-    const selectedTheme = themes.find((theme: any) => theme.id === selectedId) || themes[0] || null;
+        }));
+    const { selected: selectedTheme } = selectProfileBackground(themes, preference);
     return {
         selectedId: selectedTheme?.id || 0,
         image: selectedTheme?.image || '',
         video: selectedTheme?.video || '',
         videoPoster: selectedTheme?.videoPoster || '',
         placeholderColor: selectedTheme?.backgroundColor || '#17233a',
-        currentTheme: selectedTheme,
+        currentTheme: selectedTheme || null,
         themes,
     };
 }
@@ -525,32 +491,20 @@ class UserDetailHandler extends Handler {
     async get(domainId: string, uid: number) {
         if (uid === 0) throw new UserNotFoundError(0);
         const isSelfProfile = this.user._id === uid;
-        const [udoc, sdoc, themePreference] = await Promise.all([
+        const badgeDomainId = workspace.resolveDomainWorkspaceId(this.domain) === workspace.LEGACY_WORKSPACE_ID ? undefined : domainId;
+        const [account, sdoc, themePreference, ownedBadges] = await Promise.all([
             user.getById(domainId, uid),
             token.getMostRecentSessionByUid(uid, ['createAt', 'updateAt']),
-            // Theme preference is a badge extension field, not a standard
-            // User setting. User#getById intentionally exposes a curated
-            // user object, so read this small preference projection directly
-            // to avoid falling back to the newest badge after every click.
-            user.coll.findOne(
-                { _id: uid },
-                { projection: { badgeProfileBackgroundBadgeId: 1 } },
-            ),
+            user.coll.findOne({ _id: uid }, { projection: { badgeDomainId: 1, ...profileBackgroundProjection } }),
+            getOwnedProfileBadges(this.ctx, uid, domainId, badgeDomainId),
         ]);
-        if (!udoc) throw new UserNotFoundError(uid);
-        const badgeDomainId = workspace.resolveDomainWorkspaceId(this.domain) === workspace.LEGACY_WORKSPACE_ID
-            ? undefined
-            : domainId;
-        await attachOwnedBadges(this.ctx, [udoc], domainId, badgeDomainId);
-        const badgeProfileBackground = getBadgeProfileBackground({
-            ownedBadges: udoc.ownedBadges,
-            badgeProfileBackgroundBadgeId: themePreference?.badgeProfileBackgroundBadgeId,
-        });
-        // Resolve the visited member's valid collection, never the visitor's own theme.
-        const badgeGallery = udoc.ownedBadges.some((badge) => badge.themeSound)
-            ? await getUserBadgeGallery(this.ctx, this.domain, uid) : null;
-        const profileBadgeSound = badgeGallery
-            ? selectProfileBadgeSound(udoc.ownedBadges, badgeGallery.badgeCards, badgeProfileBackground.selectedId) : null;
+        if (!account) throw new UserNotFoundError(uid);
+        const udoc = Object.assign(Object.create(Object.getPrototypeOf(account)), account, { ownedBadges });
+        if ((themePreference?.badgeDomainId || undefined) !== badgeDomainId) {
+            delete udoc.badge;
+            delete udoc.badgeId;
+        }
+        const badgeProfileBackground = getBadgeProfileBackground(ownedBadges, profileBackgroundChoice(themePreference, badgeDomainId));
         const profile = await getProfileStatistics(this.domain, this.user, udoc);
         const pdocs: ProblemDoc[] = profile.acceptedProblems;
         const acInfo: Record<string, number> = {};
@@ -567,7 +521,7 @@ class UserDetailHandler extends Handler {
             .project({ docId: 1, title: 1, rule: 1 }).sort({ _id: -1 }).toArray();
         this.response.template = 'user_detail.html';
         this.response.body = {
-            isSelfProfile, udoc, sdoc, pdocs, tags, tdocs, badgeProfileBackground, profileBadgeSound,
+            isSelfProfile, udoc, sdoc, pdocs, tags, tdocs, badgeProfileBackground,
             profileStats: profile.stats, rankingMode: profile.rankingMode,
         };
         if (this.user.hasPerm(PERM.PERM_VIEW_PROBLEM_SOLUTION)) {
@@ -586,35 +540,22 @@ class UserDetailHandler extends Handler {
 
 class UserBadgeBackgroundHandler extends Handler {
     @param('uid', Types.Int)
-    @param('badgeId', Types.PositiveInt, true)
-    async post(domainId: string, uid: number, badgeId = 0) {
+    @param('badgeId', Types.PositiveInt)
+    async post(domainId: string, uid: number, badgeId: number) {
         if (this.user._id !== uid) throw new ForbiddenError();
-        const udoc = await user.getById(domainId, uid);
-        if (!udoc) throw new UserNotFoundError(uid);
-        const badgeDomainId = workspace.resolveDomainWorkspaceId(this.domain) === workspace.LEGACY_WORKSPACE_ID
-            ? undefined
-            : domainId;
-        await attachOwnedBadges(this.ctx, [udoc], domainId, badgeDomainId);
-        const themePreference = await user.coll.findOne(
-            { _id: uid },
-            { projection: { badgeProfileBackgroundBadgeId: 1 } },
-        );
-        const badgeProfileBackground = getBadgeProfileBackground({
-            ownedBadges: udoc.ownedBadges,
-            badgeProfileBackgroundBadgeId: themePreference?.badgeProfileBackgroundBadgeId,
-        });
-        if (!badgeProfileBackground.themes.length) throw new ValidationError('badgeId');
-        const selected = badgeProfileBackground.themes.find((badge) => badge.id === badgeId)
-            || badgeProfileBackground.themes.find((badge) => badge.id === badgeProfileBackground.selectedId);
+        const badgeDomainId = workspace.resolveDomainWorkspaceId(this.domain) === workspace.LEGACY_WORKSPACE_ID ? undefined : domainId;
+        const selectedAt = new Date();
+        const owned = await getOwnedProfileBadges(this.ctx, uid, domainId, badgeDomainId);
+        const selected = owned.find((badge) => badge.id === badgeId && badge.isTheme);
         if (!selected) throw new ValidationError('badgeId');
-        await user.setById(uid, {
-            badgeProfileBackgroundMode: 'selected',
-            badgeProfileBackgroundBadgeId: selected?.id || badgeProfileBackground.selectedId,
-        } as any);
-        // Theme selection is displayed immediately after the redirect. Clear
-        // the cached public user as well so the profile cannot render the
-        // previous theme while MongoDB already holds the new selection.
-        deleteUserCache({ _id: uid, uname: udoc.uname, mail: udoc.mail });
+        // Existing AC theme switches use this field. An AC-only badge does not clear a profile background.
+        const changes: Record<string, any> = { badgeProfileBackgroundMode: 'selected', badgeProfileBackgroundBadgeId: badgeId };
+        if (selected.backgroundImage || selected.backgroundVideo) {
+            const backgrounds = owned.filter((badge) => badge.backgroundImage || badge.backgroundVideo);
+            const { latest } = selectProfileBackground(backgrounds);
+            changes[`badgeProfileBackgroundChoices.${profileBackgroundScopeKey(badgeDomainId)}`] = { id: badgeId, after: badgeChoiceBaseline(latest, selectedAt) };
+        }
+        await user.setById(uid, changes);
         this.response.redirect = this.url('user_detail', { uid });
     }
 }

@@ -211,6 +211,16 @@ describe('automatic badge management with actual MongoDB documents and expiry wo
         assert.equal((await list({ status: 'expired' })).autoBadgeTotal, 0);
     });
 
+    it('dates a reopened badge from its reinstatement while an active extension keeps its acquisition', async () => {
+        await grant(10, 1, { expiresAt: past });
+        await grant(11, 1);
+        for (const learner of [10, 11]) {
+            await update((await row(learner, 1)).key, { permanent: true });
+            const owned = await database.collection('userBadge').findOne({ owner: learner, badgeId: 1 });
+            assert.equal(+owned.getAt, +(learner === 10 ? now : past));
+        }
+    });
+
     it('removes all automatic sources and the selected badge while retaining the award history', async () => {
         const first = await grant(10, 1);
         const second = await grant(10, 1);

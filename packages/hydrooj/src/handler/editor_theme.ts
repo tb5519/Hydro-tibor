@@ -5,6 +5,7 @@ import type { Context } from '../context';
 import { NotFoundError, PermissionError, ValidationError } from '../error';
 import { tryRedirectAsset } from '../lib/asset_delivery';
 import assetStorage from '../lib/asset_storage';
+import { badgeChoiceBaseline, hasNewerThemeBadge, latestThemeBadge, type ThemeBadgeGrant } from '../lib/badge_theme_choice';
 import {
     EDITOR_THEME_BASES, EDITOR_THEME_ZIP_LIMIT, EditorThemeAsset, EditorThemeDesign,
     editorThemeStoragePath, exportEditorThemeZip, normalizeEditorThemeDesign, parseEditorThemeZip,
@@ -323,15 +324,17 @@ export class EditorThemeManageHandler extends Handler {
     }
 }
 
-export async function getEditorThemeCatalog(handler: Handler) {
+async function readEditorThemeCatalog(handler: Handler) {
     const now = new Date();
     const scope = editorThemeScope(handler.domain);
     const { badges, themes, selections } = collections(handler);
-    const administrator = await canUseAllEditorThemes(handler);
+    const [administrator, gallery] = await Promise.all([
+        canUseAllEditorThemes(handler), getUserBadgeGallery(handler.ctx, handler.domain, handler.user._id, now),
+    ]);
     const eligible = administrator
         ? (await badges.find(badgeScope(handler.domain)).project({ _id: 1, title: 1, short: 1 }).toArray())
             .map((badge: any) => ({ id: badge._id, title: `${badge.title || badge.short || `徽章 ${badge._id}`}`, expiresAt: null }))
-        : (await getUserBadgeGallery(handler.ctx, handler.domain, handler.user._id, now)).badgeCards;
+        : gallery.badgeCards;
     const byId = new Map<number, { title: string; expiresAt: string | null }>(eligible.map((badge: any) => [badge.id, badge]));
     const [rows, selection] = await Promise.all([
         byId.size ? themes.find({ scope, badgeId: { $in: [...byId.keys()] } }).sort({ updatedAt: -1 }).toArray() : Promise.resolve([]),
@@ -345,11 +348,28 @@ export async function getEditorThemeCatalog(handler: Handler) {
             ? selection.badgeBases[theme.badgeId] as typeof EDITOR_THEME_BASES[number] : null,
         ...(administrator ? { administratorAccess: true } : {}),
     }));
-    const selectedId = available.some((theme: any) => theme.id === selection?.themeId) ? selection.themeId : fallback;
-    if (selection?.themeId && selectedId !== selection.themeId) {
-        await selections.updateOne({ _id: selection._id, themeId: selection.themeId }, { $unset: { themeId: '' } });
+    const latest = latestThemeBadge(gallery.badgeCards, new Set<number>(rows.map((theme: any) => theme.badgeId)));
+    const hasSelectedBadge = available.some((theme: any) => theme.id === selection?.themeId);
+    if (selection?.themeId && !hasSelectedBadge) {
+        await selections.updateOne({ _id: selection._id, themeId: selection.themeId, updatedAt: selection.updatedAt ?? { $exists: false } },
+            { $unset: { themeId: '' } });
     }
-    return { themes: available, selectedId, fallback, administratorAccess: administrator, serverNow: now.toISOString() };
+    const accountChoiceAt = Number(handler.user._udoc?.['editorThemeLegacyAfter']) || 0;
+    const scopedChoice: ThemeBadgeGrant | null = selection?.badgeChoiceAfter || (selection
+        ? { at: selection.updatedAt?.getTime() ?? now.getTime(), id: Number.MAX_SAFE_INTEGER } : null);
+    const accountChoiceIsNewer = accountChoiceAt > (scopedChoice?.at ?? 0);
+    const baseline = accountChoiceIsNewer ? { at: accountChoiceAt, id: Number.MAX_SAFE_INTEGER } : scopedChoice;
+    let selectedId = fallback;
+    if (!accountChoiceIsNewer) {
+        if (hasSelectedBadge) selectedId = selection.themeId;
+        else if (EDITOR_THEME_BASES.includes(selection?.builtinId)) selectedId = selection.builtinId;
+    }
+    if (latest && hasNewerThemeBadge(latest, baseline)) selectedId = `badge:${latest.id}`;
+    return { latest, catalog: { themes: available, selectedId, fallback, administratorAccess: administrator, serverNow: now.toISOString() } };
+}
+
+export async function getEditorThemeCatalog(handler: Handler) {
+    return (await readEditorThemeCatalog(handler)).catalog;
 }
 
 export class EditorThemeCatalogHandler extends Handler {
@@ -363,7 +383,7 @@ export class EditorThemeCatalogHandler extends Handler {
             || (base !== 'default' && !(EDITOR_THEME_BASES as readonly string[]).includes(base)))) {
             throw new ValidationError('base', null, '请选择徽章主题的有效配色。');
         }
-        const catalog = await getEditorThemeCatalog(this);
+        const { catalog, latest } = await readEditorThemeCatalog(this);
         const selected = catalog.themes.find((theme: any) => theme.id === id);
         if (!builtin && (!selected || !Number.isSafeInteger(selected.badgeId) || selected.badgeId <= 0)) {
             throw new ValidationError('theme', null, '你暂未持有这个主题对应的有效徽章，请选择其他主题。');
@@ -371,10 +391,12 @@ export class EditorThemeCatalogHandler extends Handler {
         const scope = editorThemeScope(this.domain);
         // Only a server-authorized numeric badge ID can enter a MongoDB field path.
         const preferenceKey = !builtin && base !== undefined ? `badgeBases.${selected.badgeId}` : null;
-        const unset = { ...(builtin ? { themeId: '' } : {}), ...(base === 'default' ? { [preferenceKey]: '' } : {}) };
+        const unset = { ...(builtin ? { themeId: '' } : { builtinId: '' }), ...(base === 'default' ? { [preferenceKey]: '' } : {}) };
+        const selectedAt = new Date(catalog.serverNow);
+        const badgeChoiceAfter = badgeChoiceBaseline(latest, selectedAt);
         if (builtin) await user.setById(this.user._id, { scratchpadTheme: id } as any);
         await collections(this).selections.updateOne({ _id: `${scope}:${this.user._id}` }, {
-            $set: { scope, uid: this.user._id, updatedAt: new Date(), ...(builtin ? {} : { themeId: id }),
+            $set: { scope, uid: this.user._id, updatedAt: selectedAt, badgeChoiceAfter, ...(builtin ? { builtinId: id } : { themeId: id }),
                 ...(preferenceKey && base !== 'default' ? { [preferenceKey]: base } : {}) },
             ...(Object.keys(unset).length ? { $unset: unset } : {}),
         }, { upsert: true });

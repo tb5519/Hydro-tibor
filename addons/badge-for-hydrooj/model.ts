@@ -1,6 +1,7 @@
 import { FindCursor, WithId } from 'mongodb';
 import { Context, ObjectId } from 'hydrooj';
 import { removeLotteryBadgeIfUnreferenced } from 'hydrooj/src/lib/point_lottery';
+import { badgeGrantProjection, badgeOwnershipDates, resolveBadgeLifetimes } from 'hydrooj/src/lib/user_badge_gallery';
 import { deleteUserCache } from 'hydrooj/src/model/user';
 
 export interface UserBadge {
@@ -182,6 +183,23 @@ async function badgeGet(ctx: Context, badgeId: number, domainId?: string): Promi
     return ctx.db.collection('badge').findOne({ _id: badgeId, ...scopeQuery(domainId) });
 }
 
+/** Preserve the actual acquisition date when a timed badge becomes a permanent teacher assignment. */
+async function prepareManualAcquisition(ctx: Context, uid: number, badgeId: number, domainId: string | undefined, now: Date) {
+    const scope = scopeQuery(domainId);
+    const ownership = { owner: uid, badgeId, ...scope };
+    const held = await ctx.db.collection('userBadge').find(ownership).project({ badgeId: 1, getAt: 1 }).toArray();
+    if (!held.length) return;
+    const dates = badgeOwnershipDates(held);
+    const previous = dates.get(badgeId);
+    const grants = await ctx.db.collection('lottery.badgeGrant').find({ uid, ...scope }).project(badgeGrantProjection).toArray();
+    // This user is being added to badge.users. Resolve entitlement before that permanent assignment exists.
+    const active = resolveBadgeLifetimes(uid, [{ _id: badgeId }], grants, now, dates);
+    const acquired = active.has(badgeId) ? dates.get(badgeId) : now;
+    if (acquired && (!previous || acquired > previous)) {
+        await ctx.db.collection('userBadge').updateMany(ownership, { $max: { getAt: acquired } });
+    }
+}
+
 async function badgeEdit(
     ctx: Context,
     badgeId: number,
@@ -194,6 +212,10 @@ async function badgeEdit(
     usersOld: number[] = [],
     domainId?: string,
 ): Promise<number> {
+    const now = new Date();
+    for (const userId of users.filter((uid) => !usersOld.includes(uid))) {
+        await prepareManualAcquisition(ctx, userId, badgeId, domainId, now); // eslint-disable-line no-await-in-loop
+    }
     const result = await ctx.db.collection('badge').updateOne({ _id: badgeId, ...scopeQuery(domainId) }, {
         $set: { short, title, backgroundColor, fontColor, content, users, manualAssignmentVersion: 1 },
     });
@@ -203,9 +225,8 @@ async function badgeEdit(
         }
     }
     for (const userId of users) {
-        if (!usersOld.includes(userId)) {
-            await userBadgeAdd(ctx, userId, badgeId, domainId); // eslint-disable-line no-await-in-loop
-        }
+        // A retry also repairs a missing ownership row after a partially saved assignment.
+        await userBadgeAdd(ctx, userId, badgeId, domainId); // eslint-disable-line no-await-in-loop
         await userBadgeSel(ctx, userId, badgeId, domainId); // eslint-disable-line no-await-in-loop
     }
     const payload = `${badgeId}#${short}#${backgroundColor}#${fontColor}#${title}`;

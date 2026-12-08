@@ -41,6 +41,7 @@ function matches(doc, query) {
 
 function project(doc, projection) {
     if (!doc) return null;
+    if (doc._id !== undefined && projection._id === undefined) projection = { _id: 1, ...projection };
     return Object.fromEntries(Object.keys(projection).filter((key) => Object.hasOwn(doc, key)).map((key) => [key, doc[key]]));
 }
 
@@ -74,6 +75,31 @@ function context(fixtures) {
 const gallery = (fixtures, currentDomain = domain) => getUserBadgeGallery(context(fixtures), currentDomain, uid, now);
 
 describe('my badge gallery ownership and validity', () => {
+    it('keeps the original ownership date on renewals and permanent overlap, and records a truly new period after a lapse', async () => {
+        const second = new Date(yesterday.getTime() + 3600000);
+        const lapse = new Date(second.getTime() - 60000);
+        for (const { old, manual, expected } of [
+            { old: { expiresAt: tomorrow }, expected: yesterday },
+            { old: {}, expected: yesterday },
+            { old: { expiresAt: lapse }, manual: true, expected: yesterday },
+            { old: { expiresAt: lapse }, expected: second },
+            { old: { expiresAt: tomorrow, revokedAt: lapse }, expected: second },
+        ]) {
+            const { badgeCards } = await gallery({
+                badge: [badge(1, { users: manual ? [uid] : [] })], userBadge: [owned(1)],
+                'lottery.badgeGrant': [grant(1, { grantedAt: second, expiresAt: later }), grant(1, old)],
+            });
+            assert.equal(badgeCards[0].getAt.getTime(), expected.getTime());
+        }
+    });
+
+    it("uses the ownership row's ObjectId timestamp for old accounts missing their grant date", async () => {
+        const { ObjectId } = require('mongodb');
+        const id = ObjectId.createFromTime(yesterday.getTime() / 1000);
+        const { badgeCards } = await gallery({ badge: [badge(1)], userBadge: [owned(1, { _id: id, getAt: null })] });
+        assert.equal(badgeCards[0].getAt.toISOString(), yesterday.toISOString());
+    });
+
     it('shows manual, automatic permanent, and legacy ownership, with permanent ownership taking precedence', async () => {
         const result = await gallery({
             badge: [badge(1, { users: [uid] }), badge(2), badge(3), badge(4, { users: [uid] })],

@@ -1259,6 +1259,10 @@ class HomeSettingsHandler extends Handler {
             const val = set(settings[key], key, false);
             if (val !== undefined) $set[key] = val;
         }
+        // Saving an unrelated preference must not override an earned editor theme.
+        if (args.category === 'preference' && $set['scratchpadTheme'] && $set['scratchpadTheme'] !== this.user.scratchpadTheme) {
+            $set['editorThemeLegacyAfter'] = Date.now();
+        }
         if (Object.keys($set).length) await setter($set);
         if (args.viewLang && args.viewLang !== this.session.viewLang) this.session.viewLang = '';
         this.back();

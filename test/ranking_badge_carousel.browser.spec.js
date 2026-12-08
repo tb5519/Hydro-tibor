@@ -8,12 +8,15 @@ const { PNG } = require('pngjs');
 const stylus = require('stylus');
 const { productionCss, renderRankingFixture, root } = require('./helpers/ranking_template_fixture');
 
+const { renderScoreboard } = require('./helpers/contest_scoreboard_template_fixture');
+
 const ui = path.join(root, 'packages/ui-default/components');
 const engines = process.env.RANKING_MAC_BROWSERS === '1' ? { chromium, webkit } : { chromium };
 const browsers = {};
 let program;
 let styles;
 let installTable;
+let scoreboardEntry;
 before(async () => {
     program = esbuild.buildSync({ entryPoints: [path.join(ui, 'ranking_badge_carousel.ts')],
         bundle: true, write: false, format: 'iife', globalName: 'Carousel' }).outputFiles[0].text;
@@ -21,6 +24,12 @@ before(async () => {
     installTable = esbuild.buildSync({ stdin: { resolveDir: ui,
         contents: "import StyledTable from './table/StyledTable'; StyledTable.attachAll(document.body);" },
         alias: { vj: path.dirname(ui) }, bundle: true, write: false }).outputFiles[0].text;
+    scoreboardEntry = esbuild.buildSync({ stdin: { resolveDir: ui, contents: `
+        export { default as page } from '../pages/ranking_live.page';
+        export { default as icons } from '../pages/badge_icon.page';
+        export { default as $ } from 'jquery';
+    ` },
+        bundle: true, write: false, format: 'iife', globalName: 'Scoreboard' }).outputFiles[0].text;
     for (const [name, engine] of Object.entries(engines)) {
         browsers[name] = await engine.launch({ executablePath: name === 'chromium' ? process.env.HERO_CHROMIUM_PATH : undefined });
     }
@@ -209,4 +218,109 @@ for (const engine of Object.keys(engines)) {
             await image.evaluate(img => img.style.removeProperty('visibility'));
         }
     });
+}
+
+for (const engine of Object.keys(engines)) {
+    for (const mode of ['standalone', 'embedded']) {
+        it(`${engine} keeps all contest ${mode} badges reachable alongside scores, including after a refresh`, async t => {
+            const page = await browsers[engine].newPage({ viewport: { width: 1440, height: 900 } });
+            t.after(() => page.close());
+            page.setDefaultTimeout(4500);
+            await page.setContent(renderScoreboard('plugin', mode, 'total_score'));
+            // Global styles precede the templates' own style blocks in Hydro.
+            await page.evaluate(css => {
+                const style = document.createElement('style');
+                style.textContent = css;
+                document.head.prepend(style);
+                window.Hydro = {};
+                window.UiContext = {};
+            }, styles);
+            await page.addScriptTag({ content: scoreboardEntry });
+            await page.evaluate(() => {
+                Scoreboard.icons.afterLoading();
+                return Scoreboard.page.afterLoading();
+            });
+            const scoreboard = page.locator('table.contest-scoreboard-table');
+            const stripFor = (uid) => scoreboard.locator('tr').filter({ has: page.locator(`img[data-badge-avatar-uid="${uid}"]`) })
+                .locator('[data-ranking-badge-strip]');
+            const short = stripFor(105);
+            const many = stripFor(121);
+            const list = '[data-ranking-badge-list]';
+            const duplicate = '[data-ranking-badge-copy]';
+            const row = scoreboard.locator('tr').filter({ has: page.locator('img[data-badge-avatar-uid="121"]') });
+            const score = row.locator('td.col--total_score');
+            assert.equal(await short.locator(`${list} a`).count(), 5);
+            assert.equal(await many.locator(`${list} a`).count(), 21);
+            await many.locator(duplicate).waitFor({ state: 'visible' });
+            await many.locator(`${list} [data-badge-icon-state="ready"] [data-badge-icon]`).nth(2).waitFor({ state: 'visible' });
+            assert.equal(await short.locator(duplicate).count(), 0, 'five compact badges fit a desktop row without animation');
+            assert.ok(await short.evaluate(el => {
+                const r = el.getBoundingClientRect();
+                return [...el.querySelectorAll('a')].every(link => {
+                    const b = link.getBoundingClientRect();
+                    return b.width > 0 && b.left >= r.left - 1 && b.right <= r.right + 1;
+                });
+            }));
+            assert.equal(await scoreboard.locator('.user-profile-badge--more').count(), 0);
+            for (const width of [1440, 390]) {
+                await page.setViewportSize({ width, height: 900 });
+                const stripRect = await many.boundingBox();
+                const userRect = await row.locator('td.col--user').boundingBox();
+                const scoreRect = await score.boundingBox();
+                assert.ok(stripRect.width > 20 && stripRect.x + stripRect.width <= userRect.x + userRect.width + 1,
+                    `expected a visible badge strip within the username column at ${width}px, got ${stripRect.width}px`);
+                assert.ok(scoreRect.x >= userRect.x + userRect.width - 1);
+                assert.equal((await score.innerText()).trim(), '265');
+                const records = ['problem-121', 'problem-70-121', 'problem-71-121', 'problem-72-121'];
+                for (const [i, id] of records.entries()) {
+                    const link = row.locator(`a[href="/record/${id}"]`);
+                    assert.equal((await link.innerText()).trim(), String(95 - i));
+                    // Checks visibility and hit testing, including after any native table scrolling.
+                    await link.click({ trial: true });
+                }
+                if (width === 390) {
+                    const scroll = await page.locator('.contest-scoreboard-scroll').evaluate(el => ({
+                        left: el.scrollLeft, client: el.clientWidth, scroll: el.scrollWidth, windowX: window.scrollX,
+                    }));
+                    assert.ok(scroll.scroll > scroll.client && scroll.left > 0, 'the last problem is reached inside the table');
+                    assert.equal(scroll.windowX, 0, 'viewing later problems must not scroll the whole page sideways');
+                }
+                const available = await many.evaluate(el => {
+                    const animations = [...el.children].flatMap(item => item.getAnimations().filter(a => a.animationName === 'ranking-badges-to-right'));
+                    if (animations.length !== 2) throw Error('Expected original and duplicate badge tracks to cycle together');
+                    const duration = Number(animations[0].effect.getTiming().duration);
+                    animations.forEach(a => a.pause());
+                    const bounds = el.getBoundingClientRect();
+                    const seen = new Set();
+                    for (let step = 0; step < 84; step++) {
+                        animations.forEach(a => { a.currentTime = duration * step / 84; });
+                        for (const a of el.querySelectorAll('a')) {
+                            const rect = a.getBoundingClientRect();
+                            if ((rect.left + rect.right) / 2 >= bounds.left && (rect.left + rect.right) / 2 <= bounds.right) seen.add(a.href);
+                        }
+                    }
+                    animations.forEach(a => a.play());
+                    return seen.size;
+                });
+                assert.equal(available, 21, 'each badge reaches the visible strip during a full cycle');
+            }
+            // Re-run the production page hook while there are no badges, then
+            // deliver a real fragment through the same content lifecycle as PJAX.
+            await page.evaluate(() => {
+                const fragment = document.querySelector('[data-fragment-id="scoreboard"]');
+                Scoreboard.$(fragment).trigger('vjContentRemove');
+                if (fragment.querySelector('[data-ranking-badge-copy]')) throw Error('Removed fragment still has active carousel copies');
+                fragment.remove();
+                return Scoreboard.page.afterLoading();
+            });
+            await page.evaluate(html => {
+                const doc = new DOMParser().parseFromString(html, 'text/html');
+                const fragment = doc.querySelector('[data-fragment-id="scoreboard"]');
+                document.querySelector('.contest-scoreboard-wrap, .scoreboard--ioi .section').append(fragment);
+                Scoreboard.$(fragment).trigger('vjContentNew');
+            }, renderScoreboard('plugin', mode, 'total_score'));
+            await many.locator(duplicate).waitFor({ state: 'visible' });
+            assert.equal(await many.getByRole('link').count(), 21);
+        });
+    }
 }

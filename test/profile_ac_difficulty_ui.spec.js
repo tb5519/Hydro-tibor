@@ -69,7 +69,7 @@ function renderProfile({ profileStats, isSelfProfile = false, pdocs = [] } = {})
         udoc: { _id: 22, uname: '测试学员', avatar: '', nAccept: 11, nSubmit: 16, nLiked: 2,
             rp: 129.22, rank: 11, bio: '', hasPriv: () => true, hasPerm: () => false },
         handler: { user: { _id: isSelfProfile ? 22 : 30, hasPriv: () => false, hasPerm: () => false } },
-        PRIV: {}, perm: {}, badgeProfileBackground: {}, profileBadgeSound: {}, UiContext: {},
+        PRIV: {}, perm: {}, badgeProfileBackground: {}, UiContext: {},
         Math, Object, _: translate, set: (object, key, value) => { object[key] = value; return ''; },
         findSubModule: () => [], nothing: { render: () => '暂无简介' },
         datetimeSpan: () => '2026-10-01', assetUrl: (value) => value, avatarUrl: () => '/avatar.png',

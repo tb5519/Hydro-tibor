@@ -140,6 +140,8 @@
                   {% if udoc.ownedBadges and udoc.ownedBadges.length %}
                     {% for badge in udoc.ownedBadges %}
                       {% if isSelfProfile and badge.isTheme %}
+                        {% set badgeAction = '设为主页背景' if badge.backgroundImage or badge.backgroundVideo else '设为 AC 效果' %}
+                        {% set badgeHint = ('当前主页背景' if badge.id == badgeProfileBackground.selectedId else badgeAction) + ' · ' + badge.displayName %}
                         <form class="ui-v2-user-detail-badge-row__theme-form" method="post" action="{{ url('user_badge_background', uid=udoc._id) }}">
                           <input type="hidden" name="mode" value="selected">
                           <input type="hidden" name="badgeId" value="{{ badge.id }}">
@@ -148,8 +150,8 @@
                             {% if badge.iconUrl %}data-badge-icon-state="loading" aria-busy="true" aria-label="{{ badge.displayName }}"{% endif %}
                             class="user-profile-badge v-center user-profile-badge--custom ui-v2-user-detail-badge-row__selector{% if badge.id == badgeProfileBackground.selectedId %} is-current{% endif %}"
                             style="background-color:{{ badge.backgroundColor }}{% if badge.fontColor %};color:{{ badge.fontColor }}{% endif %}"
-                            title="{{ '当前主题：' + badge.displayName if badge.id == badgeProfileBackground.selectedId else '点击切换为 ' + badge.displayName + ' 主题' }}"
-                            data-tooltip="{{ '当前主题：' + badge.displayName if badge.id == badgeProfileBackground.selectedId else '点击切换为 ' + badge.displayName + ' 主题' }}"
+                            title="{{ badgeHint }}"
+                            data-tooltip="{{ badgeHint }}"
                             {% if badge.id == badgeProfileBackground.selectedId %}aria-current="true"{% endif %}
                           >{{ user.render_badge_icon(badge.iconUrl, badge.displayName, 'high' if loop.index <= 4 else 'auto') }}</button>
                         </form>
@@ -165,10 +167,7 @@
               {# Theme controls and its selected-state hint are private to the
                  profile owner; visitors only see the public badge list. #}
               {% if isSelfProfile and badgeProfileBackground.currentTheme %}
-                <p class="ui-v2-current-badge-theme">当前主题：{{ badgeProfileBackground.currentTheme.name }}</p>
-              {% endif %}
-              {% if profileBadgeSound.themeSound %}
-                <span hidden data-profile-badge-sound="{{ profileBadgeSound.themeSound }}" data-profile-badge-sound-name="{{ profileBadgeSound.name }}" data-profile-badge-sound-volume="{{ profileBadgeSound.themeSoundVolume|default(25) }}"></span>
+                <p class="ui-v2-current-badge-theme">主页背景 · {{ badgeProfileBackground.currentTheme.name }}</p>
               {% endif %}
               <p>
                 {{ _('Registered at') }} {{ datetimeSpan(udoc['regat'])|safe }}{% if canViewUserPresence %},

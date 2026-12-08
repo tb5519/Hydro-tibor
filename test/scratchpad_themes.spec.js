@@ -728,6 +728,26 @@ describe('scratchpad workspace themes', () => {
         } finally { assets.resolve(false); h.dom.window.close(); }
     });
 
+    it('picks up a new award when an already open editor tab returns to the foreground', async () => {
+        let serverSelection = 'sand';
+        const h = harness({ workspace: true, get: () => catalog({ selectedId: serverSelection }) });
+        const { window } = h.dom;
+        Object.defineProperty(window.document, 'visibilityState', { configurable: true, value: 'visible' });
+        const unsubscribe = h.themes.subscribeScratchpadTheme(() => {});
+        try {
+            await new Promise((resolve) => setImmediate(resolve));
+            assert.equal(h.themes.currentScratchpadTheme().id, 'sand');
+            serverSelection = 'badge:7';
+            window.document.dispatchEvent(new window.Event('visibilitychange'));
+            await new Promise((resolve) => setImmediate(resolve));
+            assert.equal(h.themes.currentScratchpadTheme().id, 'badge:7');
+            serverSelection = 'mist';
+            window.dispatchEvent(new window.Event('focus'));
+            await new Promise((resolve) => setImmediate(resolve));
+            assert.equal(h.themes.currentScratchpadTheme().id, 'mist');
+        } finally { unsubscribe(); window.close(); }
+    });
+
     it('refreshes matching permission metadata without reloading or animating unchanged artwork', async () => {
         let response = catalog();
         const h = harness({ workspace: true, get: () => response });

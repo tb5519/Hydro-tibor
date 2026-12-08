@@ -175,6 +175,12 @@ export async function updateAutomaticBadge(
             unset.expiredAt = '';
             // Explicit teacher extensions survive the next weekly rotation.
             set.teacherAdjustedAt = now;
+            if (!active.length && !fresh.badge.users?.includes(fresh.uid)) {
+                // The old row can survive until the expiry sweep. Store reacquisition before reopening the grant.
+                await ctx.db.collection('userBadge').updateMany({ owner: fresh.uid, badgeId: fresh.badge._id, ...scope }, {
+                    $max: { getAt: now },
+                });
+            }
         }
         await ctx.db.collection('lottery.badgeGrant').updateMany({ _id: { $in: ids }, ...scope }, {
             $set: set, ...(Object.keys(unset).length ? { $unset: unset } : {}),

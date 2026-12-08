@@ -47,7 +47,7 @@ it('edits and submits an independent badge volume and auditions at exactly that 
         f.adjust('73');
         assert.equal(f.output.value, '73%');
         assert.match(f.status.textContent, /点击「更新」/);
-        assert.match(f.status.textContent, /个人主页和 AC 特效/);
+        assert.match(f.status.textContent, /AC 音效音量/);
         assert.equal(new f.dom.window.FormData(f.document.querySelector('form')).get('themeSoundVolume'), '73');
         f.preview.click(); await settle();
         assert.equal(f.sounds[0].src, '/saved.mp3');

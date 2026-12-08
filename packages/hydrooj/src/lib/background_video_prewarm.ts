@@ -4,7 +4,8 @@ import { PERM, PRIV } from '../model/builtin';
 import workspace from '../model/workspace';
 import { isBackgroundVideoPath } from './background_video_path';
 import { getHomePosterConfig } from './home_poster';
-import { resolveBadgeLifetimes } from './user_badge_gallery';
+import { profileBackgroundChoice, profileBackgroundProjection, selectProfileBackground, validProfileVideo } from './profile_badge_background';
+import { badgeGrantProjection, badgeOwnershipDates, resolveBadgeLifetimes } from './user_badge_gallery';
 
 interface WarmVideo { url: string; poster: string; desktopOnly?: boolean }
 type RouteUrl = (routeName: string, args?: any) => string;
@@ -54,30 +55,27 @@ export async function getBackgroundVideoWarmup(
     if (!ids.length) return result;
     const badges = await db.collection('badge').find({ _id: { $in: ids }, ...scope }).project({
         _id: 1, users: 1, backgroundImagePath: 1, backgroundVideoPath: 1,
-        backgroundVideoPosterPath: 1, backgroundVideoUpdatedAt: 1, acImagePath: 1, themeSoundPath: 1,
+        backgroundVideoPosterPath: 1, backgroundVideoUpdatedAt: 1,
     }).toArray();
     if (!badges.some((badge: any) => badge.backgroundVideoPath)) return result;
     const [grants, account] = await Promise.all([
-        db.collection('lottery.badgeGrant').find({ uid: currentUser._id, ...scope }).project({
-            _id: 1, badgeId: 1, sourceBadgeId: 1, repeatEffect: 1, grantedAt: 1,
-            expiresAt: 1, expiredAt: 1, revokedAt: 1, supersededAt: 1,
-            lotteryBadgeIds: 1, awardedBadgeIds: 1, stateHistory: 1,
-        }).toArray(),
-        db.collection('user').findOne({ _id: currentUser._id }, { projection: { badgeProfileBackgroundBadgeId: 1 } }),
+        db.collection('lottery.badgeGrant').find({ uid: currentUser._id, ...scope }).project(badgeGrantProjection).toArray(),
+        db.collection('user').findOne({ _id: currentUser._id }, { projection: profileBackgroundProjection }),
     ]);
-    const lifetimes = resolveBadgeLifetimes(currentUser._id, badges, grants, now);
-    const dates = new Map<number, number>();
-    for (const row of owned) dates.set(row.badgeId, Math.max(dates.get(row.badgeId) || 0, new Date(row.getAt || 0).getTime() || 0));
-    const themes = badges.filter((badge: any) => lifetimes.has(badge._id)
-        && (badge.backgroundImagePath || badge.backgroundVideoPath || badge.acImagePath || badge.themeSoundPath))
-        .sort((a: any, b: any) => (dates.get(b._id) || 0) - (dates.get(a._id) || 0) || b._id - a._id);
-    const theme = themes.find((badge: any) => badge._id === Number(account?.badgeProfileBackgroundBadgeId)) || themes[0];
-    const prefix = legacy ? `badge/${theme?._id}/profile-video` : `domain/${currentDomain._id}/badge/${theme?._id}/profile-video`;
-    if (theme?.backgroundVideoUpdatedAt && isBackgroundVideoPath(prefix, theme.backgroundVideoPath)) {
+    const dates = badgeOwnershipDates(owned);
+    const lifetimes = resolveBadgeLifetimes(currentUser._id, badges, grants, now, dates);
+    const badgeDomainId = legacy ? undefined : currentDomain._id;
+    const backgrounds = badges.filter((badge: any) => lifetimes.has(badge._id) && (badge.backgroundImagePath || validProfileVideo(badge, badgeDomainId)))
+        .map((badge: any) => ({ id: badge._id, getAt: dates.get(badge._id), badge }));
+    const { selected } = selectProfileBackground<{ id: number; getAt: Date | null; badge: any }>(
+        backgrounds, profileBackgroundChoice(account, badgeDomainId),
+    );
+    const theme = selected?.badge;
+    if (theme && validProfileVideo(theme, badgeDomainId)) {
         items.push({
-            url: routeUrl('badge_background_video', { id: theme._id, query: { v: theme.backgroundVideoUpdatedAt } }),
-            poster: isBackgroundVideoPath(prefix, theme.backgroundVideoPosterPath, true)
-                ? routeUrl('badge_background_video_poster', { id: theme._id, query: { v: theme.backgroundVideoUpdatedAt } }) : '',
+            url: routeUrl('badge_background_video', { id: theme._id, query: { v: theme.backgroundVideoUpdatedAt || '' } }),
+            poster: validProfileVideo(theme, badgeDomainId, true)
+                ? routeUrl('badge_background_video_poster', { id: theme._id, query: { v: theme.backgroundVideoUpdatedAt || '' } }) : '',
         });
     }
     return result;

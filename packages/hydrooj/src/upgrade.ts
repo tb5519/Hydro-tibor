@@ -645,4 +645,20 @@ export const coreScripts: MigrationScript[] = [
         await restoreDomainCreationHistory(db);
         return true;
     },
+    async function _98_99() {
+        // Snapshot existing manual choices before the first grant on the new version,
+        // including accounts that do not visit a profile or open an editor for weeks.
+        const cutover = await system.coll.findOneAndUpdate(
+            { _id: 'migration.badgeThemeChoiceCutover' }, { $setOnInsert: { value: Date.now() } }, { upsert: true, returnDocument: 'after' },
+        );
+        const at: number = cutover.value;
+        const after = { at, id: Number.MAX_SAFE_INTEGER };
+        await user.coll.updateMany({ badgeProfileBackgroundBadgeId: { $gt: 0 }, badgeProfileBackgroundLegacy: { $exists: false } }, [
+            { $set: { badgeProfileBackgroundLegacy: { id: '$badgeProfileBackgroundBadgeId', after } } },
+        ]);
+        await (db as any).collection('editor.themeSelection').updateMany({ badgeChoiceAfter: { $exists: false } }, { $set: { badgeChoiceAfter: after } });
+        await user.coll.updateMany({ scratchpadTheme: { $exists: true }, editorThemeLegacyAfter: { $exists: false } },
+            { $set: { editorThemeLegacyAfter: at } });
+        return true;
+    },
 ];

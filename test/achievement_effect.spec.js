@@ -520,6 +520,7 @@ it('record detail passes its AC completion barrier only for an eligible live sel
             'vj/components/notification': {},
             'vj/misc/Page': { NamedPage: class { constructor(name, initialize) { this.initialize = initialize; } } },
             'vj/utils': {},
+            '../common/contest-timer': { CONTEST_RESULT_EVENT: 'hydro:contest-result' },
             '../components/badge_ac_effect': { createBadgeAcThemePlayer: () => ({ play: () => { played++; return ac.promise; } }) },
             '../components/achievement_effect': { createAchievementClient: () => ({ afterResult: (...args) => { calls.push(args); return Promise.resolve(); } }) },
             '../components/contest_practice_result': {

@@ -35,6 +35,19 @@ function validDate(value: unknown) {
     return Number.isFinite(date.getTime()) ? date : null;
 }
 
+/** Older ownership rows only recorded their creation time in MongoDB's ObjectId. */
+export function badgeOwnershipDates(rows: any[]) {
+    const dates = new Map<number, Date | null>();
+    for (const row of rows) {
+        if (!validBadgeId(row.badgeId)) continue;
+        const date = validDate(row.getAt) || validDate(row._id?.getTimestamp?.());
+        if (!dates.has(row.badgeId) || (date?.getTime() || 0) > (dates.get(row.badgeId)?.getTime() || 0)) {
+            dates.set(row.badgeId, date);
+        }
+    }
+    return dates;
+}
+
 function validBadgeId(value: unknown): value is number {
     return Number.isSafeInteger(value) && (value as number) > 0;
 }
@@ -51,11 +64,36 @@ function newerGrant(left: any, right: any) {
     return time(left) > time(right) || (time(left) === time(right) && `${left._id}` > `${right._id}`);
 }
 
+export const badgeGrantProjection = {
+    _id: 1, badgeId: 1, sourceBadgeId: 1, repeatEffect: 1, grantedAt: 1,
+    expiresAt: 1, expiredAt: 1, revokedAt: 1, supersededAt: 1,
+    lotteryBadgeIds: 1, awardedBadgeIds: 1, stateHistory: 1,
+} as const;
+
+/** Renewing an uninterrupted entitlement keeps its acquisition date; a gap starts a new ownership period. */
+function badgeEntitlementPeriods(grants: any[]) {
+    const periods = new Map<number, { start: number; end: number }[]>();
+    for (const grant of grants) {
+        const history = grant.repeatEffect === 'upgrade' && Array.isArray(grant.stateHistory) ? grant.stateHistory : [];
+        // Recognition during a migration and staying at the highest level do not award a new badge.
+        const award = history.length ? [...history].reverse().find((entry: any) => entry?.badgeId === grant.badgeId && entry.grantedAt) : grant;
+        const start = validDate(award?.grantedAt)?.getTime();
+        if (start === undefined) continue;
+        const end = Math.min(...['expiresAt', 'expiredAt', 'revokedAt', 'supersededAt'].filter((key) => Object.hasOwn(grant, key))
+            .map((key) => validDate(grant[key])?.getTime() ?? -Infinity));
+        if (end < start) continue;
+        if (!periods.has(grant.badgeId)) periods.set(grant.badgeId, []);
+        periods.get(grant.badgeId)!.push({ start, end });
+    }
+    return periods;
+}
+
 /** Current ownership after expiry, revocation and upgrade chains are resolved. */
-export function resolveBadgeLifetimes(uid: number, badges: any[], grants: any[], now: Date) {
+export function resolveBadgeLifetimes(uid: number, badges: any[], grants: any[], now: Date, obtained?: Map<number, Date | null>) {
     const referenced = new Set<number>();
     const latestChains = new Map<number, any>();
     const activeByBadge = new Map<number, any[]>();
+    const periods = obtained ? badgeEntitlementPeriods(grants) : undefined;
     const addActiveGrant = (grant: any) => {
         if (!validBadgeId(grant.badgeId) || !grantIsActive(grant, now)) return;
         if (!activeByBadge.has(grant.badgeId)) activeByBadge.set(grant.badgeId, []);
@@ -87,6 +125,18 @@ export function resolveBadgeLifetimes(uid: number, badges: any[], grants: any[],
         const manual = Array.isArray(badge.users) && badge.users.includes(uid);
         const permanent = manual || active.some((grant) => !Object.hasOwn(grant, 'expiresAt')) || !referenced.has(badge._id);
         if (!permanent && !active.length) continue;
+        if (obtained?.has(badge._id) && !manual) {
+            const lifetime = periods.get(badge._id) || [];
+            lifetime.sort((a, b) => a.start - b.start);
+            let coveredUntil = -Infinity;
+            let acquired = obtained.get(badge._id)?.getTime();
+            for (const interval of lifetime) {
+                if (coveredUntil !== -Infinity && interval.start > coveredUntil) acquired = Math.max(acquired ?? 0, interval.start);
+                acquired ??= interval.start;
+                coveredUntil = Math.max(coveredUntil, interval.end);
+            }
+            if (acquired !== undefined) obtained.set(badge._id, new Date(acquired));
+        }
         lifetimes.set(badge._id, permanent ? null : new Date(Math.max(...active.map((grant) => grant.expiresAt.getTime()))));
     }
     return lifetimes;
@@ -108,27 +158,16 @@ export async function getUserBadgeGallery(
     const db = ctx.db as any;
     const owned: any[] = await db.collection('userBadge').find({ owner: uid, ...scope })
         .project({ badgeId: 1, getAt: 1 }).toArray();
-    const ownedDates = new Map<number, Date | null>();
-    for (const row of owned) {
-        if (!validBadgeId(row.badgeId)) continue;
-        const getAt = validDate(row.getAt);
-        if (!ownedDates.has(row.badgeId) || (getAt?.getTime() || 0) > (ownedDates.get(row.badgeId)?.getTime() || 0)) {
-            ownedDates.set(row.badgeId, getAt);
-        }
-    }
+    const ownedDates = badgeOwnershipDates(owned);
     if (!ownedDates.size) return empty();
     const [badges, grants, account] = await Promise.all([
         db.collection('badge').find({ _id: { $in: [...ownedDates.keys()] }, ...scope }).project({
             _id: 1, title: 1, short: 1, users: 1, iconImagePath: 1, iconImageUpdatedAt: 1, acImagePath: 1, acImageUpdatedAt: 1, backgroundColor: 1, fontColor: 1,
         }).toArray(),
-        db.collection('lottery.badgeGrant').find({ uid, ...scope }).project({
-            _id: 1, badgeId: 1, sourceBadgeId: 1, repeatEffect: 1, grantedAt: 1,
-            expiresAt: 1, expiredAt: 1, revokedAt: 1, supersededAt: 1,
-            lotteryBadgeIds: 1, awardedBadgeIds: 1, stateHistory: 1,
-        }).toArray(),
+        db.collection('lottery.badgeGrant').find({ uid, ...scope }).project(badgeGrantProjection).toArray(),
         db.collection('user').findOne({ _id: uid }, { projection: { badgeId: 1, badgeDomainId: 1 } }),
     ]);
-    const lifetimes = resolveBadgeLifetimes(uid, badges, grants, now);
+    const lifetimes = resolveBadgeLifetimes(uid, badges, grants, now, ownedDates);
     const selectedId = (legacy ? !account?.badgeDomainId : account?.badgeDomainId === currentDomain._id)
         ? account?.badgeId : undefined;
     const badgeCards: UserBadgeCard[] = [];

@@ -9,21 +9,23 @@ const root = path.resolve(__dirname, '..');
 function load(relative, dependencies = {}) {
     const module = { exports: {} };
     vm.runInNewContext(transformSync(fs.readFileSync(path.join(root, relative), 'utf8'), { loader: 'ts', format: 'cjs' }).code, {
-        module, exports: module.exports, Date, URL, console,
+        module, exports: module.exports, Date, URL, Buffer, console,
         require: (name) => { if (Object.hasOwn(dependencies, name)) return dependencies[name]; throw Error(name); },
     });
     return module.exports;
 }
 const workspace = { LEGACY_WORKSPACE_ID: 'tang', resolveDomainWorkspaceId: (domain) => domain.workspaceId || 'tang' };
 const paths = load('packages/hydrooj/src/lib/background_video_path.ts');
-const { resolveBadgeLifetimes } = load('packages/hydrooj/src/lib/user_badge_gallery.ts', {
+const gallery = load('packages/hydrooj/src/lib/user_badge_gallery.ts', {
     'moment-timezone': {}, '../model/workspace': workspace, './badge_image': {},
 });
 const { getHomePosterConfig } = load('packages/hydrooj/src/lib/home_poster.ts', { '../model/system': { get: () => undefined } });
+const profile = load('packages/hydrooj/src/lib/profile_badge_background.ts', { './background_video_path': paths,
+    './badge_theme_choice': load('packages/hydrooj/src/lib/badge_theme_choice.ts') });
 const { getBackgroundVideoWarmup, getHomeBackgroundVideoWarmup } = load('packages/hydrooj/src/lib/background_video_prewarm.ts', {
     '../model/builtin': { PERM: { PERM_VIEW: 1n }, PRIV: { PRIV_USER_PROFILE: 1 } },
     '../model/workspace': workspace, './background_video_path': paths, './home_poster': { getHomePosterConfig },
-    './user_badge_gallery': { resolveBadgeLifetimes },
+    './user_badge_gallery': gallery, './profile_badge_background': profile,
 });
 const stamp = '1791763200000-12345678-1234-4234-8234-123456789abc';
 const version = '2026-10-12T01:02:03.000Z';
@@ -100,12 +102,25 @@ it('legacy badge selection never queries modern badges or other users', async ()
     assert.equal(f.calls.find((call) => call.name === 'user').query._id, 42);
 });
 
-it('a selected image/sound-only theme never warms another owned video; newest active theme is the default', async () => {
+it('selects the same eligible background for preloading, ignoring an AC-only badge', async () => {
     const owned = [{ badgeId: 7, getAt: new Date('2026-10-10') }, { badgeId: 8, getAt: new Date('2026-10-11') }];
     const f = fixture({ owned, badges: [badge(7), { _id: 8, acImagePath: 'badge/8/ac.png', users: [] }], account: { badgeProfileBackgroundBadgeId: 8 } });
-    assert.equal((await f.run()).items.length, 1);
+    assert.match((await f.run()).items[1].url, /badge\/7\/background-video/);
+    const withImage = fixture({ owned, badges: [badge(7), { _id: 8, backgroundImagePath: 'background.png' }] });
+    assert.equal((await withImage.run()).items.length, 1);
     const g = fixture({ owned, badges: [badge(7), badge(8)], account: {} });
     assert.match((await g.run()).items[1].url, /badge\/8\/background-video/);
+});
+
+it('prewarms the saved background until a later eligible award and ignores old badges that gain artwork', async () => {
+    const at = new Date('2026-10-11T09:00:00Z');
+    const owned = [{ badgeId: 7, getAt: new Date('2026-10-10') }, { badgeId: 8, getAt: new Date('2026-10-11T08:00:00Z') }];
+    const scopeKey = profile.profileBackgroundScopeKey('class-a');
+    const account = { badgeProfileBackgroundChoices: { [scopeKey]: { id: 7, after: { id: 0, at: at.getTime() } } } };
+    const badges = [badge(7), badge(8)];
+    assert.match((await fixture({ owned, badges, account }).run()).items[1].url, /badge\/7\/background-video/);
+    const next = { badgeId: 9, getAt: new Date('2026-10-11T10:00:00Z') };
+    assert.match((await fixture({ owned: [...owned, next], badges: [...badges, badge(9)], account }).run()).items[1].url, /badge\/9\/background-video/);
 });
 
 it('expired and revoked temporary themes are excluded before selection', async () => {

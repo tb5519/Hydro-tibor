@@ -58,20 +58,22 @@
               <span class="{{ 'rank--unrank' if column.value == '0' else 'rank--normal' }}">{{ '*' if column.value == '0' else column.value|string|nl2br|safe }}</span>
             {%- elif column.type == 'user' -%}
               {%- set canView = canViewAll or handler.user._id == column.raw -%}
-              {%- if not embeddedScoreboard -%}
-              <button class="star user--{{ column.raw }}" data-uid="{{ column.raw }}">
-                <span class="starred--hide"><span class="icon icon-star--outline" data-tooltip="{{ _('Star') }}"></span></span>
-                <span class="starred--show"><span class="icon icon-star" data-tooltip="{{ _('Unstar') }}"></span></span>
-              </button>
-              {%- endif -%}
               <div class="ranking-user contest-ranking-user">
                 <div class="ranking-user__main">
+                  {%- if not embeddedScoreboard -%}
+                    <button class="star user--{{ column.raw }}" data-uid="{{ column.raw }}">
+                      <span class="starred--hide"><span class="icon icon-star--outline" data-tooltip="{{ _('Star') }}"></span></span>
+                      <span class="starred--show"><span class="icon icon-star" data-tooltip="{{ _('Unstar') }}"></span></span>
+                    </button>
+                  {%- endif -%}
                   {{ user.render_inline(scoreboardUserDict[column.raw], avatar=true, badge=false) }}
                   {%- if scoreboardUserDict[column.raw].level -%}
                     {%- set scoreboardUserLevel = scoreboardUserDict[column.raw].level -%}
                     <a class="user-profile-badge v-center badge--lv{{ scoreboardUserLevel }}" href="{{ url('user_detail', uid=column.raw) }}" data-tooltip="{{ _('LV '+ scoreboardUserLevel) }}: Top {{ model.builtin.LEVELS[scoreboardUserLevel]|default('N/A') }}%">{{ _('LV '+ scoreboardUserLevel) }}</a>
                   {%- endif -%}
-                  {{ user.render_custom_badges(scoreboardUserDict[column.raw], 4, 'ranking-user__badge', badgeImagePriority) }}
+                  {%- if scoreboardRowBadgeCount -%}
+                    <span class="ranking-user__custom-badges" data-ranking-badge-strip><span data-ranking-badge-list>{{ user.render_custom_badges(scoreboardUserDict[column.raw], 0, 'ranking-user__badge', badgeImagePriority) }}</span></span>
+                  {%- endif -%}
                 </div>
               </div>
             {%- elif column.type == 'record' and column.raw -%}

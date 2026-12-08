@@ -151,11 +151,36 @@ async function run() {
         status(response, 200);
         published = response.body.themes.find((theme) => theme.badgeId === 701);
         assert(published && published.expiresAt === null);
+        assert.equal(response.body.selectedId, published.id, 'The latest owned and published theme is selected at first entry');
         assert(response.headers['cache-control']?.includes('no-store'));
         denied(await post(other, catalogUrl, { operation: 'select', id: published.id }));
         status(await post(student, catalogUrl, { operation: 'select', id: published.id }), 200);
         assert.equal((await get(student, catalogUrl)).body.selectedId, published.id);
         assert.equal((await get(student, `/d/${otherDomainId}/code-editor/themes`)).body.themes.length, 0);
+    });
+    await check('A fresh grant changes both editor sessions, then both remember the next manual choice', async () => {
+        const secondDevice = supertest.agent(httpServer);
+        status(await secondDevice.post('/login').send({ uname: 'theme_other', password }), 302);
+        const select = (agent, id) => post(agent, catalogUrl, { operation: 'select', id });
+        const owned = db.collection('userBadge');
+        try {
+            await owned.insertOne({ owner: otherUid, badgeId: 701, domainId, getAt: new Date(Date.now() - 60000) });
+            assert.equal((await get(other, catalogUrl)).body.selectedId, 'badge:701');
+            status(await select(other, 'sand'), 200);
+            assert.equal((await get(secondDevice, catalogUrl)).body.selectedId, 'sand');
+            status(await publish(702, { name: '限时主题' }), 200);
+            assert.equal((await get(secondDevice, catalogUrl)).body.selectedId, 'sand');
+            await owned.insertOne({ owner: otherUid, badgeId: 702, domainId, getAt: new Date() });
+            assert.equal((await get(secondDevice, catalogUrl)).body.selectedId, 'badge:702');
+            status(await select(secondDevice, 'badge:701'), 200);
+            assert.equal((await get(other, catalogUrl)).body.selectedId, 'badge:701');
+            await owned.updateOne({ owner: otherUid, domainId, badgeId: 702 }, { $set: { getAt: new Date() } });
+            assert.equal((await get(other, catalogUrl)).body.selectedId, 'badge:702');
+        } finally {
+            await owned.deleteMany({ owner: otherUid, domainId });
+            await db.collection('editor.themeSelection').deleteOne({ _id: `domain:${domainId}:${otherUid}` });
+            await users.setById(otherUid, { scratchpadTheme: 'ocean' });
+        }
     });
     await check('Students retain independent badge colors across sessions without editing published themes or other accounts', async () => {
         status(await publish(702, { name: '限时主题' }), 200);

@@ -246,13 +246,14 @@ const handlerModule = load('packages/hydrooj/src/handler/editor_theme.ts', {
     '../error': { NotFoundError: Error, PermissionError: Error, ValidationError: Error },
     '../lib/asset_delivery': { tryRedirectAsset: (...args) => redirectThemeAsset(...args) },
     '../lib/asset_storage': { signDownloadLink: (...args) => signThemeAsset(...args) },
+    '../lib/badge_theme_choice': load('packages/hydrooj/src/lib/badge_theme_choice.ts'),
     '../lib/editor_image_theme': lib, '../lib/user_badge_gallery': { getUserBadgeGallery: (...args) => galleryForUser(...args) },
     '../model/builtin': { PERM: { PERM_EDIT_DOMAIN: 1n }, PRIV: { PRIV_USER_PROFILE: 1, PRIV_EDIT_SYSTEM: 2, PRIV_MANAGE_ALL_DOMAIN: 4 } },
     '../model/storage': { getMeta: async (target) => storageMeta.get(target), del: async (paths) => {
         if (retireFailure?.(paths)) throw new Error('Storage retirement interrupted');
         retired.push(...paths);
     } },
-    '../model/user': {}, '../model/workspace': workspace,
+    '../model/user': { setById: async () => {} }, '../model/workspace': workspace,
     '../service/server': { Handler: class {}, param: () => () => {}, Types: { String: {} } },
 });
 
@@ -397,6 +398,51 @@ it('bootstraps only fresh account- and classroom-scoped editor themes into priva
         assert.notStrictEqual(nextProblem.UiContext.codeEditorThemeCatalog, initial);
         assert.deepEqual(galleryReads, [['A', 11], ['B', 11], ['A', 12], ['A', 11]]);
         assert.equal(h.warnings.length, 0);
+    } finally { galleryForUser = async () => ({ badgeCards: [] }); }
+});
+
+it('chooses the latest real grant, with deterministic ties, independent of wearing, publication and admin access', async () => {
+    const fixtures = {
+        badge: [7, 8, 9].map((_id) => ({ _id, domainId: 'A' })),
+        'editor.theme': [9, 7, 8].map((badgeId) => ({ scope: 'domain:A', badgeId, assets: [], design: {} })),
+    };
+    const h = await bootstrapHarness(fixtures);
+    let owned = [{ id: 7, getAt: new Date(500), isCurrent: true }, { id: 8, getAt: new Date(750) },
+        { id: 10, getAt: new Date(1500) }];
+    galleryForUser = async () => ({ badgeCards: owned });
+    try {
+        const handler = h.handler();
+        handler.user.hasPerm = () => true;
+        const catalog = () => handlerModule.getEditorThemeCatalog(handler);
+        assert.equal((await catalog()).selectedId, 'badge:8');
+        owned[0].getAt = new Date(750);
+        owned.reverse();
+        assert.equal((await catalog()).selectedId, 'badge:8');
+        owned = [];
+        assert.equal((await catalog()).selectedId, 'ocean', 'unearned administrator previews are never auto-equipped');
+        assert.equal((await catalog()).themes.length, 3);
+    } finally { galleryForUser = async () => ({ badgeCards: [] }); }
+});
+
+it('preserves migrated built-in and badge choices until a later grant, even before the first editor visit', async () => {
+    const fixtures = { 'editor.theme': [7, 8].map((badgeId) => ({ scope: 'domain:A', badgeId, assets: [], design: {} })),
+        'editor.themeSelection': [{ _id: 'domain:A:11', themeId: 'badge:7', badgeChoiceAfter: { at: 2000, id: Number.MAX_SAFE_INTEGER } }] };
+    const h = await bootstrapHarness(fixtures);
+    const owned = [7, 8].map((id) => ({ id, getAt: new Date(1000 + id) }));
+    galleryForUser = async () => ({ badgeCards: owned });
+    const read = async (id, baseAt) => {
+        const handler = h.handler();
+        handler.user._id = id;
+        handler.user._udoc = { editorThemeLegacyAfter: baseAt, scratchpadTheme: 'ocean' };
+        return (await handlerModule.getEditorThemeCatalog(handler)).selectedId;
+    };
+    try {
+        assert.equal(await read(11, 2000), 'badge:7');
+        assert.equal(await read(12, 2000), 'ocean');
+        owned[1].getAt = new Date(2100);
+        assert.equal(await read(11, 2000), 'badge:8');
+        assert.equal(await read(12, 2000), 'badge:8');
+        assert.equal(await read(11, 2200), 'ocean', 'a subsequent account-settings choice overrides a previous grant');
     } finally { galleryForUser = async () => ({ badgeCards: [] }); }
 });
 

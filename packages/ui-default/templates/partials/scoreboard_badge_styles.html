@@ -17,10 +17,16 @@
 .contest-scoreboard-table tbody tr.ranking-row--badge.star-highlight td:first-child {
   box-shadow: inset var(--badge-edge-width) 0 0 var(--badge-edge), inset 0 1px 0 #93c5fd, inset 0 -1px 0 #93c5fd;
 }
-.contest-scoreboard-table .contest-ranking-user { display: inline-flex; vertical-align: middle; }
 .contest-scoreboard-table .ranking-user,
 .contest-scoreboard-table .ranking-user__main {
   min-width: 0;
+}
+.contest-scoreboard-table .ranking-user__main > .star,
+.contest-scoreboard-table .ranking-user__main > .user-profile-badge {
+  flex: none;
+}
+.contest-scoreboard-table [data-ranking-badge-strip] {
+  contain: inline-size;
 }
 .contest-scoreboard-table .ranking-user__main {
   display: flex;
@@ -50,13 +56,6 @@
   font-weight: 650;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.contest-scoreboard-table .ranking-user__short-badges,
-.contest-scoreboard-table .ranking-user__custom-badges {
-  display: inline-flex;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 4px;
 }
 .contest-scoreboard-table .ranking-user__badge {
   position: relative;
@@ -88,7 +87,6 @@
   0%, 42% { transform: translateX(-120%); }
   62%, 100% { transform: translateX(120%); }
 }
-.contest-scoreboard-table .ranking-user__badge.user-profile-badge--more { background: #eef4fb; color: #476176; }
 @media (prefers-reduced-motion: reduce) {
   .contest-scoreboard-table .ranking-user__badge:not(.user-profile-badge--more):after { animation: none; }
 }

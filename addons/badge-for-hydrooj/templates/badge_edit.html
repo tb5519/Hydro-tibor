@@ -188,7 +188,7 @@
                 <input id="badge-sound-volume" type="range" name="themeSoundVolume" min="0" max="100" step="1" value="{{ badge.themeSoundVolume|default(25) }}" {% if not badge.themeSound %}disabled{% endif %}>
                 <button type="button" class="rounded button" data-badge-sound-preview {% if not badge.themeSound %}disabled{% endif %}>试听音效</button>
               </div>
-              <p class="badge-sound-volume__status" data-badge-sound-status role="status">{% if badge.themeSound %}个人主页与 AC 特效共用此音量。0% 为静音，点击下方「更新」保存。{% else %}上传音效后即可调节音量和试听，个人主页与 AC 特效使用相同音量。{% endif %}</p>
+              <p class="badge-sound-volume__status" data-badge-sound-status role="status">{% if badge.themeSound %}0% 为静音，点击「更新」保存 AC 音效音量。{% else %}上传 AC 音效后即可调节音量和试听。{% endif %}</p>
             </div>
           </div>
           <div class="badge-ac-preview">

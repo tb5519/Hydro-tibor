@@ -174,36 +174,47 @@ function loadProfileFunctions() {
     const source = fs.readFileSync(path.resolve(__dirname, '../packages/hydrooj/src/handler/user.ts'), 'utf8');
     const relevant = source.slice(source.indexOf('function normalizeBadgeColor'), source.indexOf('async function successfulAuth'));
     const module = { exports: {} };
-    vm.runInNewContext(transformSync(`${relevant}\nexport { attachOwnedBadges, getBadgeProfileBackground };`, {
+    const workspaceLoad = Module._load;
+    let ownership;
+    try {
+        Module._load = function load(request, parent, ...args) {
+            if (request === '../model/workspace' && parent?.filename.endsWith('/lib/user_badge_gallery.ts')) return {};
+            return workspaceLoad.call(this, request, parent, ...args);
+        };
+        ownership = require('../packages/hydrooj/src/lib/user_badge_gallery');
+    } finally {
+        Module._load = workspaceLoad;
+    }
+    vm.runInNewContext(transformSync(`${relevant}\nexport { getOwnedProfileBadges, getBadgeProfileBackground };`, {
         loader: 'ts', format: 'cjs',
     }).code, {
-        module, exports: module.exports,
+        module, exports: module.exports, Date, ...ownership, ...require('../packages/hydrooj/src/lib/profile_badge_background'),
         getBadgeIconUrl: require('../packages/hydrooj/src/lib/badge_image').getBadgeIconUrl,
-        normalizeBadgeSoundVolume: require('../packages/hydrooj/src/lib/badge_sound_volume').normalizeBadgeSoundVolume,
     });
     return module.exports;
 }
 
 it('video-only owned badges are selectable themes with scoped media and first-frame URLs', async () => {
-    const { attachOwnedBadges, getBadgeProfileBackground } = loadProfileFunctions();
+    const { getOwnedProfileBadges, getBadgeProfileBackground } = loadProfileFunctions();
     const queries = [];
     const fixtures = { user: [{ _id: 12, badgeDomainId: 'C++' }], userBadge: [{ owner: 12, badgeId: 7, getAt: '2026-10-12' }],
-        badge: [{ _id: 7, backgroundVideoPath: 'video.mp4', backgroundVideoPosterPath: 'frame.jpg', backgroundVideoUpdatedAt: 'v 2' }] };
+        'lottery.badgeGrant': [],
+        badge: [{ _id: 7, backgroundVideoPath: 'domain/C++/badge/7/profile-video-1-12345678-1234-4234-8234-123456789abc.mp4',
+            backgroundVideoPosterPath: 'domain/C++/badge/7/profile-video-poster-1-12345678-1234-4234-8234-123456789abc.jpg', backgroundVideoUpdatedAt: 'v 2' }] };
     const ctx = { db: { collection: (name) => ({ find(query) {
         queries.push({ name, query });
         return { project() { return this; }, sort() { return this; }, async toArray() { return fixtures[name]; } };
     } }) } };
-    const student = { _id: 12 };
-    await attachOwnedBadges(ctx, [student], 'C++', 'C++');
-    assert.equal(student.ownedBadges[0].isTheme, true);
-    assert.equal(student.ownedBadges[0].backgroundImage, '');
-    const profile = getBadgeProfileBackground(student);
+    const owned = await getOwnedProfileBadges(ctx, 12, 'C++', 'C++');
+    assert.equal(owned[0].isTheme, true);
+    assert.equal(owned[0].backgroundImage, '');
+    const profile = getBadgeProfileBackground(owned);
     assert.equal(profile.selectedId, 7);
     assert.equal(profile.video, '/d/C%2B%2B/badge/7/background-video?v=v%202');
     assert.equal(profile.videoPoster, '/d/C%2B%2B/badge/7/background-video-poster?v=v%202');
     assert.equal(profile.image, '');
     assert.equal(queries.find((query) => query.name === 'badge').query.domainId, 'C++');
-    student.ownedBadges[0].backgroundImage = '/image.jpg';
-    assert.equal(getBadgeProfileBackground(student).image, '/image.jpg');
-    assert.equal(getBadgeProfileBackground(student).videoPoster, profile.videoPoster);
+    owned[0].backgroundImage = '/image.jpg';
+    assert.equal(getBadgeProfileBackground(owned).image, '/image.jpg');
+    assert.equal(getBadgeProfileBackground(owned).videoPoster, profile.videoPoster);
 });

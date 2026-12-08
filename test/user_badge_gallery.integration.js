@@ -99,6 +99,22 @@ async function run() {
         await domains.setUserInDomain(domainId, uid, { join: true, role: 'default' });
     }
     await users.setById(uid, { defaultDomain: legacyId, badgeId: 101, badgeDomainId: null, badgeProfileBackgroundBadgeId: 102 });
+    const { coreScripts } = require('../packages/hydrooj/src/upgrade');
+    const migration = coreScripts.find((script) => script?.name === '_98_99');
+    const selections = db.collection('editor.themeSelection');
+    await users.setById(uid, { scratchpadTheme: 'cloud' });
+    await selections.insertOne({ scope: 'global', uid, builtinId: 'ocean' });
+    await check('Existing background and editor choices share a stable cutover even after a partial upgrade retry', async () => {
+        await migration();
+        const previous = await users.coll.findOne({ _id: uid });
+        assert.equal(previous.badgeProfileBackgroundLegacy.id, 102);
+        const at = previous.badgeProfileBackgroundLegacy.after.at;
+        assert.equal(previous.editorThemeLegacyAfter, at);
+        assert.equal((await selections.findOne({ uid, scope: 'global' })).badgeChoiceAfter.at, at);
+        await users.coll.updateOne({ _id: uid }, { $unset: { editorThemeLegacyAfter: '' } });
+        await migration();
+        assert.equal((await users.coll.findOne({ _id: uid })).editorThemeLegacyAfter, at);
+    });
     const now = Date.now();
     const expiry = new Date(now + 86400000);
     const extendedExpiry = new Date(now + 3 * 86400000);
@@ -128,6 +144,7 @@ async function run() {
             _id: record._id, title: record.title, short: record.short, users: record.users || [], ...scope,
             content: '这是隔离的徽章展示测试素材。', backgroundColor: 'eff6ff', fontColor: '2563eb',
             createAt: new Date(now), ...(imagePath ? { acImagePath: imagePath, acImageUpdatedAt: 'fixture-1' } : {}),
+            ...([101, 102, 105, 201].includes(record._id) ? { backgroundImagePath: imagePath, backgroundImageUpdatedAt: 'fixture-background' } : {}),
             ...(soundPath ? { themeSoundPath: soundPath, themeSoundUpdatedAt: 'fixture-sound-1' } : {}),
             ...(record.themeSoundVolume !== undefined ? { themeSoundVolume: record.themeSoundVolume } : {}),
         });
@@ -287,23 +304,30 @@ async function run() {
         }
     });
     const profileUrl = `/d/${legacyId}/user/${uid}`;
-    await check('A profile exposes its owners selected theme sound, never the visitors badge, and serves the WAV', async () => {
-        const ownProfile = await get(profileUrl);
-        const visitedProfile = await get(profileUrl, other);
-        status(ownProfile, 200);
-        status(visitedProfile, 200);
-        const sound = ownProfile.body.profileBadgeSound;
-        assert.equal(sound.id, 102, 'Selected profile theme wins over legacy worn badge 101');
-        assert.equal(sound.name, '🏆 最强王者');
-        assert.equal(sound.themeSound, `/d/${legacyId}/badge/102/theme-sound?v=fixture-sound-1`);
-        assert.equal(sound.themeSoundVolume, 42);
-        assert.deepEqual(visitedProfile.body.profileBadgeSound, sound, 'Profile owner determines the sound for visitors');
-        const html = await other.get(profileUrl).set('Accept', 'text/html');
+    const { getActiveBadgeAcTheme } = require('../packages/hydrooj/src/lib/badge_ac_theme');
+    const soundRoute = (name, args) => `/d/${legacyId}/badge/${args.id}/theme-sound?v=fixture-sound-1`;
+    async function silentProfile(agent, route = profileUrl) {
+        const json = await get(route, agent);
+        status(json, 200);
+        assert.equal(Object.hasOwn(json.body, 'profileBadgeSound'), false);
+        for (const badge of json.body.badgeProfileBackground.themes) {
+            assert.equal(Object.hasOwn(badge, 'themeSound'), false);
+            assert.equal(Object.hasOwn(badge, 'themeSoundVolume'), false);
+        }
+        const html = await agent.get(route).set('Accept', 'text/html');
         status(html, 200);
         const dom = new JSDOM(html.text);
-        assert.equal(dom.window.document.querySelector('[data-profile-badge-sound]').getAttribute('data-profile-badge-sound'), sound.themeSound);
-        assert.equal(dom.window.document.querySelector('[data-profile-badge-sound]').getAttribute('data-profile-badge-sound-volume'), '42');
+        assert.equal(dom.window.document.querySelector('[data-profile-badge-sound], audio[src*="theme-sound"], source[src*="theme-sound"]'), null);
         dom.window.close();
+        return json.body.badgeProfileBackground;
+    }
+    await check('Owners and visitors get a silent profile while the selected AC effect can still load its saved WAV', async () => {
+        for (const agent of [student, other]) {
+            assert.equal((await silentProfile(agent)).selectedId, 102);
+        }
+        const sound = await getActiveBadgeAcTheme({ db }, { _id: uid }, soundRoute, { _id: legacyId });
+        assert.equal(sound.id, 102);
+        assert.equal(sound.themeSoundVolume, 42);
         const audio = await other.get(sound.themeSound).redirects(3).buffer(true).parse((response, callback) => {
             const chunks = [];
             response.on('data', (chunk) => chunks.push(chunk));
@@ -315,73 +339,94 @@ async function run() {
     });
     const chooseTheme = (badgeId, agent = student) => agent.post(`${profileUrl}/badge-background`)
         .set('Accept', 'application/json').send({ badgeId });
-    await check('Own profile theme changes update the sound and a selected theme without audio stays silent', async () => {
+    await check('Only owners can change the selected theme, and changing or resetting it leaves profile visits silent', async () => {
         try {
             denied(await chooseTheme(101, other));
-            assert.equal((await get(profileUrl)).body.profileBadgeSound.id, 102, 'Visitors cannot change the profile theme');
-            status(await chooseTheme(101), 200);
-            const changed = (await get(profileUrl)).body.profileBadgeSound;
-            assert.equal(changed.id, 101);
-            assert.equal(changed.themeSound, `/d/${legacyId}/badge/101/theme-sound?v=fixture-sound-1`);
-            assert.equal(changed.themeSoundVolume, 0, 'Switching profile themes also switches to that badge\'s saved volume');
-            status(await chooseTheme(105), 200);
-            assert.equal((await get(profileUrl)).body.profileBadgeSound, null);
+            assert.equal((await silentProfile(other)).selectedId, 102);
+            for (const id of [101, 105]) {
+                status(await chooseTheme(id), 200);
+                assert.equal((await silentProfile(student)).selectedId, id);
+            }
             status(await post('reset'), 200);
-            assert.equal((await get(profileUrl)).body.profileBadgeSound, null);
+            await silentProfile(student);
         } finally {
             status(await chooseTheme(102), 200);
             status(await post('enable', { badgeId: 101 }), 200);
         }
     });
-    await check('Profile visitors, theme choices and AC share the saved volume including mute, maximum and legacy defaults', async () => {
-        const { getActiveBadgeAcTheme } = require('../packages/hydrooj/src/lib/badge_ac_theme');
-        const route = (name, args) => `/d/${legacyId}/badge/${args.id}/theme-sound?v=fixture-sound-1`;
+    await check('New background grants override a manual choice for the owner and visitors; a later manual choice persists in its scope', async () => {
+        try {
+            status(await chooseTheme(101), 200);
+            denied(await chooseTheme(103)); // expired
+            denied(await chooseTheme(104)); // belongs to a different user
+            denied(await chooseTheme(201)); // belongs to a different space
+            denied(await chooseTheme(106)); // no theme assets
+            assert.equal((await silentProfile(other)).selectedId, 101);
+            const grantAt = new Date();
+            await db.collection('lottery.badgeGrant').updateMany({ uid, badgeId: 105 }, { $set: { expiredAt: new Date(grantAt.getTime() - 1) } });
+            await db.collection('lottery.badgeGrant').insertOne({ uid, badgeId: 105, grantedAt: grantAt, drawId: 'test-repeat' });
+            for (const visitor of [student, other]) assert.equal((await silentProfile(visitor)).selectedId, 105);
+            status(await chooseTheme(101), 200);
+            status(await chooseTheme(107), 200); // AC only
+            assert.equal((await silentProfile(other)).selectedId, 101);
+            const ac = await getActiveBadgeAcTheme({ db }, { _id: uid }, soundRoute, { _id: legacyId });
+            assert.equal(ac.id, 107);
+            status(await student.post(`/d/${modernId}/user/${uid}/badge-background`).set('Accept', 'application/json').send({ badgeId: 201 }), 200);
+            assert.equal((await silentProfile(student, `/d/${modernId}/user/${uid}`)).selectedId, 201);
+            assert.equal((await silentProfile(other)).selectedId, 101);
+        } finally {
+            await db.collection('lottery.badgeGrant').deleteOne({ uid, drawId: 'test-repeat' });
+            await db.collection('lottery.badgeGrant').updateMany({ uid, badgeId: 105 }, { $unset: { expiredAt: '' } });
+            status(await chooseTheme(102), 200);
+        }
+    });
+    await check('AC uses the saved volume including mute, maximum and legacy defaults', async () => {
         try {
             for (const [saved, expected] of [[0, 0], [100, 100], [undefined, 25], [-1, 25], ['70', 25]]) {
                 await db.collection('badge').updateOne({ _id: 102 }, saved === undefined
                     ? { $unset: { themeSoundVolume: '' } } : { $set: { themeSoundVolume: saved } });
-                const ownProfile = await get(profileUrl);
-                const visitorProfile = await get(profileUrl, other);
-                status(ownProfile, 200);
-                status(visitorProfile, 200);
-                const profile = ownProfile.body;
-                assert.equal(profile.profileBadgeSound.themeSoundVolume, expected);
-                assert.equal(profile.badgeProfileBackground.currentTheme.themeSoundVolume, expected);
-                assert.equal(profile.badgeProfileBackground.themes.find((badge) => badge.id === 102).themeSoundVolume, expected);
-                assert.deepEqual(visitorProfile.body.profileBadgeSound, profile.profileBadgeSound);
-                const celebration = await getActiveBadgeAcTheme({ db }, { _id: uid }, route, { _id: legacyId });
-                assert.equal(celebration.id, profile.profileBadgeSound.id);
+                const celebration = await getActiveBadgeAcTheme({ db }, { _id: uid }, soundRoute, { _id: legacyId });
+                assert.equal(celebration.id, 102);
                 assert.equal(celebration.themeSoundVolume, expected);
-                const html = await other.get(profileUrl).set('Accept', 'text/html');
-                status(html, 200);
-                const dom = new JSDOM(html.text);
-                assert.equal(dom.window.document.querySelector('[data-profile-badge-sound]')
-                    .getAttribute('data-profile-badge-sound-volume'), `${expected}`);
-                dom.window.close();
             }
         } finally {
             await db.collection('badge').updateOne({ _id: 102 }, { $set: { themeSoundVolume: 42 } });
         }
     });
-    await check('Expired, foreign classroom and soundless profile badges do not render a playback source or button', async () => {
+    await check('Expired, foreign classroom and soundless profile badges do not expose audio for playback', async () => {
         try {
             status(await post('reset'), 200);
             await users.setById(uid, { badgeProfileBackgroundBadgeId: 103 });
-            assert.equal((await get(profileUrl)).body.profileBadgeSound, null, 'Expired sound remains unavailable before cleanup');
             for (const route of [profileUrl, `/d/${modernId}/user/${uid}`, `/d/${legacyId}/user/${otherUid}`, `/d/${legacyId}/user/${emptyUid}`]) {
-                const json = await get(route);
-                status(json, 200);
-                assert.equal(json.body.profileBadgeSound, null);
-                const response = await student.get(route).set('Accept', 'text/html');
-                status(response, 200);
-                const dom = new JSDOM(response.text);
-                assert.equal(dom.window.document.querySelector('[data-profile-badge-sound]'), null);
-                dom.window.close();
+                await silentProfile(student, route);
             }
         } finally {
             await users.setById(uid, { badgeProfileBackgroundBadgeId: 102 });
             status(await post('enable', { badgeId: 101 }), 200);
         }
+    });
+
+    await check('A teacher granting a lapsed badge before cleanup starts a new acquisition only once', async () => {
+        const badgeId = 803;
+        const original = new Date(Date.now() - 86400000);
+        await db.collection('badge').insertOne({ _id: badgeId, users: [], title: '重新获得', backgroundImagePath: 'badge/803/cover.png' });
+        await db.collection('userBadge').insertMany([uid, otherUid].map((owner) => ({ owner, badgeId, getAt: original })));
+        await db.collection('lottery.badgeGrant').insertMany([
+            { uid, badgeId, grantedAt: original, expiresAt: new Date(Date.now() - 3600000) },
+            { uid: otherUid, badgeId, grantedAt: original, expiresAt: expiry },
+        ]);
+        const assign = (previous) => global.Hydro.model.badge.badgeEdit(
+            { db }, badgeId, '新章', '重新获得', 'eff6ff', '2563eb', '', [uid, otherUid], previous,
+        );
+        const acquired = async (owner) => +(await db.collection('userBadge').findOne({ owner, badgeId })).getAt;
+        const before = Date.now();
+        await assign([]);
+        const reacquired = await acquired(uid);
+        assert(reacquired >= before, 'expired row was renewed');
+        assert.equal(await acquired(otherUid), +original, 'active entitlement became permanent without an interruption');
+        assert.equal((await get(profileUrl)).body.badgeProfileBackground.selectedId, badgeId);
+        await assign([uid, otherUid]);
+        assert.equal(await acquired(uid), reacquired, 'saving the existing assignment preserves its acquisition');
     });
 
     console.log(`RESULT ${results.filter(Boolean).length}/${results.length} badge gallery checks passed`);

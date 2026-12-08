@@ -101,6 +101,7 @@ try {
                     return true;
                 } } };
             if (request === 'hydrooj/src/lib/badge_image') return badgeImage;
+            if (request === 'hydrooj/src/lib/media_cache') return require('../packages/hydrooj/src/lib/media_cache');
             if (request === 'hydrooj/src/model/storage') return storage;
             if (request === 'hydrooj/src/model/user') return { deleteUserCache() { state.invalidated++; } };
             if (request === 'hydrooj/src/model/workspace') return { LEGACY_WORKSPACE_ID: 'tang',
