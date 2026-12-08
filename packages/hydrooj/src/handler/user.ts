@@ -17,7 +17,7 @@ import avatar from '../lib/avatar';
 import { getBadgeIconUrl } from '../lib/badge_image';
 import { badgeChoiceBaseline } from '../lib/badge_theme_choice';
 import { takeClassFlowLoginReturn } from '../lib/classflow_login';
-import { contestLevelQuery } from '../lib/contest_access';
+import { contestVisibilityQuery } from '../lib/contest_access';
 import { getDefaultDomainLoginRedirect } from '../lib/login_domain';
 import { sendMail } from '../lib/mail';
 import {
@@ -517,7 +517,7 @@ class UserDetailHandler extends Handler {
         }
         const tags = Object.entries(acInfo).sort((a, b) => b[1] - a[1]).slice(0, 20);
         const tsdocs = await ContestModel.getMultiStatus(domainId, { uid, attend: { $exists: true } }).project({ docId: 1 }).toArray();
-        const tdocs = await ContestModel.getMulti(domainId, { docId: { $in: tsdocs.map((i) => i.docId) }, ...contestLevelQuery(this.user, domainId) })
+        const tdocs = await ContestModel.getMulti(domainId, { docId: { $in: tsdocs.map((i) => i.docId) }, ...contestVisibilityQuery(this.user, domainId) })
             .project({ docId: 1, title: 1, rule: 1 }).sort({ _id: -1 }).toArray();
         this.response.template = 'user_detail.html';
         this.response.body = {

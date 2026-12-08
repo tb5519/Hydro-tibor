@@ -9,7 +9,7 @@ import {
 } from '../error';
 import { RecordDoc, Tdoc } from '../interface';
 import { getActiveBadgeAcTheme } from '../lib/badge_ac_theme';
-import { canViewContestLevel } from '../lib/contest_access';
+import { canViewContest } from '../lib/contest_access';
 import { getContestPracticeWindow } from '../lib/contest_practice';
 import { authorizeHomeworkReview, isHomeworkReviewRecord } from '../lib/homework_review';
 import { buildObjectiveInitialSubmission, loadObjectiveSubmissionConfig, loadOwnObjectiveRecordSubmission } from '../lib/objective_submission';
@@ -49,7 +49,7 @@ async function ownContestPractice(handler: Handler | ConnectionHandler, rdoc: Re
     if (rdoc.contest || !rdoc.practiceContest || rdoc.uid !== handler.user._id) return null;
     if (handler.args.tid && String(handler.args.tid) !== String(rdoc.practiceContest)) throw new RecordNotFoundError(rdoc._id);
     const tdoc = await contest.get(rdoc.domainId, rdoc.practiceContest);
-    if (!tdoc || !tdoc.pids.includes(rdoc.pid) || !canViewContestLevel(handler.user, tdoc)) throw new RecordNotFoundError(rdoc._id);
+    if (!tdoc || !tdoc.pids.includes(rdoc.pid) || !canViewContest(handler.user, tdoc)) throw new RecordNotFoundError(rdoc._id);
     const status = await contest.getStatus(rdoc.domainId, rdoc.practiceContest, handler.user._id);
     if (!status?.attend || !status.startAt) throw new RecordNotFoundError(rdoc._id);
     if (tdoc.assign?.length && !handler.user.own(tdoc) && !handler.user.hasPerm(PERM.PERM_VIEW_HIDDEN_CONTEST)) {
@@ -349,7 +349,7 @@ export class RecordDetailHandler extends ContestDetailBaseHandler {
             if (!canViewGeneratedRecord) throw new PermissionError(PERM.PERM_READ_RECORD_CODE);
         } else if (rdoc.contest) {
             this.tdoc = await contest.get(domainId, rdoc.contest);
-            if (!canViewContestLevel(this.user, this.tdoc)) throw new RecordNotFoundError(domainId, rid);
+            if (!canViewContest(this.user, this.tdoc)) throw new RecordNotFoundError(domainId, rid);
             let canView = this.user.own(this.tdoc);
             canView ||= contest.canShowRecord.call(this, this.tdoc);
             canView ||= contest.canShowSelfRecord.call(this, this.tdoc, true) && rdoc.uid === this.user._id;
@@ -489,7 +489,7 @@ export class RecordMainConnectionHandler extends ConnectionHandler {
         this.recordListSelfOnly = !canManageRecordList(this.user);
         if (tid) {
             this.tdoc = await contest.get(domainId, tid);
-            if (!this.tdoc || !canViewContestLevel(this.user, this.tdoc)) throw new ContestNotFoundError(domainId, tid);
+            if (!this.tdoc || !canViewContest(this.user, this.tdoc)) throw new ContestNotFoundError(domainId, tid);
             this.ownPractice = !!getContestPracticeWindow(this.tdoc, await contest.getStatus(domainId, tid, this.user._id))?.active;
             if (pretest || (this.recordListSelfOnly && contest.canShowSelfRecord.call(this, this.tdoc, true))
                 || this.ownPractice || contest.canShowScoreboard.call(this, this.tdoc, true)) this.tid = tid.toHexString();
@@ -636,7 +636,7 @@ export class RecordDetailConnectionHandler extends ConnectionHandler {
         const practice = await ownContestPractice(this, rdoc);
         if (rdoc.contest && ![record.RECORD_GENERATE, record.RECORD_PRETEST].some((i) => i.toHexString() === rdoc.contest.toHexString())) {
             this.tdoc = await contest.get(domainId, rdoc.contest);
-            if (!canViewContestLevel(this.user, this.tdoc)) throw new RecordNotFoundError(domainId, rid);
+            if (!canViewContest(this.user, this.tdoc)) throw new RecordNotFoundError(domainId, rid);
             let canView = this.user.own(this.tdoc);
             canView ||= contest.canShowRecord.call(this, this.tdoc);
             canView ||= this.user._id === rdoc.uid && contest.canShowSelfRecord.call(this, this.tdoc);
@@ -735,7 +735,7 @@ export class ContestSubmitFeedbackConnectionHandler extends ConnectionHandler {
             throw new RecordNotFoundError(domainId, rid);
         }
         const tdoc = rdoc.practiceContest && !rdoc.contest ? await ownContestPractice(this, rdoc) : await contest.get(domainId, rdoc.contest);
-        if (!tdoc || !canViewContestLevel(this.user, tdoc)) throw new RecordNotFoundError(domainId, rid);
+        if (!tdoc || !canViewContest(this.user, tdoc)) throw new RecordNotFoundError(domainId, rid);
         const pdoc = await problem.get(domainId, rdoc.pid);
         if (problem.isObjectiveSource(pdoc) && !problem.canViewBy(pdoc, this.user)) throw new RecordNotFoundError(rid);
         this.rid = rid.toString();
@@ -780,7 +780,7 @@ export class ContestSubmitFeedbackHandler extends Handler {
             throw new RecordNotFoundError(domainId, rid);
         }
         const tdoc = rdoc.practiceContest && !rdoc.contest ? await ownContestPractice(this, rdoc) : await contest.get(domainId, rdoc.contest);
-        if (!tdoc || !canViewContestLevel(this.user, tdoc)) throw new RecordNotFoundError(domainId, rid);
+        if (!tdoc || !canViewContest(this.user, tdoc)) throw new RecordNotFoundError(domainId, rid);
         const pdoc = await problem.get(domainId, rdoc.pid);
         if (problem.isObjectiveSource(pdoc) && !problem.canViewBy(pdoc, this.user)) throw new RecordNotFoundError(rid);
 

@@ -3,7 +3,7 @@ import {
   ContestModel, Context, DocumentModel, DomainModel, Handler, ObjectId, PERM, PRIV, RecordModel, UserModel,
 } from 'hydrooj';
 import type { Tdoc } from 'hydrooj/src/interface';
-import { canViewContestLevel } from 'hydrooj/src/lib/contest_access';
+import { canViewContest } from 'hydrooj/src/lib/contest_access';
 import { isScratchDomain } from 'hydrooj/src/lib/domain_type';
 import workspace from 'hydrooj/src/model/workspace';
 import { ActiveContestTimer, ContestTimerSnapshot, getContestTimerWindow } from '../common/contest-timer';
@@ -50,7 +50,7 @@ export async function getActiveContestTimers(that: Handler): Promise<ContestTime
     const window = getContestTimerWindow(contest, status, now);
     if (!window || !ContestModel.RULES[contest.rule] || ContestModel.RULES[contest.rule].hidden) return null;
     const sourceUser = await getUser(contest.domainId);
-    if (!sourceUser || !canViewContestLevel(sourceUser, contest)) return null;
+    if (!sourceUser || !canViewContest(sourceUser, contest)) return null;
     // Shared contests use the current accessible bank; private contests return
     // to their source bank only while the student can still view it.
     const linkDomain = contest.allDomains ? entryDomain._id : contest.domainId;

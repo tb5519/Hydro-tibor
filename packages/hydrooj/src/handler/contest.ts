@@ -19,7 +19,7 @@ import {
 } from '../interface';
 import { tryRedirectAsset } from '../lib/asset_delivery';
 import { isMediaCacheRequest } from '../lib/media_cache';
-import { canManageContestAudience, canViewContestLevel } from '../lib/contest_access';
+import { canManageContestAudience, canViewContest } from '../lib/contest_access';
 import { applyContestLively } from '../lib/contest_lively';
 import { canManageHomeworkReview } from '../lib/homework_review';
 import { PERM, PRIV, STATUS } from '../model/builtin';
@@ -186,7 +186,7 @@ export class ContestDetailBaseHandler extends Handler {
             contest.get(domainId, tid),
             contest.getStatus(domainId, tid, this.user._id),
         ]);
-        if (!canViewContestLevel(this.user, this.tdoc)) throw new ContestNotFoundError(domainId, tid);
+        if (!canViewContest(this.user, this.tdoc)) throw new ContestNotFoundError(domainId, tid);
         if (!this.entryDomain && this.tdoc.allDomains && entryDomainId && entryDomainId !== domainId) {
             const [entryDomain, entryDudoc] = await Promise.all([
                 domain.get(entryDomainId),

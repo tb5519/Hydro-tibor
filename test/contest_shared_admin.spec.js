@@ -8,7 +8,7 @@ const esbuild = require('esbuild');
 
 global.Hydro ||= { model: {} };
 const { PERM, PRIV } = require('../packages/hydrooj/src/model/builtin');
-const { contestLevelQuery, canManageContestAudience } = require('../packages/hydrooj/src/lib/contest_access');
+const { contestVisibilityQuery, canManageContestAudience } = require('../packages/hydrooj/src/lib/contest_access');
 const viewer = (perm = 0n) => ({
     _id: 10, studentLevel: 1, scope: PERM.PERM_ALL,
     hasPerm: (mask) => (perm & mask) === mask,
@@ -53,7 +53,7 @@ describe('shared contest visibility for source administrators', () => {
         const checked = [];
         const { getMultiVisibleInDomain } = compile(
             '../packages/hydrooj/src/model/contest.ts', 'export async function getMultiVisibleInDomain', 'export async function getListStatusAcrossDomains', {
-                PRIV, canManageContestAudience, contestLevelQuery,
+                PRIV, canManageContestAudience, contestVisibilityQuery,
                 document: { coll, TYPE_CONTEST: 30 },
                 DomainModel: { get: async () => ({ _id: 'bank-b', workspaceId: 'teacher-a' }) },
                 UserModel: { getById: async (domainId, uid, scope) => {
@@ -75,7 +75,7 @@ describe('shared contest visibility for source administrators', () => {
         let checked = 0;
         const { getMultiVisibleInDomain } = compile(
             '../packages/hydrooj/src/model/contest.ts', 'export async function getMultiVisibleInDomain', 'export async function getListStatusAcrossDomains', {
-                PRIV, canManageContestAudience, contestLevelQuery,
+                PRIV, canManageContestAudience, contestVisibilityQuery,
                 document: { coll, TYPE_CONTEST: 30 },
                 DomainModel: { get: async () => ({ _id: 'bank-b', workspaceId: 'teacher-a' }) },
                 UserModel: { getById: async () => { checked++; return viewer(); } },

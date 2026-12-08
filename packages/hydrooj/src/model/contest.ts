@@ -13,7 +13,7 @@ import {
     ScoreboardConfig, ScoreboardNode, ScoreboardRow, SubtaskResult, Tdoc,
 } from '../interface';
 import avatar from '../lib/avatar';
-import { canManageContestAudience, canViewContestLevel, contestLevelQuery } from '../lib/contest_access';
+import { canManageContestAudience, canViewContest, contestVisibilityQuery } from '../lib/contest_access';
 import { getDisplayAttend } from '../lib/contest_lively';
 import { acknowledgeContestScorePoints, creditContestScorePoints, getContestPointBadges } from '../lib/contest_score_points';
 import bus from '../service/bus';
@@ -1118,7 +1118,7 @@ export async function getMultiVisibleInDomain(
                 ],
             },
             query,
-            ...(viewer ? [contestLevelQuery(viewer, domainId, manageableDomainIds)] : []),
+            ...(viewer ? [contestVisibilityQuery(viewer, domainId, manageableDomainIds)] : []),
         ],
     }).sort({ beginAt: -1 });
 }
@@ -1175,21 +1175,21 @@ export function canViewHiddenScoreboard(this: { user: User }, tdoc: Tdoc) {
 }
 
 export function canShowRecord(this: { user: User }, tdoc: Tdoc, allowPermOverride = true) {
-    if (!canViewContestLevel(this.user, tdoc)) return false;
+    if (!canViewContest(this.user, tdoc)) return false;
     if (RULES[tdoc.rule].showRecord(tdoc, new Date())) return true;
     if (allowPermOverride && canViewHiddenScoreboard.call(this, tdoc)) return true;
     return false;
 }
 
 export function canShowSelfRecord(this: { user: User }, tdoc: Tdoc, allowPermOverride = true) {
-    if (!canViewContestLevel(this.user, tdoc)) return false;
+    if (!canViewContest(this.user, tdoc)) return false;
     if (RULES[tdoc.rule].showSelfRecord(tdoc, new Date())) return true;
     if (allowPermOverride && canViewHiddenScoreboard.call(this, tdoc)) return true;
     return false;
 }
 
 export function canShowScoreboard(this: { user: User }, tdoc: Tdoc, allowPermOverride = true) {
-    if (!canViewContestLevel(this.user, tdoc)) return false;
+    if (!canViewContest(this.user, tdoc)) return false;
     if (tdoc.hideScoreboard && tdoc.rule !== 'homework') return canManageContestAudience(this.user, tdoc);
     if (RULES[tdoc.rule].showScoreboard(tdoc, new Date())) return true;
     if (allowPermOverride && canViewHiddenScoreboard.call(this, tdoc)) return true;

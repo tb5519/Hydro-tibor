@@ -8,7 +8,7 @@ import record from '../model/record';
 import { langs } from '../model/setting';
 import user from '../model/user';
 import type { Handler } from '../service/server';
-import { canViewContestLevel } from './contest_access';
+import { canViewContest } from './contest_access';
 import { buildObjectiveMergedReview } from './objective_merged_review';
 import { buildObjectiveInitialSubmission, loadObjectiveSubmissionConfig } from './objective_submission';
 import { canInspectContestPractice, canManageRecordList } from './record_list_scope';
@@ -85,7 +85,7 @@ async function createRecordReader(handler: Handler, domainId: string, pdoc: Prob
             }
             const { tdoc, tsdoc } = await contestCache.get(key);
             if (!tdoc || tdoc.domainId !== domainId || !tdoc.pids.includes(pdoc.docId)
-                || !canViewContestLevel(handler.user, tdoc)) return null;
+                || !canViewContest(handler.user, tdoc)) return null;
             const canView = handler.user.own(tdoc) || contest.canShowRecord.call(handler, tdoc)
                 || (rdoc.uid === handler.user._id && contest.canShowSelfRecord.call(handler, tdoc, true));
             visibleRecord = handler.user.own(tdoc) || handler.user.hasPerm(PERM.PERM_EDIT_CONTEST)

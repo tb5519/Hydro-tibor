@@ -8,7 +8,7 @@ const esbuild = require('esbuild');
 
 global.Hydro ||= { model: {} };
 const { PERM, PRIV } = require('../packages/hydrooj/src/model/builtin');
-const { canManageContestAudience, canViewContestLevel, contestLevelQuery } = require('../packages/hydrooj/src/lib/contest_access');
+const { canManageContestAudience, canViewContest, contestVisibilityQuery } = require('../packages/hydrooj/src/lib/contest_access');
 const viewer = (studentLevel, perm = 0n, priv = 0, uid = 10) => ({
     _id: uid, studentLevel,
     hasPerm: (mask) => (perm & mask) === mask,
@@ -38,44 +38,81 @@ after(async () => {
 
 describe('contest student audience', () => {
     it('defaults old accounts to level1, supports MAX and multiple levels, and leaves legacy contests visible', () => {
-        assert.equal(canViewContestLevel(viewer(), contest({ targetStudentLevels: [1] })), true);
-        assert.equal(canViewContestLevel(viewer(), contest({ targetStudentLevels: [2] })), false);
-        assert.equal(canViewContestLevel(viewer(9), contest({ targetStudentLevels: [2, 9] })), true);
-        assert.equal(canViewContestLevel(viewer(8), contest({ targetStudentLevels: [2, 9] })), false);
-        assert.equal(canViewContestLevel(viewer(2), contest()), true);
-        assert.equal(canViewContestLevel(viewer(2), contest({ targetStudentLevels: [] })), true);
-        assert.equal(canViewContestLevel(viewer(2, 0n, 0, 0), contest({ targetStudentLevels: [2] })), false);
+        assert.equal(canViewContest(viewer(), contest({ targetStudentLevels: [1] })), true);
+        assert.equal(canViewContest(viewer(), contest({ targetStudentLevels: [2] })), false);
+        assert.equal(canViewContest(viewer(9), contest({ targetStudentLevels: [2, 9] })), true);
+        assert.equal(canViewContest(viewer(8), contest({ targetStudentLevels: [2, 9] })), false);
+        assert.equal(canViewContest(viewer(2), contest()), true);
+        assert.equal(canViewContest(viewer(2), contest({ targetStudentLevels: [] })), true);
+        assert.equal(canViewContest(viewer(2, 0n, 0, 0), contest({ targetStudentLevels: [2] })), false);
     });
 
     it('allows source administrators and contest maintainers while ordinary view permissions never bypass the audience', () => {
         const target = contest({ targetStudentLevels: [9] });
-        assert.equal(canViewContestLevel(viewer(1, PERM.PERM_EDIT_CONTEST), target), true);
-        assert.equal(canViewContestLevel(viewer(1, PERM.PERM_EDIT_DOMAIN), target), true);
-        assert.equal(canViewContestLevel(viewer(1, 0n, PRIV.PRIV_EDIT_SYSTEM), target), true);
-        assert.equal(canViewContestLevel(viewer(1), { ...target, maintainer: [10] }), true);
-        assert.equal(canViewContestLevel(viewer(1, PERM.PERM_VIEW_HIDDEN_CONTEST), target), false);
-        assert.equal(canViewContestLevel(viewer(1), { ...target, rule: 'homework' }), true);
+        assert.equal(canViewContest(viewer(1, PERM.PERM_EDIT_CONTEST), target), true);
+        assert.equal(canViewContest(viewer(1, PERM.PERM_EDIT_DOMAIN), target), true);
+        assert.equal(canViewContest(viewer(1, 0n, PRIV.PRIV_EDIT_SYSTEM), target), true);
+        assert.equal(canViewContest(viewer(1), { ...target, maintainer: [10] }), true);
+        assert.equal(canViewContest(viewer(1, PERM.PERM_VIEW_HIDDEN_CONTEST), target), false);
+        assert.equal(canViewContest(viewer(1), { ...target, rule: 'homework' }), true);
     });
 
     it('filters in Mongo before pagination and matches the direct access check', async () => {
         for (const level of [undefined, 1, 2, 8, 9]) {
             const account = viewer(level);
             // eslint-disable-next-line no-await-in-loop
-            const matches = await coll.find(contestLevelQuery(account, 'cpp')).sort({ _id: 1 }).toArray();
+            const matches = await coll.find(contestVisibilityQuery(account, 'cpp')).sort({ _id: 1 }).toArray();
             // eslint-disable-next-line no-await-in-loop
-            const expected = (await coll.find().sort({ _id: 1 }).toArray()).filter((doc) => canViewContestLevel(account, doc));
+            const expected = (await coll.find().sort({ _id: 1 }).toArray()).filter((doc) => canViewContest(account, doc));
             assert.deepEqual(matches.map((doc) => doc._id), expected.map((doc) => doc._id));
         }
-        const page = await coll.find(contestLevelQuery(viewer(2), 'cpp')).sort({ _id: 1 }).skip(2).limit(2).toArray();
+        const page = await coll.find(contestVisibilityQuery(viewer(2), 'cpp')).sort({ _id: 1 }).skip(2).limit(2).toArray();
         assert.equal(page.length, 2);
-        assert.ok(page.every((doc) => canViewContestLevel(viewer(2), doc)));
+        assert.ok(page.every((doc) => canViewContest(viewer(2), doc)));
     });
 
     it('does not use an entry domain administrator role to expose level-restricted shared contests', async () => {
-        const ids = (await coll.find(contestLevelQuery(viewer(1, PERM.PERM_EDIT_CONTEST), 'cpp')).toArray()).map((doc) => doc._id);
+        const ids = (await coll.find(contestVisibilityQuery(viewer(1, PERM.PERM_EDIT_CONTEST), 'cpp')).toArray()).map((doc) => doc._id);
         assert.ok(ids.includes('max'));
         assert.ok(!ids.includes('shared'));
-        assert.equal(await coll.countDocuments(contestLevelQuery(viewer(1, 0n, PRIV.PRIV_EDIT_SYSTEM), 'cpp')), 7);
+        assert.equal(await coll.countDocuments(contestVisibilityQuery(viewer(1, 0n, PRIV.PRIV_EDIT_SYSTEM), 'cpp')), 7);
+    });
+});
+
+describe('weekly contest publication', () => {
+    const start = new Date('2026-12-14T00:00:00+08:00');
+    const beforeStart = new Date(start.getTime() - 1);
+    const weekly = contest({ title: '周赛（12月14日-12月20日）', beginAt: start });
+
+    it('opens at the scheduled time and still enforces the target student levels', () => {
+        const learner = viewer(1);
+        assert.equal(canViewContest(learner, weekly, beforeStart), false);
+        assert.equal(canViewContest(learner, weekly, start), true);
+        assert.equal(canViewContest(learner, { ...weekly, targetStudentLevels: [2] }, start), false);
+        assert.equal(canViewContest(learner, { ...weekly, title: '期末比赛' }, beforeStart), true);
+        assert.equal(canViewContest(learner, { ...weekly, rule: 'homework' }, beforeStart), true);
+    });
+
+    it('matches direct access in Mongo even when the shared contest is pinned and an entry teacher is viewing', async () => {
+        const collection = client.db('contest-audience-test').collection('published');
+        await collection.insertMany([
+            { ...weekly, _id: 'weekly', title: `　${weekly.title}`, pinned: true, domainId: 'other', allDomains: true },
+            { ...weekly, _id: 'local', targetStudentLevels: [2] },
+            { ...weekly, _id: 'started', beginAt: beforeStart },
+            { ...weekly, _id: 'ordinary', title: '期末比赛' },
+            { ...weekly, _id: 'homework', rule: 'homework' },
+        ]);
+        const visible = async (account, now, manageableDomains = []) => (
+            (await collection.find(contestVisibilityQuery(account, 'cpp', manageableDomains, now)).sort({ _id: 1 }).toArray())
+                .map((doc) => doc._id)
+        );
+        assert.deepEqual(await visible(viewer(1), beforeStart), ['homework', 'ordinary', 'started']);
+        assert.deepEqual(await visible(viewer(1), start), ['homework', 'ordinary', 'started', 'weekly']);
+        const teacher = viewer(1, PERM.PERM_EDIT_CONTEST);
+        assert.deepEqual(await visible(teacher, beforeStart), ['homework', 'local', 'ordinary', 'started']);
+        assert.deepEqual(await visible(teacher, beforeStart, ['other']), ['homework', 'local', 'ordinary', 'started', 'weekly']);
+        assert.equal(canViewContest(viewer(1, PERM.PERM_VIEW_HIDDEN_CONTEST), weekly, beforeStart), false);
+        assert.equal(canViewContest(viewer(1, 0n, 0, weekly.owner), weekly, beforeStart), true);
     });
 });
 
@@ -84,7 +121,7 @@ const source = fs.readFileSync(require.resolve('../packages/hydrooj/src/model/co
 const start = source.indexOf('export function canViewHiddenScoreboard');
 const end = source.indexOf('export async function getScoreboard', start);
 const sandbox = {
-    module: { exports: {} }, exports: {}, PERM, canViewContestLevel, canManageContestAudience,
+    module: { exports: {} }, exports: {}, PERM, canViewContest, canManageContestAudience,
     RULES: { ioi: { showRecord: () => true, showSelfRecord: () => true, showScoreboard: () => true } },
 };
 vm.runInNewContext(esbuild.transformSync(source.slice(start, end), { loader: 'ts', format: 'cjs' }).code, sandbox);

@@ -115,7 +115,7 @@ function harness(options = {}) {
         },
         '../model/user': { getById: async (_, uid) => ({ _id: uid, displayName: `学员 ${uid}`, uname: 'student' }) },
         './record_list_scope': { canManageRecordList: canManage },
-        './contest_access': { canViewContestLevel: () => options.contestLevelVisible !== false },
+        './contest_access': { canViewContest: () => options.contestLevelVisible !== false },
         './record_visibility': {
             getHiddenSuperAdminUids: async () => options.hiddenUids || [],
             appendHiddenSuperAdminFilter: (query, ids) => ({ ...query, $and: [{ uid: { $nin: ids } }] }),
