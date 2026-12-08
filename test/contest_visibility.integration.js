@@ -34,7 +34,7 @@ async function run() {
     await domains.add(source, teacherId, 'Contest source', '');
     await domains.add(entry, entryTeacherId, 'Entry classroom', '');
     const studentPerm = PERM.PERM_VIEW | PERM.PERM_VIEW_PROBLEM | PERM.PERM_VIEW_CONTEST
-        | PERM.PERM_ATTEND_CONTEST | PERM.PERM_VIEW_CONTEST_SCOREBOARD;
+        | PERM.PERM_ATTEND_CONTEST | PERM.PERM_VIEW_CONTEST_SCOREBOARD | PERM.PERM_VIEW_HOMEWORK;
     await domains.addRole(source, 'student', studentPerm);
     await domains.addRole(entry, 'student', studentPerm);
     await domains.setUserRole(source, sourceStudentId, 'student', true);
@@ -53,15 +53,14 @@ async function run() {
     const beginAt = new Date(Date.now() + 3600_000);
     const endAt = new Date(Date.now() + 3 * 3600_000);
     const weeklyTitle = '周赛（12月7日-12月13日）';
-    const ordinaryTitle = '未来普通练习赛';
-    const activeTitle = '周赛（已开始的测试场次）';
-    const spacedTitle = '\u3000周赛（标题前有全角空格）';
-    const pid = await problems.add(source, 'W1', 'Weekly fixture question', 'Print 1', teacherId, []);
+    const ordinaryTitle = '期末练习赛';
+    const activeTitle = '编程挑战（已开始的测试场次）';
+    const pid = await problems.add(source, 'W1', 'Contest fixture question', 'Print 1', teacherId, []);
     const weekly = await contests.add(source, weeklyTitle, '', teacherId, 'ioi', beginAt, endAt, [pid], false,
         { allDomains: true, pinned: true, duration: 2 });
-    const spacedWeekly = await contests.add(source, spacedTitle, '', teacherId, 'ioi', beginAt, endAt, [], false, { allDomains: true });
-    const ordinary = await contests.add(source, ordinaryTitle, '', teacherId, 'ioi', beginAt, endAt, [], false,
+    const ordinary = await contests.add(source, ordinaryTitle, '', teacherId, 'acm', beginAt, endAt, [pid], false,
         { allDomains: true });
+    const scheduled = [{ id: weekly, title: weeklyTitle }, { id: ordinary, title: ordinaryTitle }];
     await contests.add(source, activeTitle, '', teacherId, 'ioi', new Date(Date.now() - 3600_000), endAt, [], false,
         { allDomains: true, pinned: true });
     // A previously opened or imported attendance entry must not reveal a rescheduled contest.
@@ -69,64 +68,82 @@ async function run() {
     await contests.setStatus(source, weekly, sourceStudentId, { attend: 1 });
 
     const get = (agent, domainId, route, accept = 'text/html') => agent.get(`/d/${domainId}${route}`).set('Accept', accept);
-    async function checkPortal(agent, domainId, weeklyVisible) {
-        const [homepage, list, search] = await Promise.all([
+    async function checkContestCard(agent, visible) {
+        const items = ['contest', 'homework'].map((type) => ({ type, id: String(ordinary), domainId: source }));
+        const response = await agent.post(`/d/${source}/media`).set('Accept', 'application/json').send({ items });
+        status(response, 200, 'contest link preview');
+        const [contest, homework] = response.body;
+        if (visible) assert(contest.includes(ordinaryTitle), 'visible contest title is rendered in its preview');
+        else assert.equal(contest, '', 'future contest link has no preview for a learner');
+        assert.equal(homework, '', 'an ordinary contest cannot be previewed as homework');
+    }
+
+    async function checkPortal(agent, domainId, scheduledVisible) {
+        const [homepage, list, ...searches] = await Promise.all([
             get(agent, domainId, '/'),
             get(agent, domainId, '/contest', 'application/json'),
-            get(agent, domainId, `/contest?q=${encodeURIComponent(weeklyTitle)}`, 'application/json'),
+            ...scheduled.map(({ title }) => get(agent, domainId, `/contest?q=${encodeURIComponent(title)}`, 'application/json')),
         ]);
         status(homepage, 200, `homepage for ${domainId}`);
         status(list, 200, `contest list for ${domainId}`);
-        status(search, 200, `contest search for ${domainId}`);
-        assert.equal(homepage.text.includes(weeklyTitle), weeklyVisible, 'home title visibility');
-        assert.equal(homepage.text.includes(String(weekly)), weeklyVisible, 'home contest link visibility');
-        const pinned = weeklyVisible ? weeklyTitle : activeTitle;
+        for (const [index, { id, title }] of scheduled.entries()) {
+            const search = searches[index];
+            status(search, 200, `contest search for ${domainId}`);
+            assert.equal(homepage.text.includes(title), scheduledVisible, `home title visibility for ${title}`);
+            assert.equal(homepage.text.includes(String(id)), scheduledVisible, `home link visibility for ${title}`);
+            assert.equal(list.body.tdocs.some((contest) => contest.docId === String(id)), scheduledVisible);
+            assert.equal(search.body.tdocs.some((contest) => contest.docId === String(id)), scheduledVisible);
+        }
+        const pinned = scheduledVisible ? weeklyTitle : activeTitle;
         assert.equal(/<h2 class="ui-pinned-contest__title">([^<]+)<\/h2>/.exec(homepage.text)?.[1], pinned);
-        assert.equal(list.body.tdocs.some((contest) => contest.docId === String(weekly)), weeklyVisible);
-        assert.equal(search.body.tdocs.some((contest) => contest.docId === String(weekly)), weeklyVisible);
         assert.equal(list.body.attendedTdocs.some((contest) => contest.docId === String(weekly)),
-            weeklyVisible && (agent === student || agent === sourceStudent));
-        assert.equal(list.body.tdocs.some((contest) => contest.docId === String(spacedWeekly)), agent === teacher,
-            'a leading ideographic space follows the same rule in the contest list as on the detail page');
-        assert(list.body.tdocs.some((contest) => contest.docId === String(ordinary)), 'ordinary upcoming contest remains listed');
-        assert(list.body.tdocs.some((contest) => contest.title === activeTitle), 'active weekly contest remains listed');
+            scheduledVisible && (agent === student || agent === sourceStudent));
+        assert(list.body.tdocs.some((contest) => contest.title === activeTitle), 'active contest remains listed');
     }
 
     await checkPortal(sourceStudent, source, false);
     await checkPortal(student, entry, false);
     await checkPortal(entryTeacher, entry, false);
     await checkPortal(teacher, source, true);
+    await checkContestCard(sourceStudent, false);
+    await checkContestCard(teacher, true);
     const profile = await get(sourceStudent, source, `/user/${sourceStudentId}`, 'application/json');
     status(profile, 200, 'student profile');
     assert(!profile.body.tdocs.some((contest) => contest.docId === String(weekly)), 'old participation is hidden in profile');
-    console.log('PASS Future weekly contests are hidden from student home, history, list and search; source teacher retains access');
+    console.log('PASS Both future contests are hidden from student home, history, list and search; source teacher retains access');
 
     for (const [agent, domainId] of [[student, entry], [sourceStudent, source], [entryTeacher, entry]]) {
-        for (const suffix of ['', '/problems', '/scoreboard', '/scoreboard/html']) {
-            const response = await get(agent, domainId, `/contest/${weekly}${suffix}`, 'application/json');
-            status(response, 404, `blocked early access to ${domainId}${suffix}`);
-            assert(!response.text.includes(weeklyTitle));
+        for (const { id, title } of scheduled) {
+            for (const suffix of ['', '/problems', '/scoreboard', '/scoreboard/html']) {
+                const response = await get(agent, domainId, `/contest/${id}${suffix}`, 'application/json');
+                status(response, 404, `blocked early access to ${title} in ${domainId}${suffix}`);
+                assert(!response.text.includes(title));
+            }
+            status(await get(agent, domainId, `/p/${pid}?tid=${id}`, 'application/json'), 404, 'contest-scoped question');
         }
-        status(await get(agent, domainId, `/contest/${spacedWeekly}`, 'application/json'), 404, 'weekly title with a leading ideographic space');
-        status(await get(agent, domainId, `/p/${pid}?tid=${weekly}`, 'application/json'), 404, 'contest-scoped question');
-        status(await get(agent, domainId, `/contest/${ordinary}`), 200, 'ordinary upcoming detail');
     }
-    const earlyJoin = await entryTeacher.post(`/d/${entry}/contest/${weekly}`)
-        .set('Accept', 'application/json').send({ operation: 'attend' });
-    status(earlyJoin, 404, 'entry-only manager cannot register through the saved link before opening');
-    assert(!(await contests.getStatus(source, weekly, entryTeacherId))?.attend);
-    status(await get(teacher, source, `/contest/${weekly}`), 200, 'teacher preview');
-    status(await get(teacher, source, `/contest/${weekly}/edit`), 200, 'teacher editing');
+    for (const { id } of scheduled) {
+        const earlyJoin = await entryTeacher.post(`/d/${entry}/contest/${id}`)
+            .set('Accept', 'application/json').send({ operation: 'attend' });
+        status(earlyJoin, 404, 'entry-only manager cannot register through the saved link before opening');
+        assert(!(await contests.getStatus(source, id, entryTeacherId))?.attend);
+        status(await get(teacher, source, `/contest/${id}`), 200, 'teacher preview');
+        status(await get(teacher, source, `/contest/${id}/edit`), 200, 'teacher editing');
+    }
     console.log('PASS Direct contest, problems, score and registration links enforce the same rule');
 
-    await contests.edit(source, weekly, { beginAt: new Date() });
+    const reachedStart = new Date();
+    await Promise.all(scheduled.map(({ id }) => contests.edit(source, id, { beginAt: reachedStart })));
     await checkPortal(sourceStudent, source, true);
     await checkPortal(student, entry, true);
-    status(await get(student, entry, `/contest/${weekly}`), 200, 'weekly opens to the same student session');
+    await checkContestCard(sourceStudent, true);
+    for (const { id } of scheduled) {
+        status(await get(student, entry, `/contest/${id}`), 200, 'contest opens to the same student session');
+    }
     const openProfile = await get(sourceStudent, source, `/user/${sourceStudentId}`, 'application/json');
     status(openProfile, 200, 'student profile after opening');
     assert(openProfile.body.tdocs.some((contest) => contest.docId === String(weekly)));
-    console.log('PASS The weekly contest becomes accessible at its scheduled start, including through a shared classroom');
+    console.log('PASS Both contests become accessible at their scheduled start, including through a shared classroom');
     clearTimeout(timeout);
     process.exit(0);
 }

@@ -15,7 +15,9 @@ const viewer = (studentLevel, perm = 0n, priv = 0, uid = 10) => ({
     hasPriv: (mask) => (priv & mask) === mask,
     own: (doc) => doc.owner === uid || !!doc.maintainer?.includes(uid),
 });
-const contest = (extra = {}) => ({ owner: 99, domainId: 'cpp', rule: 'ioi', ...extra });
+const contest = (extra = {}) => ({
+    owner: 99, domainId: 'cpp', rule: 'ioi', beginAt: new Date('2026-01-01T00:00:00Z'), ...extra,
+});
 
 let server;
 let client;
@@ -79,40 +81,40 @@ describe('contest student audience', () => {
     });
 });
 
-describe('weekly contest publication', () => {
+describe('contest publication', () => {
     const start = new Date('2026-12-14T00:00:00+08:00');
     const beforeStart = new Date(start.getTime() - 1);
-    const weekly = contest({ title: '周赛（12月14日-12月20日）', beginAt: start });
+    const upcoming = contest({ title: '期末比赛', beginAt: start });
 
-    it('opens at the scheduled time and still enforces the target student levels', () => {
+    it('opens at the scheduled time regardless of title and still enforces target student levels', () => {
         const learner = viewer(1);
-        assert.equal(canViewContest(learner, weekly, beforeStart), false);
-        assert.equal(canViewContest(learner, weekly, start), true);
-        assert.equal(canViewContest(learner, { ...weekly, targetStudentLevels: [2] }, start), false);
-        assert.equal(canViewContest(learner, { ...weekly, title: '期末比赛' }, beforeStart), true);
-        assert.equal(canViewContest(learner, { ...weekly, rule: 'homework' }, beforeStart), true);
+        assert.equal(canViewContest(learner, upcoming, beforeStart), false);
+        assert.equal(canViewContest(learner, { ...upcoming, title: '周赛' }, beforeStart), false);
+        assert.equal(canViewContest(learner, upcoming, start), true);
+        assert.equal(canViewContest(learner, { ...upcoming, targetStudentLevels: [2] }, start), false);
+        assert.equal(canViewContest(learner, { ...upcoming, rule: 'homework' }, beforeStart), true);
     });
 
     it('matches direct access in Mongo even when the shared contest is pinned and an entry teacher is viewing', async () => {
         const collection = client.db('contest-audience-test').collection('published');
         await collection.insertMany([
-            { ...weekly, _id: 'weekly', title: `　${weekly.title}`, pinned: true, domainId: 'other', allDomains: true },
-            { ...weekly, _id: 'local', targetStudentLevels: [2] },
-            { ...weekly, _id: 'started', beginAt: beforeStart },
-            { ...weekly, _id: 'ordinary', title: '期末比赛' },
-            { ...weekly, _id: 'homework', rule: 'homework' },
+            { ...upcoming, _id: 'shared', pinned: true, domainId: 'other', allDomains: true },
+            { ...upcoming, _id: 'local', targetStudentLevels: [2] },
+            { ...upcoming, _id: 'started', beginAt: beforeStart },
+            { ...upcoming, _id: 'weekly', title: '周赛' },
+            { ...upcoming, _id: 'homework', rule: 'homework' },
         ]);
         const visible = async (account, now, manageableDomains = []) => (
             (await collection.find(contestVisibilityQuery(account, 'cpp', manageableDomains, now)).sort({ _id: 1 }).toArray())
                 .map((doc) => doc._id)
         );
-        assert.deepEqual(await visible(viewer(1), beforeStart), ['homework', 'ordinary', 'started']);
-        assert.deepEqual(await visible(viewer(1), start), ['homework', 'ordinary', 'started', 'weekly']);
+        assert.deepEqual(await visible(viewer(1), beforeStart), ['homework', 'started']);
+        assert.deepEqual(await visible(viewer(1), start), ['homework', 'shared', 'started', 'weekly']);
         const teacher = viewer(1, PERM.PERM_EDIT_CONTEST);
-        assert.deepEqual(await visible(teacher, beforeStart), ['homework', 'local', 'ordinary', 'started']);
-        assert.deepEqual(await visible(teacher, beforeStart, ['other']), ['homework', 'local', 'ordinary', 'started', 'weekly']);
-        assert.equal(canViewContest(viewer(1, PERM.PERM_VIEW_HIDDEN_CONTEST), weekly, beforeStart), false);
-        assert.equal(canViewContest(viewer(1, 0n, 0, weekly.owner), weekly, beforeStart), true);
+        assert.deepEqual(await visible(teacher, beforeStart), ['homework', 'local', 'started', 'weekly']);
+        assert.deepEqual(await visible(teacher, beforeStart, ['other']), ['homework', 'local', 'shared', 'started', 'weekly']);
+        assert.equal(canViewContest(viewer(1, PERM.PERM_VIEW_HIDDEN_CONTEST), upcoming, beforeStart), false);
+        assert.equal(canViewContest(viewer(1, 0n, 0, upcoming.owner), upcoming, beforeStart), true);
     });
 });
 

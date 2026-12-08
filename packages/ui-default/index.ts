@@ -5,6 +5,7 @@ import {
   SettingModel, SystemModel, Types, UserModel, yaml,
 } from 'hydrooj';
 import { configureBroadcastSanitizer } from 'hydrooj/src/lib/broadcast';
+import { canViewContest } from 'hydrooj/src/lib/contest_access';
 import { getHomePosterConfig } from 'hydrooj/src/lib/home_poster';
 import { isPublicHomePosterPath } from 'hydrooj/src/lib/decorative_image_access';
 import { staticAssetUrl } from 'hydrooj/src/lib/asset_delivery';
@@ -107,11 +108,13 @@ class RichMediaHandler extends Handler {
   }
 
   async renderContest(domainId, payload) {
-    const cur = payload.domainId ? await UserModel.getById(payload.domainId, this.user._id) : this.user;
+    const cur = payload.domainId ? await UserModel.getById(payload.domainId, this.user._id, this.session.scope) : this.user;
     const tdoc = cur.hasPerm(PERM.PERM_VIEW | PERM.PERM_VIEW_CONTEST)
       ? await ContestModel.get(payload.domainId || domainId, new ObjectId(payload.id))
       : null;
-    if (tdoc) return await this.renderHTML('partials/contest.html', { tdoc });
+    if (tdoc && tdoc.rule !== 'homework' && canViewContest(cur, tdoc)) {
+      return await this.renderHTML('partials/contest.html', { tdoc });
+    }
     return '';
   }
 
@@ -120,7 +123,7 @@ class RichMediaHandler extends Handler {
     const tdoc = cur.hasPerm(PERM.PERM_VIEW | PERM.PERM_VIEW_HOMEWORK)
       ? await ContestModel.get(payload.domainId || domainId, new ObjectId(payload.id))
       : null;
-    if (tdoc) return await this.renderHTML('partials/homework.html', { tdoc });
+    if (tdoc?.rule === 'homework') return await this.renderHTML('partials/homework.html', { tdoc });
     return '';
   }
 

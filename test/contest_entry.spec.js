@@ -38,16 +38,17 @@ const domains = new Map([
     ['TEACHERDEMO', { _id: 'TEACHERDEMO', name: 'Teacher Demo', workspaceId: 'teacher-demo' }],
     ['OTHER', { _id: 'OTHER', name: 'Other', workspaceId: 'other-workspace' }],
 ]);
+const beginAt = new Date('2026-01-01T00:00:00Z');
 const contests = new Map([
     [ids.shared.toHexString(), {
-        docId: ids.shared, domainId: 'system', allDomains: true, rule: 'ioi', pids: [69],
+        docId: ids.shared, domainId: 'system', allDomains: true, rule: 'ioi', pids: [69], beginAt,
     }],
     [ids.modernShared.toHexString(), {
         docId: ids.modernShared, domainId: 'TEACHERDEMO', workspaceId: 'teacher-demo',
-        allDomains: true, rule: 'ioi', pids: [70],
+        allDomains: true, rule: 'ioi', pids: [70], beginAt,
     }],
     [ids.normal.toHexString(), {
-        docId: ids.normal, domainId: 'system', allDomains: false, rule: 'ioi', pids: [69],
+        docId: ids.normal, domainId: 'system', allDomains: false, rule: 'ioi', pids: [69], beginAt,
     }],
 ]);
 const records = new Map([

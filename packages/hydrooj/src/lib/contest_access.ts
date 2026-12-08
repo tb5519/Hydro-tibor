@@ -3,11 +3,7 @@ import { PERM, PRIV } from '../model/builtin';
 import type { User } from '../model/user';
 import { normalizeStudentLevel } from './student_level';
 
-type ContestAudience = Pick<Tdoc, 'owner' | 'maintainer' | 'rule' | 'targetStudentLevels' | 'title' | 'beginAt'>;
-
-// Published weekly contests use titles such as “周赛（12月7日-12月13日）”.
-// Use explicit whitespace so the same expression works in JavaScript and MongoDB.
-const weeklyContestTitle = new RegExp('^[\t-\r \u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\ufeff]*(?:周赛|週賽)');
+type ContestAudience = Pick<Tdoc, 'owner' | 'maintainer' | 'rule' | 'targetStudentLevels' | 'beginAt'>;
 
 /** Always evaluate management rights in the contest's source domain. */
 export function canManageContestAudience(viewer: User, tdoc?: Pick<Tdoc, 'owner' | 'maintainer'>) {
@@ -19,11 +15,10 @@ export function canManageContestAudience(viewer: User, tdoc?: Pick<Tdoc, 'owner'
 
 export function canViewContest(viewer: User, tdoc: ContestAudience, now = new Date()) {
     if (tdoc.rule === 'homework') return true;
-    const waitingForWeeklyStart = weeklyContestTitle.test(tdoc.title)
-        && !(tdoc.beginAt instanceof Date && tdoc.beginAt <= now);
-    if (!waitingForWeeklyStart && !tdoc.targetStudentLevels?.length) return true;
+    const started = tdoc.beginAt instanceof Date && tdoc.beginAt <= now;
+    if (started && !tdoc.targetStudentLevels?.length) return true;
     if (canManageContestAudience(viewer, tdoc)) return true;
-    return !waitingForWeeklyStart && viewer._id > 0
+    return started && viewer._id > 0
         && tdoc.targetStudentLevels.includes(normalizeStudentLevel(viewer.studentLevel));
 }
 
@@ -38,15 +33,11 @@ export function contestVisibilityQuery(viewer: User, domainId: string, manageabl
         $or: [
             ...overrides,
             {
-                $and: [
-                    { $or: [{ title: { $not: weeklyContestTitle } }, { beginAt: { $lte: now } }] },
-                    {
-                        $or: [
-                            { targetStudentLevels: null },
-                            { targetStudentLevels: { $size: 0 } },
-                            ...(viewer._id > 0 ? [{ targetStudentLevels: normalizeStudentLevel(viewer.studentLevel) }] : []),
-                        ],
-                    },
+                beginAt: { $lte: now },
+                $or: [
+                    { targetStudentLevels: null },
+                    { targetStudentLevels: { $size: 0 } },
+                    ...(viewer._id > 0 ? [{ targetStudentLevels: normalizeStudentLevel(viewer.studentLevel) }] : []),
                 ],
             },
         ],
