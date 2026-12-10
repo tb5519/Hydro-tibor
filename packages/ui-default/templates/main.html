@@ -995,6 +995,7 @@
   }
   .point-lottery__choice-heading .point-lottery__choice-summary { margin-bottom: 0; }
   .point-lottery__choice-featured {
+    position: relative;
     display: grid;
     place-items: center;
     height: 3.7rem;
@@ -1002,7 +1003,7 @@
     color: #895d22;
     font-size: 2rem;
   }
-  .point-lottery__choice-featured > img { width: 100%; height: 100%; object-fit: contain; overflow: hidden; }
+  .point-lottery__choice-featured > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
   .point-lottery__choice-featured .point-lottery__preview-placeholder { width: 100%; }
   .point-lottery__choice-featured .point-lottery__preview-placeholder > :last-child:not(:first-child) { display: none; }
   .point-lottery__choice input.point-lottery__choice-search {
@@ -1019,7 +1020,7 @@
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(9rem, 100%), 1fr));
     gap: .5rem;
-    max-height: min(16rem, 38dvh);
+    max-height: min(23rem, 46dvh);
     overflow: auto;
     overscroll-behavior: contain;
     scrollbar-width: thin;
@@ -1028,15 +1029,53 @@
   }
   .point-lottery__choice-option {
     display: grid;
-    place-items: center;
+    grid-template-rows: auto 1fr;
+    align-items: start;
+    gap: .4rem;
     min-width: 0;
-    min-height: 3.25rem;
     padding: .5rem .55rem;
     border: 1px solid #dae7dc;
     border-radius: 10px;
     background: linear-gradient(145deg, #fffef8, #f3faf4);
     cursor: pointer;
     text-align: center;
+  }
+  .point-lottery__choice-artwork {
+    position: relative;
+    display: grid;
+    place-items: center;
+    width: 100%;
+    height: clamp(4.5rem, 13vw, 6rem);
+    min-width: 0;
+    overflow: hidden;
+    border-radius: 7px;
+    background: radial-gradient(ellipse at center, #fffef8, #e8f3ea);
+  }
+  .point-lottery__choice-artwork img[data-point-lottery-ac-thumb] {
+    position: absolute;
+    inset: 0;
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+  }
+  .point-lottery__choice-artwork-mark {
+    display: grid;
+    place-items: center;
+    width: 2.25rem;
+    height: 2.25rem;
+    border: 1px solid #e4c988;
+    border-radius: 50%;
+    background: #fff4d7;
+    color: #895d22;
+    font-size: 1rem;
+  }
+  .point-lottery__choice-name {
+    color: #254d40;
+    font-size: .8rem;
+    font-weight: 700;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
   }
   @media (hover: hover) {
     .point-lottery__choice-option:hover { border-color: #8db6a2; }
@@ -1333,6 +1372,10 @@
     return prize && prize.kind === 'badge' && (prize.badgeStyle || (pointLottery.badgeStyles || {})[prize.awardedBadgeId || prize.badgeId]);
   }
 
+  function badgeArtworkUrl(value) {
+    return typeof value === 'string' && (/^\/(?!\/)/.test(value) || /^https?:\/\//i.test(value)) ? value : '';
+  }
+
   function prizeBadgeHtml(prize, lazy) {
     var badge = prizeBadgeStyle(prize);
     if (!badge) return '<span class="point-lottery__prize-option-name">' + escapeHtml(prize && prize.name) + '</span>';
@@ -1340,7 +1383,7 @@
       return /^#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(String(value)) ? value : fallback;
     };
     var label = escapeHtml(badge.displayName);
-    var icon = typeof badge.iconUrl === 'string' && (/^\/(?!\/)/.test(badge.iconUrl) || /^https?:\/\//i.test(badge.iconUrl)) ? badge.iconUrl : '';
+    var icon = badgeArtworkUrl(badge.iconUrl);
     var priority = lazy ? 'loading="lazy" fetchpriority="low"' : 'loading="eager" fetchpriority="high"';
     var content = icon ? '<span data-badge-icon-fallback aria-hidden="true">' + label + '</span><img data-badge-icon src="' + escapeHtml(icon) + '" alt="' + label + '" ' + priority + ' decoding="async" hidden>' : label;
     return '<span' + (icon ? ' data-badge-icon-state="loading" aria-busy="true" aria-label="' + label + '"' : '') + ' class="user-profile-badge v-center user-profile-badge--custom point-lottery__badge" style="background-color:' + safeColor(badge.backgroundColor, '#e5edf5')
@@ -1540,6 +1583,17 @@
     previewChosenBadge();
   }
 
+  function choiceArtworkFallback(badge) {
+    return badgeArtworkUrl(badge.iconUrl) ? prizeBadgeHtml({ kind: 'badge', badgeStyle: badge }, true)
+      : '<span class="point-lottery__choice-artwork-mark">✧</span>';
+  }
+
+  function choiceArtworkHtml(badge) {
+    var image = badgeArtworkUrl(badge.image);
+    return image ? '<img data-point-lottery-ac-thumb="' + badge.id + '" src="' + escapeHtml(image)
+      + '" alt="" loading="lazy" fetchpriority="low" decoding="async">' : choiceArtworkFallback(badge);
+  }
+
   function loadChoiceOptions() {
     var view = choiceView;
     if (!view) return;
@@ -1564,7 +1618,8 @@
         return '<label class="point-lottery__choice-option" data-point-lottery-choice-option="'
           + escapeHtml(badge.displayName + ' ' + (badge.tooltip || '')) + '"><input class="point-lottery__sr-only" type="radio"'
           + ' name="lottery-choice-badge" value="' + badge.id + '" aria-label="' + escapeHtml(badge.displayName)
-          + '">' + prizeBadgeHtml({ kind: 'badge', badgeStyle: badge }, true) + '</label>';
+          + '"><span class="point-lottery__choice-artwork" aria-hidden="true">' + choiceArtworkHtml(badge)
+          + '</span><span class="point-lottery__choice-name">' + escapeHtml(badge.displayName) + '</span></label>';
       }).join('');
       setChoiceStatus(badges.length ? '' : '暂时没有可选的勋章，这份奖励仍会保留。');
       choiceRetry.hidden = !!badges.length;
@@ -1906,6 +1961,12 @@
   });
   choiceSearch.addEventListener('input', filterChoiceOptions);
   choiceGrid.addEventListener('change', previewChosenBadge);
+  choiceGrid.addEventListener('error', function (event) {
+    var image = event.target;
+    if (!image.matches('[data-point-lottery-ac-thumb]')) return;
+    var badge = choiceView?.badges?.find(function (item) { return item.id === Number(image.dataset.pointLotteryAcThumb); });
+    if (badge) image.parentElement.innerHTML = choiceArtworkFallback(badge);
+  }, true);
   choiceRetry.addEventListener('click', loadChoiceOptions);
   choiceLater.addEventListener('click', hideResult);
   choiceForm.addEventListener('submit', claimSelectedBadge);

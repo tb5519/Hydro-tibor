@@ -99,13 +99,22 @@ describe('treasure chest lottery inline UI', () => {
             ui.get('[data-point-lottery-choose-now]').click();
             assert.equal(new URL(ui.requests.at(-1).url).searchParams.get('choiceId'), pendingChoice.id);
             const moon = { ...badgeStyles[7], iconUrl: '/moon-icon.png', image: '/moon.png' };
-            ui.finish({ ok: true, badges: [moon, { id: 8, displayName: '建造者' }], badgeDurationHours: 48 });
+            ui.finish({
+                ok: true,
+                badges: [moon, { id: 8, displayName: '建造者' }, { id: 9, displayName: '疾风剑客', iconUrl: '/wind-icon.png' }],
+                badgeDurationHours: 48,
+            });
             const confirm = ui.get('[data-point-lottery-choice-confirm]');
             const option = '[data-point-lottery-choice-grid] input[value="7"]';
             await eventually(() => !!ui.get(option));
             assert.equal(confirm.disabled, true);
-            assert.ok(ui.get('[data-point-lottery-choice-grid] img[src="/moon-icon.png"]'));
-            assert.ok(ui.get('[data-point-lottery-choice-option="建造者 "]'));
+            const thumbnail = ui.get('[data-point-lottery-choice-grid] img[data-point-lottery-ac-thumb][src="/moon.png"]');
+            assert.ok(thumbnail, 'the option shows the AC artwork ahead of the small badge icon');
+            assert.equal(ui.get('[data-point-lottery-choice-grid] img[src="/moon-icon.png"]'), null);
+            assert.ok(ui.get('[data-point-lottery-choice-grid] img[src="/wind-icon.png"]'));
+            assert.equal(ui.get('[data-point-lottery-choice-option="建造者 "] .point-lottery__choice-name').textContent, '建造者');
+            thumbnail.dispatchEvent(new ui.window.Event('error'));
+            assert.ok(ui.get('[data-point-lottery-choice-grid] img[src="/moon-icon.png"]'), 'an unavailable AC image falls back to the badge icon');
             ui.get(option).click();
             assert.equal(confirm.disabled, false);
             assert.ok(ui.get('[data-point-lottery-choice-featured] img[src="/moon.png"]'));
