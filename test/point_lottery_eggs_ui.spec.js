@@ -11,13 +11,14 @@ const nunjucks = require('nunjucks');
 const template = fs.readFileSync(path.join(__dirname, '../packages/ui-default/templates/main.html'), 'utf8');
 const modalStart = template.indexOf('  <div class="point-lottery"');
 const modalEnd = template.indexOf('  </div>', template.indexOf('    </section>', modalStart)) + '  </div>'.length;
-const modalHtml = template.slice(modalStart, modalEnd).replace(/\{\{[\s\S]*?\}\}/g, '');
+const modalTemplate = template.slice(modalStart, modalEnd);
 const scriptStart = template.indexOf('(function () {\n  var pointLottery =');
 const script = template.slice(scriptStart, template.indexOf('</script>', scriptStart));
 const templateEnv = new nunjucks.Environment(null, { autoescape: true });
 templateEnv.addFilter('json', JSON.stringify);
 templateEnv.addFilter('jsesc', (value) => jsesc(value, { isScriptContext: true }));
 templateEnv.addGlobal('url', () => '/point-lottery/draw');
+templateEnv.addGlobal('assetUrl', (url) => url);
 
 const badge = (hours, overrides = {}) => ({
     name: '嫦娥奔月', image: '/moon.png', probability: 10, pointDelta: 0,
@@ -41,6 +42,7 @@ function fixture(overrides = {}, now = fixedNow) {
         enabled: true, canDraw: true, cost: 10, points: 100, totalPoints: 100,
         prizes: [badge(24), badge(72)], recentWins: [], announcements: [], badgeStyles, ...overrides,
     };
+    const modalHtml = templateEnv.renderString(modalTemplate, { pointLottery: state });
     let source = templateEnv.renderString(script, { pointLottery: state });
     const close = source.lastIndexOf('}());');
     source = `${source.slice(0, close)}\nwindow.lotteryTest = { durationLabel, probabilityLabel, prizeProbability };\n${source.slice(close)}`;
@@ -87,6 +89,27 @@ async function eventually(predicate) {
 }
 
 describe('treasure chest lottery inline UI', () => {
+    it('explains the teacher restriction and gives the configured chance without displaying 0%', () => {
+        const ui = fixture({
+            prizes: [
+                { ...choicePrize, badgeDurationHours: 720, available: false, unavailableReason: 'student_only', configuredChance: 0.1 },
+                { ...choicePrize, badgeDurationHours: 24, available: false, unavailableReason: 'no_options' },
+                badge(24, { probability: 90 }),
+            ],
+        });
+        try {
+            ui.open();
+            const preview = ui.get('[data-point-lottery-preview-meta]');
+            const teacherCard = ui.get('[data-point-lottery-prize-index="0"]');
+            assert.match(teacherCard.textContent, /30 天 · 仅学员可抽 · 配置概率 10%/);
+            assert.match(preview.textContent, /仅学员可抽 · 配置概率 10%/);
+            const emptyCard = ui.get('[data-point-lottery-prize-index="1"]');
+            assert.match(emptyCard.textContent, /1 天 · 暂无可选勋章/);
+            emptyCard.click();
+            assert.match(preview.textContent, /暂无可选勋章/);
+        } finally { ui.dispose(); }
+    });
+
     it('offers a badge choice after winning and confirms only the selected badge once', async () => {
         const ui = fixture({ badgeChoiceUrl: '/lottery/badge-choice', prizes: [choicePrize] });
         try {
@@ -565,6 +588,32 @@ describe('treasure chest lottery inline UI', () => {
             assert.equal(second.getAttribute('src'), null);
             second.dispatchEvent(new ui.window.Event('load'));
             assert.equal(ui.window.document.querySelectorAll('[data-point-lottery] img').length, 0);
+        } finally { ui.dispose(); }
+    });
+
+    it('loads the choice cover when selected and keeps its label if the cover cannot load', () => {
+        const ui = fixture({ prizes: [badge(24), choicePrize] });
+        const coverSelector = '[data-point-lottery-preview-image] img[src="/point-lottery/badge-choice.webp"]';
+        const labelSelector = '[data-point-lottery-preview-image] .point-lottery__choice-cover-caption';
+        try {
+            assert.equal(ui.get(coverSelector), null);
+            ui.open();
+            assert.equal(ui.get(coverSelector), null);
+            ui.get('[data-point-lottery-prize-index="1"]').click();
+            const image = ui.get(coverSelector);
+            assert.ok(image);
+            assert.equal(image.alt, '');
+            image.dispatchEvent(new ui.window.Event('load'));
+            assert.equal(image.style.display, '');
+            assert.equal(ui.get(labelSelector).textContent, '中奖后自选');
+            ui.get('[data-point-lottery-prize-index="0"]').click();
+            assert.equal(image.getAttribute('src'), null);
+            ui.get('[data-point-lottery-prize-index="1"]').click();
+            ui.get(coverSelector).dispatchEvent(new ui.window.Event('error'));
+            assert.equal(ui.get(coverSelector), null);
+            assert.equal(ui.get(labelSelector).textContent, '中奖后自选');
+            ui.close();
+            assert.equal(ui.get(coverSelector), null);
         } finally { ui.dispose(); }
     });
 

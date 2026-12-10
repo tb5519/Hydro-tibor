@@ -102,6 +102,15 @@ describe('student badge choice prizes using actual MongoDB', () => {
         assert.equal(await database.collection('lottery.badgeGrant').countDocuments(), 0);
     });
 
+    it('includes a newly created eligible badge in a pending choice without changing the lottery', async () => {
+        const drawId = await saveChoice();
+        assert.deepEqual((await lottery.getPointLotteryBadgeChoiceOptions(ctx, 10, scope, drawId)).badges.map((item) => item.id), [7, 8]);
+        await database.collection('badge').insertMany([badge(20), badge(21, { automaticSource: 'weekly_rp' })]);
+        assert.deepEqual((await lottery.getPointLotteryBadgeChoiceOptions(ctx, 10, scope, drawId)).badges.map((item) => item.id), [7, 8, 20]);
+        const award = await lottery.claimPointLotteryBadgeChoice(ctx, 10, scope, drawId, 20);
+        assert.equal(award.awardedBadgeId, 20);
+    });
+
     it('consumes a draw once across multiple sessions and adds each subsequent win to the effective expiry', async () => {
         const first = await saveChoice();
         const claims = await Promise.all([7, 8].map((id) => lottery.claimPointLotteryBadgeChoice(ctx, 10, scope, first, id)));

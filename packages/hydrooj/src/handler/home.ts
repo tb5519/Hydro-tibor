@@ -38,7 +38,7 @@ import { getLatestVisiblePinnedContest } from '../lib/pinned_contest';
 import {
     canReceivePointLotteryBadge, claimPointLotteryBadgeChoice,
     ensureGlobalPointLotteryState, expireDuePointLotteryBadgeGrants, expirePointLotteryBadgeGrant,
-    getAvailablePointLotteryPrizes, getPendingPointLotteryBadgeChoices, getPointLotteryBadgeChoiceOptions,
+    getPendingPointLotteryBadgeChoices, getPointLotteryBadgeChoiceOptions, getPointLotteryPrizePool,
     getPointLotteryBadgeScopeQuery, getPointLotteryBadgeStyles, getPointLotteryBadgeValidities,
     getPointLotteryConfig, getPointLotteryPrizesAfterWin, getPointLotteryRecentBadgeValidities,
     getPointLotteryScopeDomainIds, getPointLotteryStoragePrefix,
@@ -519,9 +519,9 @@ export class HomeHandler extends Handler {
         const pointLotteryUser = canDrawPointLottery
             ? await ensureGlobalPointLotteryState(this.user._id)
             : null;
-        const availablePointLotteryPrizes = canDrawPointLottery
-            ? await getAvailablePointLotteryPrizes(this.ctx, this.user._id, pointLotteryConfig, this.domain)
-            : pointLotteryConfig.prizes;
+        const pointLotteryPool = canDrawPointLottery
+            ? await getPointLotteryPrizePool(this.ctx, this.user._id, pointLotteryConfig, this.domain)
+            : { availablePrizes: pointLotteryConfig.prizes, badgeChoiceRestrictions: undefined };
         const pointLotteryPoints = Math.max(0, Math.floor(+pointLotteryUser?.[POINT_LOTTERY_POINTS_FIELD] || 0));
         const pointLotteryTotalPoints = pointLotteryUser?.[POINT_LOTTERY_TOTAL_POINTS_FIELD] === undefined
             ? pointLotteryPoints
@@ -611,7 +611,8 @@ export class HomeHandler extends Handler {
                 badgeChoiceUrl: this.url('point_lottery_badge_choice'),
                 pendingBadgeChoices: await pendingPointLotteryBadgeChoices,
                 prizes: publicPointLotteryPrizes(
-                    pointLotteryConfig.prizes, availablePointLotteryPrizes, pointLotteryBadgeStyles,
+                    pointLotteryConfig.prizes, pointLotteryPool.availablePrizes,
+                    pointLotteryBadgeStyles, pointLotteryPool.badgeChoiceRestrictions,
                 ),
                 badgeStyles: pointLotteryBadgeStyles,
                 announcements: pointLotteryAnnouncements,
@@ -791,7 +792,7 @@ class PointLotteryDrawHandler extends Handler {
             fail('积分抽奖未开启。');
             return;
         }
-        const availablePrizes = await getAvailablePointLotteryPrizes(this.ctx, this.user._id, config, this.domain);
+        const { availablePrizes, badgeChoiceRestrictions } = await getPointLotteryPrizePool(this.ctx, this.user._id, config, this.domain);
         const prize = pickPointLotteryPrize({ ...config, prizes: availablePrizes });
         if (!prize) {
             fail(availablePrizes.length ? '抽奖奖品未配置。' : '可抽奖品已全部抽完。');
@@ -949,6 +950,7 @@ class PointLotteryDrawHandler extends Handler {
                 config.prizes,
                 getPointLotteryPrizesAfterWin(availablePrizes, prize),
                 responseBadgeStyles,
+                badgeChoiceRestrictions,
             ),
             badgeStyles: responseBadgeStyles,
             cost: config.cost,

@@ -31,7 +31,7 @@ try {
 }
 
 const {
-    getAvailablePointLotteryPrizes, getPointLotteryPrizesAfterWin,
+    getPointLotteryPrizePool, getPointLotteryPrizesAfterWin,
     pointLotteryPrizeKey, publicPointLotteryBadgeAwardPrize, publicPointLotteryPrize, publicPointLotteryPrizes,
 } = lottery;
 const normal = (overrides = {}) => ({
@@ -43,6 +43,7 @@ const badge = (overrides = {}) => normal({
     badgeDurationHours: 24, badgeRepeatEffect: 'duration', ...overrides,
 });
 const config = (prizes) => ({ enabled: true, cost: 10, prizes });
+const getAvailablePointLotteryPrizes = async (...args) => (await getPointLotteryPrizePool(...args)).availablePrizes;
 
 function makeContext(logs = []) {
     const queries = [];

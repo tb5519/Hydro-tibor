@@ -44,7 +44,7 @@
       </div>
     </div>
   </header>
-  <div class="point-lottery" data-point-lottery hidden>
+  <div class="point-lottery" data-point-lottery data-point-lottery-choice-cover="{{ assetUrl('/point-lottery/badge-choice.webp') }}" hidden>
     <div class="point-lottery__shade" data-point-lottery-close></div>
     <section class="point-lottery__panel" role="dialog" aria-modal="true" aria-label="积分抽奖">
       <button class="point-lottery__close" type="button" data-point-lottery-close aria-label="关闭">×</button>
@@ -521,6 +521,31 @@
     width: 100%;
     height: 100%;
     object-fit: contain;
+  }
+  .point-lottery__choice-cover {
+    position: relative;
+    align-self: stretch;
+    width: 100%;
+    background: radial-gradient(ellipse at 50% 35%, #fff9e5, #f2deae);
+  }
+  .point-lottery__choice-cover img {
+    position: absolute;
+    inset: 0;
+  }
+  .point-lottery__choice-cover-caption {
+    position: absolute;
+    left: 50%;
+    bottom: 4%;
+    transform: translateX(-50%);
+    padding: .24rem .65rem;
+    border: 1px solid #ddc38e;
+    border-radius: 999px;
+    background: #fff9e9;
+    color: #315448;
+    font-size: .68rem;
+    font-weight: 700;
+    line-height: 1;
+    white-space: nowrap;
   }
   .point-lottery__preview-name {
     margin-top: .62rem;
@@ -1356,8 +1381,8 @@
     return total > 0 ? Math.max(Number(prize.probability) || 0, 0) / total * 100 : 0;
   }
 
-  function probabilityLabel(prize) {
-    var value = prizeProbability(prize);
+  function probabilityLabel(prize, configured) {
+    var value = configured ? 100 * prize.configuredChance : prizeProbability(prize);
     if (value > 0 && value < 0.01) return '<0.01%';
     if (value < 100 && value > 99.99) return '>99.99%';
     return String(Math.round(value * 100) / 100) + '%';
@@ -1396,8 +1421,11 @@
       return '<span class="point-lottery__preview-placeholder">' + prizeBadgeHtml(prize)
         + '<span>' + (result ? '宝藏勋章已点亮' : '勋章样式') + '</span></span>';
     }
+    if (prize && prize.kind === 'badge_choice') {
+      return '<span class="point-lottery__choice-cover" data-point-lottery-choice-placeholder>'
+        + (result ? '' : '<span class="point-lottery__choice-cover-caption">中奖后自选</span>') + '</span>';
+    }
     if (result) return '<span class="point-lottery__result-placeholder">✦</span>';
-    if (prize && prize.kind === 'badge_choice') return '<span class="point-lottery__preview-placeholder"><b>✦</b><span>中奖后自选</span></span>';
     return '<span class="point-lottery__preview-placeholder"><b>' + (prize && prize.kind === 'badge' ? '✦' : '礼')
       + '</b><span>' + (prize && prize.kind === 'badge' ? '专属勋章奖励' : '惊喜好礼') + '</span></span>';
   }
@@ -1409,24 +1437,27 @@
     container.innerHTML = prizeImagePlaceholder(prize, result);
     if (modal.hidden || !prize) return;
     var source = result ? prize.resultImage || prize.image : prize.image;
+    var cover = !source && container.querySelector('[data-point-lottery-choice-placeholder]');
+    if (cover) source = modal.dataset.pointLotteryChoiceCover;
     if (!source) return;
     // Only the currently displayed image is requested. Never await image load
     // or decoding before enabling the dialog, a chest, or showing an award.
     var image = document.createElement('img');
-    image.alt = prize.name || '奖品';
+    image.alt = cover ? '' : prize.name || '奖品';
     image.decoding = 'async';
     image.fetchPriority = 'low';
     image.style.display = 'none';
     image.addEventListener('load', function () {
       if (container.lotteryImageVersion !== version || modal.hidden) return;
       image.style.removeProperty('display');
-      container.replaceChildren(image);
+      if (!cover) container.replaceChildren(image);
     }, { once: true });
     image.addEventListener('error', function () {
       if (container.lotteryImageVersion !== version) return;
       image.remove();
     }, { once: true });
-    container.appendChild(image);
+    if (cover) cover.prepend(image);
+    else container.appendChild(image);
     image.src = source;
   }
 
@@ -1441,7 +1472,7 @@
     previewKindNode.textContent = prize.kind === 'badge_choice' ? '自选勋章' : prize.kind === 'badge' ? '勋章奖励' : '普通奖品';
     var duration = durationLabel(prize);
     previewMetaNode.innerHTML = (duration ? '<b>' + escapeHtml(duration) + '</b>' : '')
-      + '<span>' + (prize.available === false ? unavailablePrizeLabel(prize) : '中奖概率 ' + escapeHtml(probabilityLabel(prize))) + '</span>';
+      + '<span>' + escapeHtml(prize.available === false ? unavailablePrizeLabel(prize) : '中奖概率 ' + probabilityLabel(prize)) + '</span>';
     if (awardedPrize) renderAwardMeta(prize);
     prizePickerNode.querySelectorAll('[data-point-lottery-prize-index]').forEach(function (button) {
       button.setAttribute('aria-pressed', String(Number(button.dataset.pointLotteryPrizeIndex) === index));
@@ -1449,13 +1480,19 @@
   }
 
   function unavailablePrizeLabel(prize) {
-    return prize.kind === 'badge_choice' ? '暂不可抽取' : '已获得 · 不可重复抽取';
+    if (prize.unavailableReason === 'student_only') {
+      return '仅学员可抽' + (Number.isFinite(prize.configuredChance) ? ' · 配置概率 ' + probabilityLabel(prize, true) : '');
+    }
+    if (prize.unavailableReason === 'no_options') return '暂无可选勋章';
+    return '已获得 · 不可重复抽取';
   }
 
   function renderPrizes(awardedPrize) {
     var prizes = pointLottery.prizes || [];
     prizePickerNode.innerHTML = prizes.map(function (prize, index) {
-      var details = [durationLabel(prize), probabilityLabel(prize), prize.available === false ? unavailablePrizeLabel(prize) : ''].filter(Boolean).join(' · ');
+      var availability = prize.available === false ? unavailablePrizeLabel(prize) : '';
+      var probability = prize.kind === 'badge_choice' && availability ? '' : probabilityLabel(prize);
+      var details = [durationLabel(prize), probability, availability].filter(Boolean).join(' · ');
       return '<button class="point-lottery__prize-option" type="button" data-point-lottery-prize-index="' + index
         + '" aria-pressed="false" title="' + escapeHtml(prize.name + ' · ' + details) + '">'
         + '<span class="point-lottery__prize-option-copy">' + prizeBadgeHtml(prize)

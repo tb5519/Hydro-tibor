@@ -651,21 +651,30 @@ export function pointLotteryPrizeKey(prize: Pick<PointLotteryPrize, 'name' | 'im
     return `${prize.name}\n${prize.image || ''}`;
 }
 
+type BadgeChoiceRestriction = 'student_only' | 'no_options';
+
 /** Use the same eligible pool for the draw and the probabilities displayed to its participant. */
-export async function getAvailablePointLotteryPrizes(
+export async function getPointLotteryPrizePool(
     ctx: Context,
     uid: number,
     config: PointLotteryConfig,
     domain?: Pick<DomainDoc, '_id' | 'workspaceId'> | null,
 ) {
-    let prizes = config.prizes;
-    if (prizes.some((prize) => prize.kind === 'badge_choice')) {
-        const choices = await canReceivePointLotteryBadge(ctx, uid, domain) ? await getPointLotteryBadgeChoices(ctx, domain) : [];
-        prizes = prizes.filter((prize) => prize.kind !== 'badge_choice'
-            || choices.some((badge) => !prize.badgeChoiceExcludedIds?.includes(badge.id)));
+    const badgeChoiceRestrictions = new Map<PointLotteryPrize, BadgeChoiceRestriction>();
+    const choicePrizes = config.prizes.filter((prize) => prize.kind === 'badge_choice');
+    if (choicePrizes.length) {
+        const canReceive = await canReceivePointLotteryBadge(ctx, uid, domain);
+        const choices = canReceive ? await getPointLotteryBadgeChoices(ctx, domain) : [];
+        for (const prize of choicePrizes) {
+            if (!canReceive) badgeChoiceRestrictions.set(prize, 'student_only');
+            else if (!choices.some((badge) => !prize.badgeChoiceExcludedIds?.includes(badge.id))) {
+                badgeChoiceRestrictions.set(prize, 'no_options');
+            }
+        }
     }
+    const prizes = badgeChoiceRestrictions.size ? config.prizes.filter((prize) => !badgeChoiceRestrictions.has(prize)) : config.prizes;
     const nonRepeatablePrizes = prizes.filter((prize) => !prize.repeatable);
-    if (!nonRepeatablePrizes.length) return prizes;
+    if (!nonRepeatablePrizes.length) return { availablePrizes: prizes, badgeChoiceRestrictions };
     const pointLotteryScopeDomainIds = await getPointLotteryScopeDomainIds(domain);
     const nonRepeatableKeys = new Set(nonRepeatablePrizes.map(pointLotteryPrizeKey));
     const badgeIds = nonRepeatablePrizes
@@ -686,7 +695,10 @@ export async function getAvailablePointLotteryPrizes(
     const wonKeys = new Set(wonLogs
         .map((log: any) => log.prize && pointLotteryPrizeKey(log.prize))
         .filter((key) => key && nonRepeatableKeys.has(key)));
-    return prizes.filter((prize) => prize.repeatable || !wonKeys.has(pointLotteryPrizeKey(prize)));
+    return {
+        availablePrizes: prizes.filter((prize) => prize.repeatable || !wonKeys.has(pointLotteryPrizeKey(prize))),
+        badgeChoiceRestrictions,
+    };
 }
 
 /** Keep every configured entry in order, including different durations of the same badge. */
@@ -694,12 +706,20 @@ export function publicPointLotteryPrizes(
     prizes: PointLotteryPrize[],
     availablePrizes: PointLotteryPrize[],
     badgeStyles: Record<number, PointLotteryBadgeStyle> = {},
+    badgeChoiceRestrictions?: ReadonlyMap<PointLotteryPrize, BadgeChoiceRestriction>,
 ) {
     const available = new Set(availablePrizes);
-    return prizes.map((prize) => ({
-        ...publicPointLotteryPrize(prize, prize.badgeId ? badgeStyles[prize.badgeId] : undefined),
-        available: available.has(prize),
-    }));
+    const totalWeight = prizes.reduce((total, prize) => total + prize.probability, 0);
+    return prizes.map((prize) => {
+        const restriction = badgeChoiceRestrictions?.get(prize);
+        return {
+            ...publicPointLotteryPrize(prize, prize.badgeId ? badgeStyles[prize.badgeId] : undefined),
+            available: available.has(prize),
+            ...(restriction ? { unavailableReason: restriction } : {}),
+            ...(restriction === 'student_only' && totalWeight > 0
+                ? { configuredChance: prize.probability / totalWeight } : {}),
+        };
+    });
 }
 
 /** Calculate the next pool without a fallible database read after an award has succeeded. */
