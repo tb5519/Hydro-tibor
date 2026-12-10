@@ -18,7 +18,6 @@ const templateEnv = new nunjucks.Environment(null, { autoescape: true });
 templateEnv.addFilter('json', JSON.stringify);
 templateEnv.addFilter('jsesc', (value) => jsesc(value, { isScriptContext: true }));
 templateEnv.addGlobal('url', () => '/point-lottery/draw');
-templateEnv.addGlobal('assetUrl', (url) => url);
 
 const badge = (hours, overrides = {}) => ({
     name: '嫦娥奔月', image: '/moon.png', probability: 10, pointDelta: 0,

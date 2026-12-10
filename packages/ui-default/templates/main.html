@@ -44,7 +44,8 @@
       </div>
     </div>
   </header>
-  <div class="point-lottery" data-point-lottery data-point-lottery-choice-cover="{{ assetUrl('/point-lottery/badge-choice.webp') }}" hidden>
+  {# The packaged cover is served by OneByOne as soon as the release is deployed. #}
+  <div class="point-lottery" data-point-lottery data-point-lottery-choice-cover="/point-lottery/badge-choice.webp" hidden>
     <div class="point-lottery__shade" data-point-lottery-close></div>
     <section class="point-lottery__panel" role="dialog" aria-modal="true" aria-label="积分抽奖">
       <button class="point-lottery__close" type="button" data-point-lottery-close aria-label="关闭">×</button>
