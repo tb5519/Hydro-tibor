@@ -26,6 +26,10 @@ const badge = (hours, overrides = {}) => ({
 const badgeStyles = {
     7: { id: 7, displayName: '☾ 月光小勇士', backgroundColor: '#48348b', fontColor: '#ffe6a3', tooltip: '坚持学习获得的嫦娥奔月勋章' },
 };
+const pendingChoice = { id: '57fcffffffffffffffffffff', name: '自选勋章', badgeDurationHours: 48 };
+const choicePrize = {
+    kind: 'badge_choice', choiceId: pendingChoice.id, name: pendingChoice.name, badgeDurationHours: 48, probability: 10,
+};
 // A real 1 x 1 RGBA PNG with transparent pixels: the UI must preserve its source.
 const fixedNow = '2026-09-14T02:00:00.000Z';
 const fiveDaysLater = '2026-09-19T02:00:00.000Z';
@@ -83,6 +87,74 @@ async function eventually(predicate) {
 }
 
 describe('treasure chest lottery inline UI', () => {
+    it('offers a badge choice after winning and confirms only the selected badge once', async () => {
+        const ui = fixture({ badgeChoiceUrl: '/lottery/badge-choice', prizes: [choicePrize] });
+        try {
+            ui.open();
+            assert.match(ui.get('[data-point-lottery-preview-meta]').textContent, /2 天/);
+            ui.chests[0].click();
+            ui.finish({ prize: choicePrize, prizeIndex: 0, points: 90, pendingBadgeChoices: [pendingChoice] });
+            await eventually(() => !ui.get('[data-point-lottery-choice-prompt]').hidden);
+            assert.equal(ui.window.document.activeElement, ui.get('[data-point-lottery-choose-now]'));
+            ui.get('[data-point-lottery-choose-now]').click();
+            assert.equal(new URL(ui.requests.at(-1).url).searchParams.get('choiceId'), pendingChoice.id);
+            const moon = { ...badgeStyles[7], iconUrl: '/moon-icon.png', image: '/moon.png' };
+            ui.finish({ ok: true, badges: [moon, { id: 8, displayName: '建造者' }], badgeDurationHours: 48 });
+            const confirm = ui.get('[data-point-lottery-choice-confirm]');
+            const option = '[data-point-lottery-choice-grid] input[value="7"]';
+            await eventually(() => !!ui.get(option));
+            assert.equal(confirm.disabled, true);
+            assert.ok(ui.get('[data-point-lottery-choice-grid] img[src="/moon-icon.png"]'));
+            assert.ok(ui.get('[data-point-lottery-choice-option="建造者 "]'));
+            ui.get(option).click();
+            assert.equal(confirm.disabled, false);
+            assert.ok(ui.get('[data-point-lottery-choice-featured] img[src="/moon.png"]'));
+            confirm.click();
+            confirm.click();
+            assert.equal(ui.requests.length, 3);
+            assert.deepEqual(JSON.parse(ui.requests.at(-1).options.body), { choiceId: pendingChoice.id, badgeId: 7 });
+            ui.finish({
+                ok: true, serverNow: fixedNow, pendingBadgeChoices: [],
+                prize: badge(48, {
+                    choiceId: pendingChoice.id, badgeValidity: { status: 'active', expiresAt: fiveDaysLater },
+                    badgeAwardAction: 'extended', badgeDurationAddedHours: 48,
+                }),
+            });
+            await eventually(() => !ui.get('[data-point-lottery-result-validity]').hidden);
+            assert.match(ui.get('[data-point-lottery-result-validity]').textContent.replace(/\s/g, ''), /当前剩余5天/);
+            assert.equal(ui.get('[data-point-lottery-pending]').hidden, true);
+            assert.match(ui.get('[data-point-lottery-wins]').textContent, /嫦娥奔月/);
+        } finally { ui.dispose(); }
+    });
+
+    it('lets a student return to an earlier win even when drawing is disabled and recover from an unavailable choice', async () => {
+        const ui = fixture({ enabled: false, badgeChoiceUrl: '/lottery/badge-choice', pendingBadgeChoices: [pendingChoice] });
+        try {
+            ui.open();
+            assert.equal(ui.chests[0].disabled, true);
+            const pending = ui.get('[data-point-lottery-pending-id]');
+            assert.match(pending.textContent, /2 天/);
+            pending.click();
+            ui.finish({ ok: true, badges: [], badgeDurationHours: 48 });
+            await eventually(() => /没有可选/.test(ui.get('[data-point-lottery-choice-status]').textContent));
+            ui.get('[data-point-lottery-choose-later]').click();
+            assert.equal(ui.window.document.activeElement, pending);
+            ui.close();
+            ui.open();
+            pending.click();
+            ui.finish({ ok: true, badges: [{ ...badgeStyles[7] }], badgeDurationHours: 48 });
+            const option = '[data-point-lottery-choice-grid] input[value="7"]';
+            await eventually(() => !!ui.get(option));
+            ui.get(option).click();
+            ui.get('[data-point-lottery-choice-confirm]').click();
+            ui.finish({ ok: false, error: { message: '该勋章已不能选择。' } });
+            await eventually(() => /已不能选择/.test(ui.get('[data-point-lottery-choice-status]').textContent));
+            ui.get('[data-point-lottery-choice-retry]').click();
+            assert.equal(ui.requests.at(-1).options.method, undefined);
+            assert.equal(new URL(ui.requests.at(-1).url).searchParams.get('choiceId'), pendingChoice.id);
+        } finally { ui.dispose(); }
+    });
+
     it('announces positive points only after the completed lottery result is dismissed', async () => {
         for (const earned of [0, 25]) {
             const ui = fixture();

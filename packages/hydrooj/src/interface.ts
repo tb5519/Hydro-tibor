@@ -424,13 +424,14 @@ export interface DomainDoc extends Record<string, any> {
             pointDelta: number;
             repeatable: boolean;
             broadcast: boolean;
-            kind?: 'normal' | 'badge';
+            kind?: 'normal' | 'badge' | 'badge_choice';
             badgeId?: number;
             /** 0 or omitted means the badge is granted permanently. */
             badgeDurationHours?: number;
             badgeRepeatEffect?: 'duration' | 'upgrade';
             /** State-2 onward badge ids when repeat wins upgrade the effect. */
             badgeUpgradeBadgeIds?: number[];
+            badgeChoiceExcludedIds?: number[];
         }>;
     };
     /** Controls which optional learning entries appear in this domain's top navigation. */

@@ -29,8 +29,8 @@
         <div class="ui-v2-home__hero-actions">
           <a class="button rounded primary" href="{{ url('problem_main') }}">开始刷题</a>
           <a class="button rounded" href="{{ url('online_ide') }}">在线IDE</a>
-          {% if pointLottery.enabled %}
-            <button class="button rounded ui-v2-home__lottery-trigger" type="button" data-point-lottery-open>积分抽奖</button>
+          {% if pointLottery.enabled or pointLottery.pendingBadgeChoices.length %}
+            <button class="button rounded ui-v2-home__lottery-trigger" type="button" data-point-lottery-open>{{ '积分抽奖' if pointLottery.enabled else '领取勋章' }}</button>
           {% endif %}
         </div>
       </div>
@@ -65,6 +65,7 @@
       <div class="point-lottery__status" data-point-lottery-status role="status">
         每次抽奖消耗 <strong data-point-lottery-cost>{{ pointLottery.cost }}</strong> 积分
       </div>
+      <div class="point-lottery__pending" data-point-lottery-pending hidden></div>
       <div class="point-lottery__stage">
         <div class="point-lottery__chest-area">
           <div class="point-lottery__chest-stage" data-point-lottery-chest-stage>
@@ -109,13 +110,39 @@
         </div>
       </div>
       <div class="point-lottery__result" data-point-lottery-result hidden>
-        <div class="point-lottery__result-card" role="dialog" aria-modal="true" aria-label="抽奖结果">
+        <div class="point-lottery__result-card" role="dialog" aria-modal="true" aria-label="抽奖结果" data-point-lottery-result-card>
           <button class="point-lottery__result-close" type="button" data-point-lottery-result-close aria-label="关闭结果">×</button>
-          <p class="point-lottery__result-eyebrow" data-point-lottery-result-eyebrow>中奖结果</p>
-          <div class="point-lottery__result-image" data-point-lottery-result-image></div>
-          <strong class="point-lottery__result-title" data-point-lottery-result-title></strong>
-          <div class="point-lottery__validity" data-point-lottery-result-validity hidden></div>
-          <p class="point-lottery__result-points" data-point-lottery-result-points></p>
+          <div data-point-lottery-award>
+            <p class="point-lottery__result-eyebrow" data-point-lottery-result-eyebrow>中奖结果</p>
+            <div class="point-lottery__result-image" data-point-lottery-result-image></div>
+            <strong class="point-lottery__result-title" data-point-lottery-result-title></strong>
+            <div class="point-lottery__validity" data-point-lottery-result-validity hidden></div>
+            <p class="point-lottery__result-points" data-point-lottery-result-points></p>
+            <div class="point-lottery__choice-prompt" data-point-lottery-choice-prompt hidden>
+              <p data-point-lottery-choice-prompt-duration></p>
+              <button class="point-lottery__claim-primary" type="button" data-point-lottery-choose-now>选择勋章</button>
+            </div>
+          </div>
+          <form class="point-lottery__choice" data-point-lottery-choice hidden>
+            <div class="point-lottery__choice-heading">
+              <div>
+                <h3>挑选你的勋章</h3>
+                <p class="point-lottery__choice-summary" data-point-lottery-choice-summary></p>
+              </div>
+              <div class="point-lottery__choice-featured" data-point-lottery-choice-featured aria-hidden="true"></div>
+            </div>
+            <input type="search" class="point-lottery__choice-search" data-point-lottery-choice-search aria-label="搜索勋章" placeholder="搜索勋章" hidden>
+            <fieldset class="point-lottery__choice-options" data-point-lottery-choice-options>
+              <legend class="point-lottery__sr-only">可选勋章</legend>
+              <div class="point-lottery__choice-grid" data-point-lottery-choice-grid></div>
+            </fieldset>
+            <p class="point-lottery__choice-status" data-point-lottery-choice-status role="status"></p>
+            <div class="point-lottery__choice-actions">
+              <button class="point-lottery__claim-secondary" type="button" data-point-lottery-choice-retry hidden>刷新勋章</button>
+              <button class="point-lottery__claim-secondary" type="button" data-point-lottery-choose-later>稍后再选</button>
+              <button class="point-lottery__claim-primary" type="submit" data-point-lottery-choice-confirm disabled>确认领取</button>
+            </div>
+          </form>
         </div>
       </div>
     </section>
@@ -903,6 +930,138 @@
   .point-lottery__result.is-error .point-lottery__result-title {
     color: #991b1b;
   }
+  .point-lottery__pending {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: .55rem .9rem;
+    margin: 0 0 .9rem;
+    padding: .75rem .9rem;
+    border: 1px solid #e7d6a5;
+    border-radius: 14px;
+    background: #fff7df;
+    color: #654618;
+  }
+  .point-lottery__pending[hidden], .point-lottery__choice-prompt[hidden],
+  .point-lottery__choice [hidden], .point-lottery__choice[hidden] { display: none; }
+  .point-lottery__pending strong { margin-right: auto; font-size: .86rem; }
+  .point-lottery__pending button, .point-lottery__claim-primary, .point-lottery__claim-secondary {
+    padding: .6rem .85rem;
+    border: 1px solid #bad6ca;
+    border-radius: 10px;
+    background: #fff;
+    color: #285c4c;
+    font-size: .85rem;
+    line-height: 1.35;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .point-lottery__pending button { border-color: #e4c988; color: #674714; background: #fffdf6; }
+  .point-lottery__claim-primary { background: #256b56; border-color: #256b56; color: #fff; }
+  .point-lottery__claim-primary:disabled { opacity: .45; cursor: not-allowed; }
+  .point-lottery__result.is-choosing .point-lottery__result-card { width: min(34rem, 100%); }
+  .point-lottery__result.is-choosing .point-lottery__result-close {
+    top: .35rem;
+    right: .35rem;
+    min-width: 2rem;
+    min-height: 2rem;
+    border-radius: 50%;
+  }
+  .point-lottery__choice-prompt { margin-top: .9rem; }
+  .point-lottery__choice-prompt p, .point-lottery__choice-summary, .point-lottery__choice-status {
+    margin: 0 0 .75rem;
+    color: #526d61;
+    font-size: .83rem;
+    line-height: 1.55;
+  }
+  .point-lottery__choice-status { margin: .65rem 0 0; }
+  .point-lottery__choice-status:empty { display: none; }
+  .point-lottery__choice-status.is-error { color: #a52822; }
+  .point-lottery__choice {
+    position: relative;
+    text-align: left;
+    font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  }
+  .point-lottery__choice h3 { color: #164b3a; font-size: 1.4rem; font-weight: 750; line-height: 1.3; margin: 0 0 .35rem; }
+  .point-lottery__choice-heading {
+    display: grid;
+    grid-template-columns: 1fr minmax(3rem, 22%);
+    align-items: center;
+    gap: .75rem;
+    margin-bottom: .7rem;
+    padding: .75rem 1.5rem .75rem .75rem;
+    border-radius: 13px;
+    background: linear-gradient(110deg, #e8f5eb, #fbf0d2);
+  }
+  .point-lottery__choice-heading .point-lottery__choice-summary { margin-bottom: 0; }
+  .point-lottery__choice-featured {
+    display: grid;
+    place-items: center;
+    height: 3.7rem;
+    min-width: 0;
+    color: #895d22;
+    font-size: 2rem;
+  }
+  .point-lottery__choice-featured > img { width: 100%; height: 100%; object-fit: contain; overflow: hidden; }
+  .point-lottery__choice-featured .point-lottery__preview-placeholder { width: 100%; }
+  .point-lottery__choice-featured .point-lottery__preview-placeholder > :last-child:not(:first-child) { display: none; }
+  .point-lottery__choice input.point-lottery__choice-search {
+    box-sizing: border-box;
+    width: 100%;
+    margin-bottom: .65rem;
+    padding: .53rem .7rem;
+    background: #fff;
+    border: 1px solid #c5dbc9;
+    border-radius: 9px;
+  }
+  .point-lottery__choice-options, .point-lottery__choice-grid { margin: 0; padding: 0; border: 0; min-width: 0; }
+  .point-lottery__choice-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(9rem, 100%), 1fr));
+    gap: .5rem;
+    max-height: min(16rem, 38dvh);
+    overflow: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: #b1c8bb transparent;
+    padding: .25rem;
+  }
+  .point-lottery__choice-option {
+    display: grid;
+    place-items: center;
+    min-width: 0;
+    min-height: 3.25rem;
+    padding: .5rem .55rem;
+    border: 1px solid #dae7dc;
+    border-radius: 10px;
+    background: linear-gradient(145deg, #fffef8, #f3faf4);
+    cursor: pointer;
+    text-align: center;
+  }
+  @media (hover: hover) {
+    .point-lottery__choice-option:hover { border-color: #8db6a2; }
+  }
+  .point-lottery__choice-option:has(:checked) {
+    border-color: #418467;
+    background: #dff2e7;
+    box-shadow: inset 0 0 0 1px #418467;
+  }
+  .point-lottery__choice-option:has(:focus-visible), .point-lottery__pending button:focus-visible,
+  .point-lottery__choice button:focus-visible, .point-lottery__choice-search:focus-visible,
+  .point-lottery__choice-prompt button:focus-visible {
+    outline: 2px solid #32735a;
+    outline-offset: 2px;
+  }
+  .point-lottery__choice-option .point-lottery__badge { max-width: 100%; }
+  .point-lottery__sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  .point-lottery__choice-actions { display: flex; justify-content: flex-end; gap: .45rem; flex-wrap: wrap; margin-top: .85rem; }
   @media (max-width: 48em) {
     .point-lottery__stage { grid-template-columns: 1fr; gap: 1.2rem; }
     .point-lottery__chest-stage { padding: 1.8rem 1.2rem; }
@@ -1015,14 +1174,33 @@
   var previewMetaNode = modal.querySelector('[data-point-lottery-preview-meta]');
   var prizePickerNode = modal.querySelector('[data-point-lottery-prize-picker]');
   var winsNode = modal.querySelector('[data-point-lottery-wins]');
+  var pendingChoicesNode = modal.querySelector('[data-point-lottery-pending]');
   var resultNode = modal.querySelector('[data-point-lottery-result]');
+  var resultCard = modal.querySelector('[data-point-lottery-result-card]');
   var resultCloseButton = modal.querySelector('[data-point-lottery-result-close]');
   var resultEyebrowNode = modal.querySelector('[data-point-lottery-result-eyebrow]');
   var resultImageNode = modal.querySelector('[data-point-lottery-result-image]');
   var resultTitleNode = modal.querySelector('[data-point-lottery-result-title]');
   var resultPointsNode = modal.querySelector('[data-point-lottery-result-points]');
   var resultValidityNode = modal.querySelector('[data-point-lottery-result-validity]');
+  var awardNode = modal.querySelector('[data-point-lottery-award]');
+  var choicePrompt = modal.querySelector('[data-point-lottery-choice-prompt]');
+  var choicePromptDuration = modal.querySelector('[data-point-lottery-choice-prompt-duration]');
+  var chooseNowButton = modal.querySelector('[data-point-lottery-choose-now]');
+  var choiceForm = modal.querySelector('[data-point-lottery-choice]');
+  var choiceSummary = modal.querySelector('[data-point-lottery-choice-summary]');
+  var choiceFeatured = modal.querySelector('[data-point-lottery-choice-featured]');
+  var choiceSearch = modal.querySelector('[data-point-lottery-choice-search]');
+  var choiceOptions = modal.querySelector('[data-point-lottery-choice-options]');
+  var choiceGrid = modal.querySelector('[data-point-lottery-choice-grid]');
+  var choiceStatus = modal.querySelector('[data-point-lottery-choice-status]');
+  var choiceRetry = modal.querySelector('[data-point-lottery-choice-retry]');
+  var choiceLater = modal.querySelector('[data-point-lottery-choose-later]');
+  var choiceConfirm = modal.querySelector('[data-point-lottery-choice-confirm]');
   var drawUrl = {{ url('point_lottery_draw')|json|safe }};
+  var choiceView = null;
+  var savingChoices = new Set();
+  var completedChoices = new Set();
   var selectedPrizeIndex = 0;
   var drawInProgress = false;
   var activeChest = null;
@@ -1059,7 +1237,7 @@
   }
 
   function durationLabel(prize) {
-    if (!prize || prize.kind !== 'badge' || prize.badgeDurationHours == null) return '';
+    if (!prize || !['badge', 'badge_choice'].includes(prize.kind) || prize.badgeDurationHours == null) return '';
     var hours = Number(prize.badgeDurationHours);
     if (!Number.isFinite(hours) || hours < 0) return '';
     return hours ? timeLengthLabel(hours * 60) : '永久';
@@ -1155,7 +1333,7 @@
     return prize && prize.kind === 'badge' && (prize.badgeStyle || (pointLottery.badgeStyles || {})[prize.awardedBadgeId || prize.badgeId]);
   }
 
-  function prizeBadgeHtml(prize) {
+  function prizeBadgeHtml(prize, lazy) {
     var badge = prizeBadgeStyle(prize);
     if (!badge) return '<span class="point-lottery__prize-option-name">' + escapeHtml(prize && prize.name) + '</span>';
     var safeColor = function (value, fallback) {
@@ -1163,7 +1341,8 @@
     };
     var label = escapeHtml(badge.displayName);
     var icon = typeof badge.iconUrl === 'string' && (/^\/(?!\/)/.test(badge.iconUrl) || /^https?:\/\//i.test(badge.iconUrl)) ? badge.iconUrl : '';
-    var content = icon ? '<span data-badge-icon-fallback aria-hidden="true">' + label + '</span><img data-badge-icon src="' + escapeHtml(icon) + '" alt="' + label + '" loading="eager" fetchpriority="high" decoding="async" hidden>' : label;
+    var priority = lazy ? 'loading="lazy" fetchpriority="low"' : 'loading="eager" fetchpriority="high"';
+    var content = icon ? '<span data-badge-icon-fallback aria-hidden="true">' + label + '</span><img data-badge-icon src="' + escapeHtml(icon) + '" alt="' + label + '" ' + priority + ' decoding="async" hidden>' : label;
     return '<span' + (icon ? ' data-badge-icon-state="loading" aria-busy="true" aria-label="' + label + '"' : '') + ' class="user-profile-badge v-center user-profile-badge--custom point-lottery__badge" style="background-color:' + safeColor(badge.backgroundColor, '#e5edf5')
       + ';color:' + safeColor(badge.fontColor, '#1f2937') + '" title="' + escapeHtml(badge.tooltip || badge.displayName)
       + '">' + content + '</span>';
@@ -1175,6 +1354,7 @@
         + '<span>' + (result ? '宝藏勋章已点亮' : '勋章样式') + '</span></span>';
     }
     if (result) return '<span class="point-lottery__result-placeholder">✦</span>';
+    if (prize && prize.kind === 'badge_choice') return '<span class="point-lottery__preview-placeholder"><b>✦</b><span>中奖后自选</span></span>';
     return '<span class="point-lottery__preview-placeholder"><b>' + (prize && prize.kind === 'badge' ? '✦' : '礼')
       + '</b><span>' + (prize && prize.kind === 'badge' ? '专属勋章奖励' : '惊喜好礼') + '</span></span>';
   }
@@ -1215,20 +1395,24 @@
     previewIsAward = !!awardedPrize;
     renderPrizeImage(previewImageNode, prize);
     previewNameNode.textContent = prize.name;
-    previewKindNode.textContent = prize.kind === 'badge' ? '勋章奖励' : '普通奖品';
+    previewKindNode.textContent = prize.kind === 'badge_choice' ? '自选勋章' : prize.kind === 'badge' ? '勋章奖励' : '普通奖品';
     var duration = durationLabel(prize);
     previewMetaNode.innerHTML = (duration ? '<b>' + escapeHtml(duration) + '</b>' : '')
-      + '<span>' + (prize.available === false ? '已获得 · 不可重复抽取' : '中奖概率 ' + escapeHtml(probabilityLabel(prize))) + '</span>';
+      + '<span>' + (prize.available === false ? unavailablePrizeLabel(prize) : '中奖概率 ' + escapeHtml(probabilityLabel(prize))) + '</span>';
     if (awardedPrize) renderAwardMeta(prize);
     prizePickerNode.querySelectorAll('[data-point-lottery-prize-index]').forEach(function (button) {
       button.setAttribute('aria-pressed', String(Number(button.dataset.pointLotteryPrizeIndex) === index));
     });
   }
 
+  function unavailablePrizeLabel(prize) {
+    return prize.kind === 'badge_choice' ? '暂不可抽取' : '已获得 · 不可重复抽取';
+  }
+
   function renderPrizes(awardedPrize) {
     var prizes = pointLottery.prizes || [];
     prizePickerNode.innerHTML = prizes.map(function (prize, index) {
-      var details = [durationLabel(prize), probabilityLabel(prize), prize.available === false ? '已获得' : ''].filter(Boolean).join(' · ');
+      var details = [durationLabel(prize), probabilityLabel(prize), prize.available === false ? unavailablePrizeLabel(prize) : ''].filter(Boolean).join(' · ');
       return '<button class="point-lottery__prize-option" type="button" data-point-lottery-prize-index="' + index
         + '" aria-pressed="false" title="' + escapeHtml(prize.name + ' · ' + details) + '">'
         + '<span class="point-lottery__prize-option-copy">' + prizeBadgeHtml(prize)
@@ -1246,7 +1430,9 @@
   }
 
   function renderWins() {
-    var wins = (pointLottery.recentWins || []).filter(isVisibleWinPrize);
+    var wins = (pointLottery.recentWins || []).filter(function (prize) {
+      return prize.kind !== 'badge_choice' && isVisibleWinPrize(prize);
+    });
     pointLottery.recentWins = wins;
     winsNode.innerHTML = '<div class="point-lottery__wins-title"><span>我的宝藏收藏</span><small>最近获得</small></div>'
       + (wins.length ? '<div class="point-lottery__win-list">' + wins.map(function (prize, index) {
@@ -1255,6 +1441,211 @@
           + '<span aria-hidden="true">✦</span>'
           + '</span><span class="point-lottery__win-name">' + escapeHtml(shortText(prize.name, 6)) + '</span></button>';
       }).join('') + '</div>' : '<div class="point-lottery__wins-empty">你的勋章收藏，从这里开始。</div>');
+  }
+
+  function pendingChoice(id) {
+    return (pointLottery.pendingBadgeChoices || []).find(function (choice) { return choice.id === id; });
+  }
+
+  function updatePendingChoices(data) {
+    if (Array.isArray(data.pendingBadgeChoices)) {
+      pointLottery.pendingBadgeChoices = data.pendingBadgeChoices.filter(function (choice) { return !completedChoices.has(choice.id); });
+    }
+    var prize = data.prize;
+    if (prize && prize.kind === 'badge_choice' && prize.choiceId && !pendingChoice(prize.choiceId)) {
+      pointLottery.pendingBadgeChoices = [{ id: prize.choiceId, name: prize.name, badgeDurationHours: prize.badgeDurationHours }]
+        .concat(pointLottery.pendingBadgeChoices || []);
+    }
+    renderPendingChoices();
+  }
+
+  function renderPendingChoices() {
+    var choices = pointLottery.pendingBadgeChoices || [];
+    pendingChoicesNode.hidden = !choices.length;
+    pendingChoicesNode.innerHTML = choices.length ? '<strong>待领取勋章 · ' + choices.length + ' 份</strong>'
+      + choices.map(function (choice) {
+        var duration = durationLabel({ kind: 'badge_choice', badgeDurationHours: choice.badgeDurationHours });
+        var label = '选勋章' + (duration ? ' · ' + duration : '');
+        return '<button type="button" data-point-lottery-pending-id="' + escapeHtml(choice.id)
+          + '" title="' + escapeHtml(choice.name || label) + '">' + escapeHtml(label) + '</button>';
+      }).join('') : '';
+  }
+
+  function choiceRequest(choiceId, badgeId) {
+    var url = new URL(pointLottery.badgeChoiceUrl, location.href);
+    var headers = { Accept: 'application/json' };
+    var options = { credentials: 'same-origin', cache: 'no-store', headers: headers };
+    if (badgeId === undefined) url.searchParams.set('choiceId', choiceId);
+    else {
+      headers['Content-Type'] = 'application/json';
+      options.method = 'POST';
+      options.body = JSON.stringify({ choiceId: choiceId, badgeId: badgeId });
+    }
+    return fetch(url.href, options).catch(function () {
+      throw new Error('连接暂时中断，请重试。');
+    }).then(function (response) {
+      return response.json().catch(function () {
+        throw new Error('暂时无法获取领奖信息，请重试。');
+      }).then(function (data) {
+        if (!response.ok || data.error || data.ok === false) throw new Error(data.error && data.error.message);
+        return data;
+      });
+    });
+  }
+
+  function setChoiceStatus(message, error) {
+    choiceStatus.textContent = message;
+    choiceStatus.classList.toggle('is-error', !!error);
+  }
+
+  function describeChoice(hours) {
+    var duration = durationLabel({ kind: 'badge_choice', badgeDurationHours: hours });
+    if (!duration) return '请选择一枚勋章，确认后领取。';
+    if (duration === '永久') return '自选一枚，领取后永久有效。';
+    return '领取后获得 ' + duration + ' 有效期。已有同款仍有效时，这次时长会接着累加。';
+  }
+
+  function syncChoiceForm() {
+    if (!choiceView) return;
+    var saving = savingChoices.has(choiceView.id);
+    choiceOptions.disabled = saving || choiceView.loading;
+    choiceSearch.disabled = saving;
+    choiceConfirm.disabled = saving || choiceView.loading || !choiceGrid.querySelector('input:checked:not(:disabled)');
+    choiceConfirm.textContent = saving ? '领取中…' : '确认领取';
+    choiceForm.setAttribute('aria-busy', String(saving || choiceView.loading));
+  }
+
+  function previewChosenBadge() {
+    var input = choiceGrid.querySelector('input:checked');
+    var badge = input && choiceView?.badges?.find(function (item) { return item.id === Number(input.value); });
+    if (badge) renderPrizeImage(choiceFeatured, { kind: 'badge', name: badge.displayName, badgeStyle: badge, image: badge.image });
+    else {
+      choiceFeatured.lotteryImageVersion = (choiceFeatured.lotteryImageVersion || 0) + 1;
+      choiceFeatured.textContent = '✧';
+    }
+    syncChoiceForm();
+  }
+
+  function filterChoiceOptions() {
+    var token = choiceSearch.value.trim().toLowerCase();
+    var visible = 0;
+    choiceGrid.querySelectorAll('[data-point-lottery-choice-option]').forEach(function (option) {
+      option.hidden = !option.dataset.pointLotteryChoiceOption.toLowerCase().includes(token);
+      var input = option.querySelector('input');
+      input.disabled = option.hidden;
+      if (option.hidden) input.checked = false;
+      else visible++;
+    });
+    if (choiceView && choiceView.hasOptions) setChoiceStatus(visible ? '' : '没有找到匹配的勋章。');
+    previewChosenBadge();
+  }
+
+  function loadChoiceOptions() {
+    var view = choiceView;
+    if (!view) return;
+    view.loading = true;
+    view.hasOptions = false;
+    choiceRetry.hidden = true;
+    choiceSearch.hidden = true;
+    choiceSearch.value = '';
+    choiceGrid.innerHTML = '';
+    setChoiceStatus('正在载入可选勋章…');
+    previewChosenBadge();
+    choiceRequest(view.id).then(function (data) {
+      if (choiceView !== view) return;
+      choiceSummary.textContent = describeChoice(data.badgeDurationHours ?? view.hours);
+      var badges = (data.badges || []).filter(function (badge) {
+        return Number.isSafeInteger(badge.id) && badge.id > 0 && badge.displayName;
+      });
+      view.badges = badges;
+      view.hasOptions = !!badges.length;
+      choiceSearch.hidden = badges.length < 7;
+      choiceGrid.innerHTML = badges.map(function (badge) {
+        return '<label class="point-lottery__choice-option" data-point-lottery-choice-option="'
+          + escapeHtml(badge.displayName + ' ' + (badge.tooltip || '')) + '"><input class="point-lottery__sr-only" type="radio"'
+          + ' name="lottery-choice-badge" value="' + badge.id + '" aria-label="' + escapeHtml(badge.displayName)
+          + '">' + prizeBadgeHtml({ kind: 'badge', badgeStyle: badge }, true) + '</label>';
+      }).join('');
+      setChoiceStatus(badges.length ? '' : '暂时没有可选的勋章，这份奖励仍会保留。');
+      choiceRetry.hidden = !!badges.length;
+    }).catch(function (error) {
+      if (choiceView !== view) return;
+      setChoiceStatus(error.message || '暂时无法加载勋章，请重试。', true);
+      choiceRetry.hidden = false;
+    }).finally(function () {
+      view.loading = false;
+      if (choiceView === view) syncChoiceForm();
+    });
+  }
+
+  function showChoice(choice) {
+    if (!choice || !choice.id || !pointLottery.badgeChoiceUrl || modal.hidden) return;
+    choiceView = { id: choice.id, hours: choice.badgeDurationHours, hasOptions: false, loading: false };
+    resultNode.hidden = false;
+    resultNode.classList.remove('is-error');
+    resultNode.classList.add('is-choosing');
+    resultCard.setAttribute('aria-label', '选择勋章');
+    resultCloseButton.setAttribute('aria-label', '关闭选择勋章');
+    awardNode.hidden = true;
+    choiceForm.hidden = false;
+    choiceSummary.textContent = describeChoice(choice.badgeDurationHours);
+    resultCloseButton.focus({ preventScroll: true });
+    loadChoiceOptions();
+  }
+
+  function clearChoiceView() {
+    choiceView = null;
+    resultNode.classList.remove('is-choosing');
+    resultCard.setAttribute('aria-label', '抽奖结果');
+    resultCloseButton.setAttribute('aria-label', '关闭结果');
+    awardNode.hidden = false;
+    choiceForm.hidden = true;
+    choiceGrid.innerHTML = '';
+    previewChosenBadge();
+  }
+
+  function receiveChosenBadge(data, view) {
+    var prize = data.prize;
+    if (!prize || prize.kind !== 'badge') throw new Error('暂时无法确认领取结果，请重试。');
+    completedChoices.add(view.id);
+    pointLottery.pendingBadgeChoices = (pointLottery.pendingBadgeChoices || []).filter(function (choice) {
+      return !completedChoices.has(choice.id);
+    });
+    pointLottery.recentWins = [prize].concat((pointLottery.recentWins || []).filter(function (win) {
+      return win.choiceId !== view.id;
+    })).slice(0, 6);
+    if (Number.isFinite(data.points)) pointLottery.points = data.points;
+    if (Array.isArray(data.prizes)) pointLottery.prizes = data.prizes;
+    if (data.badgeStyles) pointLottery.badgeStyles = Object.assign({}, pointLottery.badgeStyles || {}, data.badgeStyles);
+    syncServerClock(data.serverNow);
+    refreshBadgeValidities(data.badgeValidities);
+    updatePendingChoices(data);
+    renderWins();
+    syncState();
+    if (choiceView && choiceView.id === view.id && !modal.hidden) {
+      renderPrizes(prize);
+      showResult(prize, pointLottery.points);
+    }
+  }
+
+  function claimSelectedBadge(event) {
+    event.preventDefault();
+    var view = choiceView;
+    var input = choiceGrid.querySelector('input:checked:not(:disabled)');
+    if (!view || !input || view.loading || savingChoices.has(view.id)) return;
+    savingChoices.add(view.id);
+    setChoiceStatus('');
+    syncChoiceForm();
+    choiceRequest(view.id, Number(input.value)).then(function (data) {
+      receiveChosenBadge(data, view);
+    }).catch(function (error) {
+      if (!choiceView || choiceView.id !== view.id) return;
+      setChoiceStatus(error.message || '暂时无法领取，请重试。', true);
+      choiceRetry.hidden = false;
+    }).finally(function () {
+      savingChoices.delete(view.id);
+      if (choiceView && choiceView.id === view.id) syncChoiceForm();
+    });
   }
 
   function stopAnnouncements() {
@@ -1321,20 +1712,33 @@
   }
 
   function hideResult(announce) {
+    var choiceId = choiceView?.id || resultPrize?.choiceId;
     resultNode.hidden = true;
+    clearChoiceView();
     resultImageNode.lotteryImageVersion = (resultImageNode.lotteryImageVersion || 0) + 1;
     resultImageNode.querySelectorAll('img').forEach(function (image) { image.removeAttribute('src'); });
     resultImageNode.innerHTML = '';
     if (!drawInProgress) resetChests();
-    if (!modal.hidden && activeChest && !activeChest.disabled) activeChest.focus({ preventScroll: true });
+    if (!modal.hidden) {
+      var pendingButton = Array.from(pendingChoicesNode.querySelectorAll('button')).find(function (button) {
+        return button.dataset.pointLotteryPendingId === choiceId;
+      });
+      if (pendingButton) pendingButton.focus({ preventScroll: true });
+      else if (activeChest && !activeChest.disabled) activeChest.focus({ preventScroll: true });
+      else if (choiceId) modal.querySelector('.point-lottery__close').focus({ preventScroll: true });
+    }
     if (announce !== false) announceEarnedPoints();
   }
 
   function showResult(prize, points, error) {
+    clearChoiceView();
     resultPrize = prize;
     resultError = error || '';
+    var needsChoice = !error && prize.kind === 'badge_choice' && prize.choiceId && pointLottery.badgeChoiceUrl;
+    choicePrompt.hidden = !needsChoice;
+    choicePromptDuration.textContent = needsChoice ? describeChoice(prize.badgeDurationHours) : '';
     resultNode.classList.toggle('is-error', !!error);
-    resultEyebrowNode.textContent = error ? '抽奖失败' : isVisibleWinPrize(prize)
+    resultEyebrowNode.textContent = error ? '抽奖失败' : needsChoice ? '获得自选勋章机会' : isVisibleWinPrize(prize)
       ? (prize.kind === 'badge' ? '宝箱开启！发现闪亮勋章' : '恭喜获得') : '本次结果';
     if (error) resultImageNode.innerHTML = '<span class="point-lottery__result-placeholder">!</span>';
     else renderPrizeImage(resultImageNode, prize, true);
@@ -1343,7 +1747,7 @@
     resultPointsNode.textContent = error ? '' : '当前积分：' + points;
     resultNode.hidden = false;
     if (!modal.hidden) {
-      resultCloseButton.focus({ preventScroll: true });
+      (needsChoice ? chooseNowButton : resultCloseButton).focus({ preventScroll: true });
       playLotterySound(!error && isVisibleWinPrize(prize));
     }
   }
@@ -1404,7 +1808,8 @@
       if (Array.isArray(data.prizes)) pointLottery.prizes = data.prizes;
       if (data.badgeStyles) pointLottery.badgeStyles = Object.assign({}, pointLottery.badgeStyles || {}, data.badgeStyles);
       if (Number.isInteger(data.prizeIndex)) selectedPrizeIndex = data.prizeIndex;
-      if (isVisibleWinPrize(data.prize)) {
+      updatePendingChoices(data);
+      if (data.prize.kind !== 'badge_choice' && isVisibleWinPrize(data.prize)) {
         pointLottery.recentWins = [data.prize].concat(pointLottery.recentWins || []).slice(0, 6);
         if (data.prize.broadcast !== false) {
           pointLottery.announcements = [{ winner: '你', prize: data.prize.name }].concat(pointLottery.announcements || []).slice(0, 10);
@@ -1412,7 +1817,7 @@
         }
       }
       refreshBadgeValidities(data.badgeValidities);
-      renderPrizes(data.prize);
+      renderPrizes(data.prize.kind === 'badge_choice' ? undefined : data.prize);
       renderWins();
       syncState();
       return revealChest(chest).then(function () {
@@ -1491,6 +1896,19 @@
     renderAwardMeta(prize);
     prizePickerNode.querySelectorAll('button').forEach(function (item) { item.setAttribute('aria-pressed', 'false'); });
   });
+  pendingChoicesNode.addEventListener('click', function (ev) {
+    var button = ev.target.closest('[data-point-lottery-pending-id]');
+    if (button) showChoice(pendingChoice(button.dataset.pointLotteryPendingId));
+  });
+  chooseNowButton.addEventListener('click', function () {
+    var id = resultPrize?.choiceId;
+    if (id) showChoice(pendingChoice(id) || { id: id, badgeDurationHours: resultPrize.badgeDurationHours });
+  });
+  choiceSearch.addEventListener('input', filterChoiceOptions);
+  choiceGrid.addEventListener('change', previewChosenBadge);
+  choiceRetry.addEventListener('click', loadChoiceOptions);
+  choiceLater.addEventListener('click', hideResult);
+  choiceForm.addEventListener('submit', claimSelectedBadge);
   if (openButton) openButton.addEventListener('click', openModal);
   closeButtons.forEach(function (button) { button.addEventListener('click', closeModal); });
   resultCloseButton.addEventListener('click', hideResult);
@@ -1503,7 +1921,7 @@
     }
     if (ev.key !== 'Tab') return;
     var container = resultNode.hidden ? modal : resultNode;
-    var buttons = Array.from(container.querySelectorAll('button:not([disabled]), a[href], [tabindex="0"]'))
+    var buttons = Array.from(container.querySelectorAll('button:not([disabled]), a[href], input:not(:disabled), [tabindex="0"]'))
       .filter(function (button) { return button.getClientRects().length; });
     if (!buttons.length) return;
     var first = buttons[0];
@@ -1517,6 +1935,7 @@
 
   renderPrizes();
   renderWins();
+  renderPendingChoices();
   syncState();
 }());
 </script>

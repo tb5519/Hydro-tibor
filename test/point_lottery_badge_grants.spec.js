@@ -69,6 +69,75 @@ after(async () => {
     await server?.stop();
 });
 
+describe('student badge choice prizes using actual MongoDB', () => {
+    const scope = { _id: 'system' };
+    const modernScope = { _id: 'teacher-bank', workspaceId: 'teacher-team' };
+    const saveChoice = async (extra = {}) => {
+        const _id = new ObjectId();
+        await database.collection('lottery.draw').insertOne({
+            _id, uid: 10, domainId: scope._id, createdAt: new Date(),
+            prize: { ...prize({ kind: 'badge_choice', badgeId: undefined, name: '任选' }), choiceId: _id.toHexString() },
+            badgeChoice: { durationHours: 24, excludedIds: [9] },
+            ...extra,
+        });
+        return _id;
+    };
+
+    it('returns only eligible scoped artwork and rejects another account or a reserved badge', async () => {
+        await database.collection('badge').insertMany([
+            badge(12, { title: '最强王者' }),
+            badge(13, { automaticSource: 'weekly_ac' }),
+            badge(14, { domainId: modernScope._id }),
+        ]);
+        await database.collection('badge').updateOne({ _id: 8 }, { $set: { acImagePath: 'badge/example/ac-image/a.png' } });
+        const drawId = await saveChoice();
+        const options = await lottery.getPointLotteryBadgeChoiceOptions(ctx, 10, scope, drawId);
+        assert.deepEqual(options.badges.map((item) => item.id), [7, 8]);
+        assert.equal(options.badges[1].acImagePath, undefined);
+        assert.equal(await lottery.getPointLotteryBadgeChoiceOptions(ctx, 11, scope, drawId), null);
+        for (const [uid, domain, badgeId] of [[11, scope, 7], [10, modernScope, 14], [10, scope, 9], [10, scope, 12], [10, scope, 13]]) {
+            // eslint-disable-next-line no-await-in-loop
+            assert.equal(await lottery.claimPointLotteryBadgeChoice(ctx, uid, domain, drawId, badgeId), null);
+        }
+        assert.equal(await database.collection('lottery.badgeGrant').countDocuments(), 0);
+    });
+
+    it('consumes a draw once across multiple sessions and adds each subsequent win to the effective expiry', async () => {
+        const first = await saveChoice();
+        const claims = await Promise.all([7, 8].map((id) => lottery.claimPointLotteryBadgeChoice(ctx, 10, scope, first, id)));
+        const [claim] = claims.filter(Boolean);
+        const id = claim.awardedBadgeId;
+        assert.equal(claims.filter(Boolean).length, 1);
+        assert.deepEqual(await lottery.claimPointLotteryBadgeChoice(ctx, 10, scope, first, id), claim);
+        const second = await saveChoice();
+        const next = await lottery.claimPointLotteryBadgeChoice(ctx, 10, scope, second, id);
+        assert.equal(Date.parse(next.badgeValidity.expiresAt) - Date.parse(claim.badgeValidity.expiresAt), 24 * 60 * 60 * 1000);
+        assert.equal(next.prize.badgeAwardAction, 'extended');
+        assert.equal(await database.collection('lottery.badgeGrant').countDocuments(), 2);
+        assert.deepEqual(await lottery.getPendingPointLotteryBadgeChoices(ctx, 10, scope), []);
+    });
+
+    it('finishes a partially saved redemption without permitting a different medal or adding the duration twice', async () => {
+        const drawId = await saveChoice();
+        const faulty = {
+            ...ctx,
+            db: { collection: (name) => (name === 'lottery.draw' ? {
+                findOne: (...args) => proxy.collection(name).findOne(...args),
+                updateOne: async () => { throw new Error('history write interrupted'); },
+            } : proxy.collection(name)) },
+        };
+        await assert.rejects(lottery.claimPointLotteryBadgeChoice(faulty, 10, scope, drawId, 7), /history write interrupted/);
+        const [pending] = await lottery.getPendingPointLotteryBadgeChoices(ctx, 10, scope);
+        assert.equal(pending.id, drawId.toHexString());
+        assert.deepEqual((await lottery.getPointLotteryBadgeChoiceOptions(ctx, 10, scope, drawId)).badges.map((item) => item.id), [7]);
+        assert.equal(await lottery.claimPointLotteryBadgeChoice(ctx, 10, scope, drawId, 8), null);
+        const restored = await lottery.claimPointLotteryBadgeChoice(ctx, 10, scope, drawId, 7);
+        const [saved] = await grants();
+        assert.equal((await grants()).length, 1);
+        assert.equal(restored.badgeValidity.expiresAt, saved.expiresAt.toISOString());
+    });
+});
+
 describe('automatic lottery badge entitlements using actual MongoDB', () => {
     it('records permanent wins separately from manual assignments', async () => {
         const result = await grant({ badgeDurationHours: 0 });

@@ -199,6 +199,61 @@ describe('lottery management page organization', () => {
         assert.match(clearForm.getAttribute('onsubmit'), /return confirm/);
     });
 
+    it('saves self-selected badge durations and exclusions, and preserves choice records', (t) => {
+        const choice = {
+            kind: 'badge_choice', name: '自选勋章', badgeDurationHours: 48, badgeChoiceExcludedIds: [7],
+            probability: 1, repeatable: true,
+        };
+        const h = fixture({
+            config: { enabled: true, cost: 10, prizes: [choice] },
+            prizeSlots: [choice],
+            lotteryBadges: [
+                { _id: 7, short: '月光', title: '月光勋章' },
+                { _id: 8, short: '晨星', title: '晨星勋章' },
+                { _id: 9, short: '最强王者', automaticBadge: true },
+                { _id: 10, short: '暗影骑士', automaticBadge: true },
+            ],
+            logRows: [
+                { drawId: 'choice-pending', udoc: { uname: 'learner' }, prize: choice },
+                { drawId: 'choice-awarded', udoc: { uname: 'learner' }, prize: choice,
+                    badgeChoice: { awardedBadgeId: 8, prize: { name: '晨星勋章' } } },
+            ],
+        });
+        t.after(h.close);
+        const existing = h.rows()[0];
+        const original = new h.dom.window.FormData(h.form);
+        assert.equal(original.get('prize0Kind'), 'badge_choice');
+        assert.deepEqual(original.getAll('prize0BadgeDurationHours'), ['48']);
+        assert.deepEqual(JSON.parse(original.get('prize0BadgeChoiceExcludedIds')), [7]);
+        assert.deepEqual([...existing.querySelectorAll('[data-lottery-choice-excluded]')].map((box) => box.value), ['7', '8']);
+        assert.match(existing.querySelector('[data-lottery-choice-exclusions]').textContent, /最强王者、暗影骑士为自动分配，已排除/);
+        assert.equal(existing.querySelector('[data-lottery-badge-id]').disabled, true);
+        assert.equal(existing.querySelector('[data-lottery-image-file]').disabled, true);
+        const records = h.doc.getElementById('lottery-records');
+        const logLines = [...records.querySelectorAll('tbody tr')].map((row) => row.textContent);
+        assert.match(logLines[0], /待学员选择/);
+        assert.match(logLines[1], /晨星勋章/);
+        assert.equal(records.querySelector('[name="operation"][value="delete_draw"], [data-lottery-edit-toggle]'), null);
+
+        h.doc.querySelector('[data-lottery-add]').click();
+        const added = h.rows()[1];
+        const kind = added.querySelector('[data-lottery-kind]');
+        kind.value = 'badge_choice';
+        kind.dispatchEvent(new h.dom.window.Event('change', { bubbles: true }));
+        assert.equal(added.querySelector('[data-lottery-choice-duration]').value, '24');
+        added.querySelector('[data-field="Probability"]').value = '1';
+        const [moon, star] = added.querySelectorAll('[data-lottery-choice-excluded]');
+        moon.click();
+        star.click();
+        assert.equal(added.querySelector('[data-lottery-choice-duration]').validity.customError, true);
+        moon.click();
+        assert.equal(added.querySelector('[data-lottery-choice-duration]').validity.customError, false);
+        h.rows()[0].querySelector('[data-lottery-remove]').click();
+        const renumbered = new h.dom.window.FormData(h.form);
+        assert.deepEqual(renumbered.getAll('prize0BadgeDurationHours'), ['24']);
+        assert.deepEqual(JSON.parse(renumbered.get('prize0BadgeChoiceExcludedIds')), [8]);
+    });
+
     it('keeps every section usable without JavaScript and renders helpful empty states', (t) => {
         const h = fixture({ target: null, pointRankRows: [], logRows: [] }, false);
         t.after(h.close);

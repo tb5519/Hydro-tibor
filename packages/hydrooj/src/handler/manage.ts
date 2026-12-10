@@ -23,7 +23,8 @@ import { presentOpeningMessage, updateOpeningMessage } from '../lib/opening_mess
 import {
     bindPointLotteryBadgePrizes, buildPointLotteryConfigFromForm, ensureGlobalPointLotteryState,
     getPointLotteryBadges, getPointLotteryBadgeUpgradeBadgeIdsFromForm,
-    getPointLotteryConfig, getPointLotteryStoragePrefix, POINT_LOTTERY_CONFIG_KEY,
+    getPointLotteryConfig, getPointLotteryStoragePrefix,
+    POINT_LOTTERY_BADGE_MAX_DURATION_HOURS, POINT_LOTTERY_CONFIG_KEY,
     POINT_LOTTERY_POINTS_FIELD, POINT_LOTTERY_TOTAL_POINTS_FIELD, pointLotteryUserColl, publicPointLotteryPrize,
 } from '../lib/point_lottery';
 import { normalizeStudentLevel, STUDENT_LEVELS } from '../lib/student_level';
@@ -101,9 +102,9 @@ async function applyLotteryPrizeImageUploads(handler: Handler, args: any) {
     const version = Date.now();
     const uploads: Promise<void>[] = [];
     for (let i = 0; i < count; i++) {
-        // Badge prizes always display their pre-created badge's AC artwork.
-        // Ignore new uploads but retain any legacy hidden image value/file.
-        if (args[`prize${i}Kind`] === 'badge') continue;
+        // Badge prizes use badge artwork instead of uploading a prize image.
+        const kind = args[`prize${i}Kind`];
+        if (kind === 'badge' || kind === 'badge_choice') continue;
         const file = getRequestFile(files, `prize${i}ImageFile`);
         if (!file || !file.size) continue;
         if (file.size > LOTTERY_PRIZE_IMAGE_LIMIT) throw new ValidationError(`prize${i}ImageFile`);
@@ -1452,11 +1453,12 @@ class SystemLotteryHandler extends Handler {
                 kind: 'normal' as const,
             }]),
             lotteryBadges,
+            lotteryBadgeDurationLimit: POINT_LOTTERY_BADGE_MAX_DURATION_HOURS,
             q,
             rankBy,
             target,
             canAddTarget: target ? !isPasswordResetProtectedTarget(target) : false,
-            canEditDrawPrize: !this.domainScoped && config.prizes.some((prize) => prize.kind !== 'badge'),
+            canEditDrawPrize: !this.domainScoped && config.prizes.some((prize) => prize.kind === 'normal'),
             targetPoints: Math.max(0, Math.floor(+targetPointState?.[POINT_LOTTERY_POINTS_FIELD] || 0)),
             targetTotalPoints: Math.max(0, Math.floor(+(
                 targetPointState?.[POINT_LOTTERY_TOTAL_POINTS_FIELD] ?? targetPointState?.[POINT_LOTTERY_POINTS_FIELD]
@@ -1475,10 +1477,28 @@ class SystemLotteryHandler extends Handler {
     @requireSudo
     async postSaveConfig() {
         const args = { ...this.args };
-        await applyLotteryPrizeImageUploads(this, args);
         for (const [key, value] of Object.entries(args)) {
             const index = /^prize(\d+)Kind$/.exec(key)?.[1];
-            if (index === undefined || value !== 'badge') continue;
+            if (index === undefined) continue;
+            if (value === 'badge_choice' && +args[`prize${index}Probability`] > 0) {
+                const durationField = `prize${index}BadgeDurationHours`;
+                const rawHours = args[durationField];
+                const hours = Number(rawHours);
+                if (`${rawHours ?? ''}`.trim() === '' || !Number.isSafeInteger(hours) || hours < 0 || hours > POINT_LOTTERY_BADGE_MAX_DURATION_HOURS) {
+                    throw new ValidationError(durationField, null, '请输入范围内的整数小时，0 为永久。');
+                }
+                const exclusionsField = `prize${index}BadgeChoiceExcludedIds`;
+                let exclusions: unknown = [];
+                try {
+                    if (args[exclusionsField]) exclusions = JSON.parse(args[exclusionsField]);
+                } catch {
+                    throw new ValidationError(exclusionsField);
+                }
+                if (!Array.isArray(exclusions) || exclusions.some((id) => !Number.isSafeInteger(id) || id <= 0)) {
+                    throw new ValidationError(exclusionsField);
+                }
+            }
+            if (value !== 'badge') continue;
             const badgeId = Math.floor(+args[`prize${index}BadgeId`]);
             if (!Number.isSafeInteger(badgeId) || badgeId <= 0) {
                 throw new ValidationError(`prize${index}BadgeId`);
@@ -1493,11 +1513,22 @@ class SystemLotteryHandler extends Handler {
                 }
             }
         }
+        const scope = this.domainScoped ? this.domain : null;
+        await applyLotteryPrizeImageUploads(this, args);
         const config = buildPointLotteryConfigFromForm(args);
-        const lotteryBadges = await getPointLotteryBadges(
-            this.ctx,
-            this.domainScoped ? this.domain : null,
-        );
+        const choices = config.prizes.filter((prize) => prize.kind === 'badge_choice');
+        const lotteryBadges = await getPointLotteryBadges(this.ctx, scope);
+        const knownBadgeIds = new Set(lotteryBadges.map((badge) => badge._id));
+        const selectableBadges = lotteryBadges.filter((badge) => !badge.automaticBadge);
+        for (const prize of choices) {
+            const excluded = new Set(prize.badgeChoiceExcludedIds);
+            if ([...excluded].some((id) => !knownBadgeIds.has(id))) {
+                throw new ValidationError('badgeChoiceExcludedIds', null, '请从当前管理范围内选择要排除的勋章。');
+            }
+            if (!selectableBadges.some((badge) => !excluded.has(badge._id))) {
+                throw new ValidationError('badgeChoiceExcludedIds', null, '自选勋章奖品至少要保留一枚可选勋章。');
+            }
+        }
         if (!bindPointLotteryBadgePrizes(config, lotteryBadges)) throw new ValidationError('prizeBadgeId');
         if (this.domainScoped) await domain.edit(this.domain._id, { pointLottery: config });
         else await system.set(POINT_LOTTERY_CONFIG_KEY, config);
@@ -1557,7 +1588,7 @@ class SystemLotteryHandler extends Handler {
         if (!prize) throw new ValidationError('prizeIndex');
         // Editing a historical draw cannot safely manufacture or revoke a
         // badge entitlement, so those prizes are intentionally immutable.
-        if (prize.kind === 'badge') throw new ValidationError('prizeIndex');
+        if (prize.kind !== 'normal') throw new ValidationError('prizeIndex');
 
         const scopeDomainIds = await this.getScopeDomainIds();
         const drawColl = this.ctx.db.collection<any>('lottery.draw');
@@ -1567,7 +1598,7 @@ class SystemLotteryHandler extends Handler {
             deleted: { $ne: true },
         });
         if (!draw) throw new ValidationError('drawId');
-        if (draw.prize?.kind === 'badge') throw new ValidationError('drawId');
+        if (draw.prize?.kind === 'badge' || draw.prize?.kind === 'badge_choice') throw new ValidationError('drawId');
         const scopeStudentUids = await this.getScopeStudentUids();
         if (!scopeStudentUids.includes(draw.uid)) throw new UserNotFoundError(draw.uid);
 
@@ -1640,17 +1671,21 @@ class SystemLotteryHandler extends Handler {
     @param('drawId', Types.ObjectId)
     async postDeleteDraw(domainId: string, drawId: ObjectId) {
         const scopeDomainIds = await this.getScopeDomainIds();
-        await this.ctx.db.collection('lottery.draw').updateOne(
-            { _id: drawId, domainId: { $in: scopeDomainIds } },
+        const result = await this.ctx.db.collection('lottery.draw').updateOne(
+            { _id: drawId, domainId: { $in: scopeDomainIds }, 'prize.kind': { $ne: 'badge_choice' } },
             { $set: { deleted: true, deletedAt: new Date(), deletedBy: this.user._id } },
         );
+        if (!result.matchedCount) throw new ValidationError('drawId');
         this.redirect({ deleted: 1 });
     }
 
     @requireSudo
     async postClearDraws() {
         const scopeDomainIds = await this.getScopeDomainIds();
-        await this.ctx.db.collection('lottery.draw').deleteMany({ domainId: { $in: scopeDomainIds } });
+        await this.ctx.db.collection('lottery.draw').deleteMany({
+            domainId: { $in: scopeDomainIds },
+            'prize.kind': { $ne: 'badge_choice' },
+        });
         this.redirect({ cleared: 1 });
     }
 }

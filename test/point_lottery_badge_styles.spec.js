@@ -51,9 +51,10 @@ function context(badges = []) {
                         queries.push(query);
                         return {
                             project(fields) {
-                                assert.deepEqual(fields, projection);
+                                const expected = query._id ? projection : { ...projection, automaticSource: 1, automaticGrantVersion: 1 };
+                                assert.deepEqual(fields, expected);
                                 const toArray = async () => badges.filter((badge) => matches(badge, query))
-                                    .map((badge) => Object.fromEntries(Object.keys(projection)
+                                    .map((badge) => Object.fromEntries(Object.keys(fields)
                                         .filter((key) => badge[key] !== undefined)
                                         .map((key) => [key, badge[key]])));
                                 return {

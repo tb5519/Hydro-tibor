@@ -16,7 +16,7 @@ export const POINT_LOTTERY_TOTAL_POINTS_FIELD = 'lotteryTotalPoints';
 export const POINT_LOTTERY_BADGE_EXPIRY_TASK = 'pointLottery.badgeExpiry';
 export const POINT_LOTTERY_BADGE_EXPIRY_SWEEP_TASK = 'pointLottery.badgeExpirySweep';
 
-const POINT_LOTTERY_BADGE_MAX_DURATION_HOURS = 24 * 365 * 100;
+export const POINT_LOTTERY_BADGE_MAX_DURATION_HOURS = 24 * 365 * 100;
 const POINT_LOTTERY_BADGE_REPLACEMENT_VERSION = 1;
 const POINT_LOTTERY_BADGE_LOCK_LEASE_MS = 30 * 1000;
 const POINT_LOTTERY_BADGE_LOCK_WAIT_MS = 15 * 1000;
@@ -94,9 +94,8 @@ export interface PointLotteryPrize {
     pointDelta: number;
     repeatable: boolean;
     broadcast: boolean;
-    /** A regular prize, or a badge that has already been created in this scope. */
-    kind: 'normal' | 'badge';
-    /** Present only for badge prizes. */
+    kind: 'normal' | 'badge' | 'badge_choice';
+    /** The preselected badge for a fixed prize. */
     badgeId?: number;
     /** Optional validity period for a badge prize. 0 means permanent. */
     badgeDurationHours?: number;
@@ -104,6 +103,8 @@ export interface PointLotteryPrize {
     badgeRepeatEffect?: 'duration' | 'upgrade';
     /** State-2 onward badge ids when badgeRepeatEffect is upgrade. */
     badgeUpgradeBadgeIds?: number[];
+    /** Additional exclusions for a student's badge choice. */
+    badgeChoiceExcludedIds?: number[];
 }
 
 export interface PointLotteryConfig {
@@ -146,6 +147,11 @@ function isBadgePrize(prize: Pick<PointLotteryPrize, 'kind'> | any) {
     return prize?.kind === 'badge';
 }
 
+function normalizeChoiceExclusions(value: unknown): number[] {
+    if (!Array.isArray(value)) return [];
+    return [...new Set(value.map(Number).filter((id) => Number.isSafeInteger(id) && id > 0))];
+}
+
 export function normalizePointLotteryConfig(raw: any): PointLotteryConfig {
     const source = raw && typeof raw === 'object' ? raw : {};
     const prizes = Array.isArray(source.prizes) ? source.prizes : [];
@@ -153,9 +159,9 @@ export function normalizePointLotteryConfig(raw: any): PointLotteryConfig {
         enabled: source.enabled === true || source.enabled === 'on' || source.enabled === 'true',
         cost: Math.max(0, Math.floor(toNumber(source.cost, DEFAULT_POINT_LOTTERY_CONFIG.cost))),
         prizes: prizes.map((prize) => {
-            const kind = prize?.kind === 'badge' ? 'badge' : 'normal';
+            const kind = ['badge', 'badge_choice'].includes(prize?.kind) ? prize.kind as 'badge' | 'badge_choice' : 'normal';
             return {
-                name: `${prize?.name || ''}`.trim(),
+                name: `${prize?.name || ''}`.trim() || (kind === 'badge_choice' ? '自选勋章' : ''),
                 image: `${prize?.image || ''}`.trim(),
                 probability: Math.max(0, toNumber(prize?.probability, 0)),
                 pointDelta: Math.max(0, Math.floor(toNumber(prize?.pointDelta, 0))),
@@ -168,6 +174,10 @@ export function normalizePointLotteryConfig(raw: any): PointLotteryConfig {
                     badgeDurationHours: normalizeBadgeDurationHours(prize?.badgeDurationHours),
                     badgeRepeatEffect: prize?.badgeRepeatEffect === 'upgrade' ? 'upgrade' : 'duration',
                     badgeUpgradeBadgeIds: normalizeBadgeUpgradeBadgeIds(prize?.badgeUpgradeBadgeIds),
+                } : {}),
+                ...(kind === 'badge_choice' ? {
+                    badgeDurationHours: normalizeBadgeDurationHours(prize?.badgeDurationHours),
+                    badgeChoiceExcludedIds: normalizeChoiceExclusions(prize?.badgeChoiceExcludedIds),
                 } : {}),
             };
         }).filter((prize) => prize.probability > 0
@@ -254,6 +264,8 @@ export async function getPointLotteryBadges(ctx: Context, domain?: Pick<DomainDo
             iconImageUpdatedAt: 1,
             acImagePath: 1,
             acImageUpdatedAt: 1,
+            automaticSource: 1,
+            automaticGrantVersion: 1,
         })
         .sort({ _id: 1 })
         .toArray();
@@ -262,7 +274,29 @@ export async function getPointLotteryBadges(ctx: Context, domain?: Pick<DomainDo
         ...badge,
         ...buildPointLotteryBadgeStyle(displayDomainId, badge),
         _id: badge._id,
+        ...(isPointLotteryAutomaticBadge(badge) ? { automaticBadge: true } : {}),
     }));
+}
+
+export function isPointLotteryAutomaticBadge(badge: {
+    title?: string; short?: string; automaticSource?: string; automaticGrantVersion?: number;
+}) {
+    if (badge.automaticGrantVersion || ['weekly_rp', 'weekly_ac'].includes(badge.automaticSource)) return true;
+    return [badge.title, badge.short].some((name) => /^(?:🏆|♞)?\s*(?:最强王者|暗影骑士)$/.test(name?.trim() || ''));
+}
+
+/** A draw freezes teacher exclusions, while deleted and automatic badges stay ineligible. */
+export async function getPointLotteryBadgeChoices(
+    ctx: Context,
+    domain?: Pick<DomainDoc, '_id' | 'workspaceId'> | null,
+    excludedIds: number[] = [],
+): Promise<PointLotteryBadgeStyle[]> {
+    const excluded = new Set(normalizeChoiceExclusions(excludedIds));
+    const badges = await getPointLotteryBadges(ctx, domain);
+    return badges.filter((badge) => !badge.automaticBadge && !excluded.has(badge.id))
+        .map(({ id, displayName, backgroundColor, fontColor, tooltip, iconUrl, image, resultImage }) => ({
+            id, displayName, backgroundColor, fontColor, tooltip, iconUrl, image, resultImage,
+        }));
 }
 
 /**
@@ -389,11 +423,12 @@ export function buildPointLotteryConfigFromForm(args: any): PointLotteryConfig {
                 || args[`prize${i}Repeatable`] === 'true'
                 || args[`prize${i}Repeatable`] === '1',
             broadcast: noBroadcast !== 'on' && noBroadcast !== 'true' && noBroadcast !== '1',
-            kind: args[`prize${i}Kind`] === 'badge' ? 'badge' : 'normal',
+            kind: args[`prize${i}Kind`],
             badgeId: args[`prize${i}BadgeId`],
             badgeDurationHours: args[`prize${i}BadgeDurationHours`],
             badgeRepeatEffect: args[`prize${i}BadgeRepeatEffect`],
             badgeUpgradeBadgeIds: upgradeBadgeIds,
+            badgeChoiceExcludedIds: parseBadgeChoiceExclusions(args[`prize${i}BadgeChoiceExcludedIds`]),
         });
     }
     return normalizePointLotteryConfig({
@@ -401,6 +436,11 @@ export function buildPointLotteryConfigFromForm(args: any): PointLotteryConfig {
         cost: args.cost,
         prizes,
     });
+}
+
+function parseBadgeChoiceExclusions(value: unknown) {
+    if (typeof value !== 'string') return normalizeChoiceExclusions(value);
+    try { return normalizeChoiceExclusions(JSON.parse(value)); } catch { return []; }
 }
 
 /**
@@ -451,6 +491,7 @@ export function publicPointLotteryPrize(
         pointDelta: prize.pointDelta,
         broadcast: prize.broadcast,
         kind: prize.kind,
+        ...(prize.kind === 'badge_choice' ? { badgeDurationHours: prize.badgeDurationHours || 0 } : {}),
         ...(badgePrize ? {
             badgeId: prize.badgeId,
             badgeDurationHours: prize.badgeDurationHours || 0,
@@ -565,9 +606,9 @@ export async function getPointLotteryRecentBadgeValidities(
     const domainIds = await getPointLotteryScopeDomainIds(domain);
     const recentDraws = await ctx.db.collection('lottery.draw').find({
         uid, domainId: { $in: domainIds }, deleted: { $ne: true },
-    }).sort({ createdAt: -1, _id: -1 }).limit(24).project({ prize: 1 }).toArray();
+    }).sort({ createdAt: -1, _id: -1 }).limit(24).project({ prize: 1, 'badgeChoice.prize': 1 }).toArray();
     return getPointLotteryBadgeValidities(ctx, uid, [
-        ...prizes, ...recentDraws.map((draw: any) => draw.prize),
+        ...prizes, ...recentDraws.map((draw: any) => draw.badgeChoice?.prize || draw.prize),
     ], domain, now);
 }
 
@@ -606,6 +647,7 @@ export function publicPointLotteryBadgeAwardPrize(
 
 export function pointLotteryPrizeKey(prize: Pick<PointLotteryPrize, 'name' | 'image'> & Partial<PointLotteryPrize>) {
     if (isBadgePrize(prize) && prize.badgeId) return `badge:${prize.badgeId}`;
+    if (prize.kind === 'badge_choice') return `badge_choice:${prize.name}\n${prize.image || ''}`;
     return `${prize.name}\n${prize.image || ''}`;
 }
 
@@ -616,8 +658,14 @@ export async function getAvailablePointLotteryPrizes(
     config: PointLotteryConfig,
     domain?: Pick<DomainDoc, '_id' | 'workspaceId'> | null,
 ) {
-    const nonRepeatablePrizes = config.prizes.filter((prize) => !prize.repeatable);
-    if (!nonRepeatablePrizes.length) return config.prizes;
+    let prizes = config.prizes;
+    if (prizes.some((prize) => prize.kind === 'badge_choice')) {
+        const choices = await canReceivePointLotteryBadge(ctx, uid, domain) ? await getPointLotteryBadgeChoices(ctx, domain) : [];
+        prizes = prizes.filter((prize) => prize.kind !== 'badge_choice'
+            || choices.some((badge) => !prize.badgeChoiceExcludedIds?.includes(badge.id)));
+    }
+    const nonRepeatablePrizes = prizes.filter((prize) => !prize.repeatable);
+    if (!nonRepeatablePrizes.length) return prizes;
     const pointLotteryScopeDomainIds = await getPointLotteryScopeDomainIds(domain);
     const nonRepeatableKeys = new Set(nonRepeatablePrizes.map(pointLotteryPrizeKey));
     const badgeIds = nonRepeatablePrizes
@@ -638,7 +686,7 @@ export async function getAvailablePointLotteryPrizes(
     const wonKeys = new Set(wonLogs
         .map((log: any) => log.prize && pointLotteryPrizeKey(log.prize))
         .filter((key) => key && nonRepeatableKeys.has(key)));
-    return config.prizes.filter((prize) => prize.repeatable || !wonKeys.has(pointLotteryPrizeKey(prize)));
+    return prizes.filter((prize) => prize.repeatable || !wonKeys.has(pointLotteryPrizeKey(prize)));
 }
 
 /** Keep every configured entry in order, including different durations of the same badge. */
@@ -871,14 +919,7 @@ async function retainCurrentLotteryUpgradeBadge(
     if (!finalized.matchedCount) throw new Error('Point lottery upgrade grant changed before finalizing');
 }
 
-export async function withPointLotteryBadgeLock<T>(
-    ctx: Context,
-    uid: number,
-    sourceBadgeId: number,
-    domainId: string | undefined,
-    callback: () => Promise<T>,
-): Promise<T> {
-    const lockId = `${domainId || 'global'}:${uid}:${sourceBadgeId}`;
+async function withPointLotteryLock<T>(ctx: Context, lockId: string, callback: () => Promise<T>): Promise<T> {
     const owner = new ObjectId().toHexString();
     const deadline = Date.now() + POINT_LOTTERY_BADGE_LOCK_WAIT_MS;
     const locks = ctx.db.collection('lottery.badgeGrantLock');
@@ -917,6 +958,16 @@ export async function withPointLotteryBadgeLock<T>(
             ctx.logger.warn('Unable to release point lottery badge lock %s: %o', lockId, error);
         }
     }
+}
+
+export function withPointLotteryBadgeLock<T>(
+    ctx: Context,
+    uid: number,
+    sourceBadgeId: number,
+    domainId: string | undefined,
+    callback: () => Promise<T>,
+): Promise<T> {
+    return withPointLotteryLock(ctx, `${domainId || 'global'}:${uid}:${sourceBadgeId}`, callback);
 }
 
 function resolveSavedUpgradeGrantLevel(grant: any, badgeIds: number[]) {
@@ -975,19 +1026,14 @@ async function resolvePointLotteryUpgradeState(
     };
 }
 
-async function grantDurationStackingLotteryBadge(
+async function getDurationStackingAward(
     ctx: Context,
     uid: number,
     prize: PointLotteryPrize,
     badge: any,
     domainId: string | undefined,
-    drawId: ObjectId,
     now: Date,
-): Promise<GrantedPointLotteryBadge> {
-    const scope = userBadgeScopeQuery(domainId);
-    await addLotteryBadgeToUser(ctx, uid, badge._id, domainId);
-    await selectLotteryBadgeForUser(ctx, uid, badge, domainId);
-
+): Promise<{ expiresAt?: Date; award: GrantedPointLotteryBadge }> {
     // Keep the lottery entitlement separate from a teacher's permanent
     // assignment. Even a repeated win remains traceable and manageable.
     const permanentBadge = await ctx.db.collection('badge').findOne({
@@ -999,7 +1045,7 @@ async function grantDurationStackingLotteryBadge(
     const activeGrants = await ctx.db.collection('lottery.badgeGrant').find({
         uid,
         badgeId: badge._id,
-        ...scope,
+        ...userBadgeScopeQuery(domainId),
         ...activeLotteryBadgeGrantQuery(now),
     }).project({ expiresAt: 1 }).toArray();
     const permanentLottery = activeGrants.some((grant) => !grant.expiresAt);
@@ -1009,29 +1055,38 @@ async function grantDurationStackingLotteryBadge(
     );
     const expiresAt = durationHours && !permanentLottery
         ? new Date(latestExpiry + durationHours * 60 * 60 * 1000) : undefined;
-    const grantId = new ObjectId();
-    await ctx.db.collection('lottery.badgeGrant').insertOne({
-        _id: grantId,
-        drawId,
-        uid,
-        source: 'lottery',
-        sourceBadgeId: prize.badgeId,
-        badgeId: badge._id,
-        repeatEffect: 'duration',
-        ...(domainId ? { domainId } : {}),
-        grantedAt: now,
-        ...(expiresAt ? { expiresAt } : {}),
-    });
-    if (expiresAt) await schedulePointLotteryBadgeExpiry(ctx, expiresAt, grantId);
     // The award dialog describes effective ownership; a separate manual grant
     // can make this badge permanent while the automatic entitlement is timed.
-    return {
+    return { expiresAt, award: {
         badge,
         badgeLevel: 1,
         ...(!permanentBadge && expiresAt ? { expiresAt } : {}),
         badgeAwardAction: !permanentBadge && expiresAt && activeGrants.length ? 'extended' : 'granted',
         badgeDurationAddedHours: !permanentBadge && expiresAt ? durationHours : 0,
+    } };
+}
+
+function durationGrant(uid: number, badgeId: number, domainId: string | undefined, drawId: ObjectId, now: Date, expiresAt?: Date) {
+    return {
+        drawId, uid, source: 'lottery', sourceBadgeId: badgeId, badgeId, repeatEffect: 'duration',
+        ...(domainId ? { domainId } : {}),
+        grantedAt: now,
+        ...(expiresAt ? { expiresAt } : {}),
     };
+}
+
+async function grantDurationStackingLotteryBadge(
+    ctx: Context, uid: number, prize: PointLotteryPrize, badge: any, domainId: string | undefined, drawId: ObjectId, now: Date,
+): Promise<GrantedPointLotteryBadge> {
+    await addLotteryBadgeToUser(ctx, uid, badge._id, domainId);
+    await selectLotteryBadgeForUser(ctx, uid, badge, domainId);
+    const { expiresAt, award } = await getDurationStackingAward(ctx, uid, prize, badge, domainId, now);
+    const grantId = new ObjectId();
+    await ctx.db.collection('lottery.badgeGrant').insertOne({
+        _id: grantId, ...durationGrant(uid, badge._id, domainId, drawId, now, expiresAt),
+    });
+    if (expiresAt) await schedulePointLotteryBadgeExpiry(ctx, expiresAt, grantId);
+    return award;
 }
 
 async function grantUpgradeLotteryBadge(
@@ -1236,7 +1291,11 @@ export async function grantPointLotteryBadge(
         }
         return await grantDurationStackingLotteryBadge(ctx, uid, prize, badge, domainId, drawId, now);
     });
-    const badgeStyle = buildPointLotteryBadgeStyle(domain?._id || 'system', granted.badge);
+    return describePointLotteryBadgeAward(domain?._id || 'system', granted);
+}
+
+function describePointLotteryBadgeAward(domainId: string, granted: GrantedPointLotteryBadge): PointLotteryBadgeAward {
+    const badgeStyle = buildPointLotteryBadgeStyle(domainId, granted.badge);
     return {
         awardedBadgeId: granted.badge._id,
         badgeLevel: granted.badgeLevel,
@@ -1248,6 +1307,114 @@ export async function grantPointLotteryBadge(
             : { status: 'permanent' },
         ...(granted.expiresAt ? { expiresAt: granted.expiresAt } : {}),
     };
+}
+
+type LotteryDomain = Pick<DomainDoc, '_id' | 'workspaceId'> | null | undefined;
+interface PointLotteryBadgeChoiceReceipt {
+    awardedBadgeId: number;
+    badgeValidity: PointLotteryBadgeValidity;
+    prize: ReturnType<typeof publicPointLotteryBadgeAwardPrize> & { choiceId: string };
+}
+
+async function readPointLotteryBadgeChoice(ctx: Context, uid: number, domain: LotteryDomain, drawId: ObjectId) {
+    return ctx.db.collection('lottery.draw').findOne({
+        _id: drawId,
+        uid,
+        domainId: { $in: await getPointLotteryScopeDomainIds(domain) },
+        deleted: { $ne: true },
+        'prize.kind': 'badge_choice',
+        'badgeChoice.durationHours': { $exists: true },
+    });
+}
+
+export async function getPendingPointLotteryBadgeChoices(ctx: Context, uid: number, domain: LotteryDomain) {
+    const draws = await ctx.db.collection('lottery.draw').find({
+        uid,
+        domainId: { $in: await getPointLotteryScopeDomainIds(domain) },
+        deleted: { $ne: true },
+        'prize.kind': 'badge_choice',
+        'badgeChoice.durationHours': { $exists: true },
+        'badgeChoice.prize': { $exists: false },
+    }).project({ 'prize.name': 1, 'badgeChoice.durationHours': 1 }).sort({ createdAt: -1, _id: -1 }).toArray();
+    return draws.map((draw) => ({
+        id: draw._id.toHexString(),
+        name: draw.prize.name,
+        badgeDurationHours: draw.badgeChoice.durationHours,
+    }));
+}
+
+export async function getPointLotteryBadgeChoiceOptions(ctx: Context, uid: number, domain: LotteryDomain, drawId: ObjectId) {
+    const draw = await readPointLotteryBadgeChoice(ctx, uid, domain, drawId);
+    if (!draw) return null;
+    const grant = !draw.badgeChoice.prize
+        ? await ctx.db.collection('lottery.badgeGrant').findOne({ _id: drawId, uid, choiceReceipt: { $exists: true } })
+        : null;
+    const badgeDurationHours = draw.badgeChoice.durationHours;
+    if (draw.badgeChoice.prize) return { badges: [draw.badgeChoice.prize.badgeStyle], badgeDurationHours };
+    if (grant) return { badges: [grant.choiceReceipt.prize.badgeStyle], badgeDurationHours };
+    const badges = await getPointLotteryBadgeChoices(ctx, domain, draw.badgeChoice.excludedIds);
+    return { badges, badgeDurationHours };
+}
+
+/** The grant ID is the draw ID, so completing a saved choice can safely be retried. */
+export async function claimPointLotteryBadgeChoice(
+    ctx: Context, uid: number, domain: LotteryDomain, drawId: ObjectId, badgeId: number,
+): Promise<PointLotteryBadgeChoiceReceipt | null> {
+    return withPointLotteryLock(ctx, `choice:${drawId}`, async () => {
+        const draw = await readPointLotteryBadgeChoice(ctx, uid, domain, drawId);
+        if (!draw) return null;
+        if (draw.badgeChoice.prize) {
+            return draw.badgeChoice.awardedBadgeId === badgeId ? {
+                awardedBadgeId: badgeId, prize: draw.badgeChoice.prize, badgeValidity: draw.badgeChoice.prize.badgeValidity,
+            } : null;
+        }
+        const domainId = getPointLotteryBadgeDomainId(domain);
+        return withPointLotteryBadgeLock(ctx, uid, badgeId, domainId, async () => {
+            const now = new Date();
+            const coll = ctx.db.collection('lottery.badgeGrant');
+            const recordedGrant = await coll.findOne({ _id: drawId });
+            if (recordedGrant && (recordedGrant.uid !== uid || recordedGrant.badgeId !== badgeId || !recordedGrant.choiceReceipt)) return null;
+            const badge = await ctx.db.collection('badge').findOne({ _id: badgeId, ...getPointLotteryBadgeScopeQuery(domain) });
+            let grant = recordedGrant;
+            if (!grant) {
+                if (!badge || isPointLotteryAutomaticBadge(badge)
+                    || normalizeChoiceExclusions(draw.badgeChoice.excludedIds).includes(badgeId)) return null;
+                const prize: PointLotteryPrize = {
+                    ...draw.prize, kind: 'badge', badgeId,
+                    name: badge.title || badge.short || String(badgeId),
+                    badgeDurationHours: draw.badgeChoice.durationHours,
+                };
+                const { award, expiresAt } = await getDurationStackingAward(ctx, uid, prize, badge, domainId, now);
+                const detail = describePointLotteryBadgeAward(domain?._id || draw.domainId, award);
+                const choiceReceipt: PointLotteryBadgeChoiceReceipt = {
+                    awardedBadgeId: badgeId,
+                    badgeValidity: detail.badgeValidity,
+                    prize: { ...publicPointLotteryBadgeAwardPrize(prize, detail), choiceId: drawId.toHexString() },
+                };
+                grant = await coll.findOneAndUpdate({ _id: drawId }, { $setOnInsert: {
+                    ...durationGrant(uid, badgeId, domainId, drawId, now, expiresAt), choiceReceipt,
+                } }, { upsert: true, returnDocument: 'after' });
+                if (grant?.uid !== uid || grant?.badgeId !== badgeId || !grant?.choiceReceipt) return null;
+            }
+            if (badge && !Object.hasOwn(grant, 'revokedAt') && !Object.hasOwn(grant, 'expiredAt')
+                && (!grant.expiresAt || grant.expiresAt > now)) {
+                await addLotteryBadgeToUser(ctx, uid, badgeId, domainId);
+                await selectLotteryBadgeForUser(ctx, uid, badge, domainId);
+                if (grant.expiresAt) {
+                    await schedulePointLotteryBadgeExpiry(ctx, grant.expiresAt, drawId)
+                        .catch((error) => ctx.logger.warn('Unable to queue the expiry for badge choice %s: %o', drawId, error));
+                }
+            }
+            const receipt: PointLotteryBadgeChoiceReceipt = grant.choiceReceipt;
+            await ctx.db.collection('lottery.draw').updateOne({ _id: drawId, uid }, { $set: {
+                'badgeChoice.awardedBadgeId': badgeId,
+                'badgeChoice.prize': receipt.prize,
+                'badgeChoice.claimedAt': grant.grantedAt,
+                ...(receipt.badgeValidity.expiresAt ? { badgeExpiresAt: new Date(receipt.badgeValidity.expiresAt) } : {}),
+            } });
+            return receipt;
+        });
+    });
 }
 
 async function reconcileExpiredPointLotteryBadgeGrant(ctx: Context, grant: any, now: Date) {

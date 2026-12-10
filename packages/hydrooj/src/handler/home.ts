@@ -36,8 +36,10 @@ import { getProfileAcDifficulty } from '../lib/profile_ac_difficulty';
 import { getProfileStatistics } from '../lib/profile_statistics';
 import { getLatestVisiblePinnedContest } from '../lib/pinned_contest';
 import {
-    canReceivePointLotteryBadge, ensureGlobalPointLotteryState, expireDuePointLotteryBadgeGrants, expirePointLotteryBadgeGrant,
-    getAvailablePointLotteryPrizes, getPointLotteryBadgeScopeQuery, getPointLotteryBadgeStyles, getPointLotteryBadgeValidities,
+    canReceivePointLotteryBadge, claimPointLotteryBadgeChoice,
+    ensureGlobalPointLotteryState, expireDuePointLotteryBadgeGrants, expirePointLotteryBadgeGrant,
+    getAvailablePointLotteryPrizes, getPendingPointLotteryBadgeChoices, getPointLotteryBadgeChoiceOptions,
+    getPointLotteryBadgeScopeQuery, getPointLotteryBadgeStyles, getPointLotteryBadgeValidities,
     getPointLotteryConfig, getPointLotteryPrizesAfterWin, getPointLotteryRecentBadgeValidities,
     getPointLotteryScopeDomainIds, getPointLotteryStoragePrefix,
     grantPointLotteryBadge, pickPointLotteryPrize, POINT_LOTTERY_BADGE_EXPIRY_SWEEP_TASK,
@@ -507,17 +509,24 @@ export class HomeHandler extends Handler {
             return {};
         });
         const pointLotteryScopeDomainIds = await getPointLotteryScopeDomainIds(this.domain);
-        const pointLotteryUser = this.user.hasPriv(PRIV.PRIV_USER_PROFILE)
+        const canDrawPointLottery = this.user.hasPriv(PRIV.PRIV_USER_PROFILE);
+        const pendingPointLotteryBadgeChoices = canDrawPointLottery
+            ? getPendingPointLotteryBadgeChoices(this.ctx, this.user._id, this.domain).catch((error) => {
+                this.ctx.logger.warn('Unable to load pending point lottery badge choices: %o', error);
+                return [];
+            })
+            : [];
+        const pointLotteryUser = canDrawPointLottery
             ? await ensureGlobalPointLotteryState(this.user._id)
             : null;
-        const availablePointLotteryPrizes = this.user.hasPriv(PRIV.PRIV_USER_PROFILE)
+        const availablePointLotteryPrizes = canDrawPointLottery
             ? await getAvailablePointLotteryPrizes(this.ctx, this.user._id, pointLotteryConfig, this.domain)
             : pointLotteryConfig.prizes;
         const pointLotteryPoints = Math.max(0, Math.floor(+pointLotteryUser?.[POINT_LOTTERY_POINTS_FIELD] || 0));
         const pointLotteryTotalPoints = pointLotteryUser?.[POINT_LOTTERY_TOTAL_POINTS_FIELD] === undefined
             ? pointLotteryPoints
             : Math.max(0, Math.floor(+pointLotteryUser?.[POINT_LOTTERY_TOTAL_POINTS_FIELD] || 0));
-        const pointLotteryWins = this.user.hasPriv(PRIV.PRIV_USER_PROFILE)
+        const pointLotteryWins = canDrawPointLottery
             ? await this.ctx.db.collection('lottery.draw')
                 .find({
                     domainId: { $in: pointLotteryScopeDomainIds },
@@ -526,7 +535,9 @@ export class HomeHandler extends Handler {
                 })
                 .sort({ createdAt: -1, _id: -1 })
                 .limit(24)
-                .toArray()
+                .toArray().then((logs) => logs.map((log) => (
+                    log.badgeChoice?.prize ? { ...log, prize: log.badgeChoice.prize } : log
+                )))
             : [];
         const pointLotteryServerNow = new Date();
         const pointLotteryBadgeValidities = await getPointLotteryBadgeValidities(
@@ -596,7 +607,9 @@ export class HomeHandler extends Handler {
                 cost: pointLotteryConfig.cost,
                 points: pointLotteryPoints,
                 totalPoints: pointLotteryTotalPoints,
-                canDraw: this.user.hasPriv(PRIV.PRIV_USER_PROFILE),
+                canDraw: canDrawPointLottery,
+                badgeChoiceUrl: this.url('point_lottery_badge_choice'),
+                pendingBadgeChoices: await pendingPointLotteryBadgeChoices,
                 prizes: publicPointLotteryPrizes(
                     pointLotteryConfig.prizes, availablePointLotteryPrizes, pointLotteryBadgeStyles,
                 ),
@@ -606,8 +619,12 @@ export class HomeHandler extends Handler {
                     name: `${log.prize?.name || ''}`,
                     image: `${log.prize?.image || ''}`,
                     pointDelta: Math.max(0, Math.floor(+log.prize?.pointDelta || +log.pointDelta || 0)),
+                    ...(log.prize?.kind === 'badge_choice' ? {
+                        kind: 'badge_choice', choiceId: log._id.toString(), badgeDurationHours: log.badgeChoice?.durationHours,
+                    } : {}),
                     ...(log.prize?.kind === 'badge' ? {
                         kind: 'badge',
+                        ...(log.badgeChoice?.prize ? { choiceId: log._id.toString() } : {}),
                         ...(['granted', 'extended', 'upgraded'].includes(log.prize.badgeAwardAction)
                             ? { badgeAwardAction: log.prize.badgeAwardAction } : {}),
                         ...(typeof log.prize.badgeDurationAddedHours === 'number'
@@ -780,7 +797,8 @@ class PointLotteryDrawHandler extends Handler {
             fail(availablePrizes.length ? '抽奖奖品未配置。' : '可抽奖品已全部抽完。');
             return;
         }
-        const canReceiveLotteryBadge = prize.kind !== 'badge'
+        const isBadgeChoice = prize.kind === 'badge_choice';
+        const canReceiveLotteryBadge = (prize.kind !== 'badge' && !isBadgeChoice)
             || await canReceivePointLotteryBadge(this.ctx, this.user._id, this.domain);
         if (!canReceiveLotteryBadge) {
             fail('勋章奖品仅可分配给当前管理范围内的学员。');
@@ -859,18 +877,19 @@ class PointLotteryDrawHandler extends Handler {
         const points = Math.max(0, Math.floor(+dudoc[POINT_LOTTERY_POINTS_FIELD] || 0));
         const totalPoints = Math.max(0, Math.floor(+dudoc[POINT_LOTTERY_TOTAL_POINTS_FIELD] || 0));
         const drawId = new ObjectId();
+        const refund = () => pointLotteryUserColl.updateOne({ _id: this.user._id }, {
+            $inc: {
+                [POINT_LOTTERY_POINTS_FIELD]: -pointDelta,
+                [POINT_LOTTERY_TOTAL_POINTS_FIELD]: -prize.pointDelta,
+            },
+        });
         let badgeAward = null;
         try {
             badgeAward = prize.kind === 'badge'
                 ? await grantPointLotteryBadge(this.ctx, this.user._id, prize, this.domain, drawId, lotteryBadge)
                 : null;
         } catch (error) {
-            await pointLotteryUserColl.updateOne({ _id: this.user._id }, {
-                $inc: {
-                    [POINT_LOTTERY_POINTS_FIELD]: -pointDelta,
-                    [POINT_LOTTERY_TOTAL_POINTS_FIELD]: -prize.pointDelta,
-                },
-            });
+            await refund();
             this.ctx.logger.warn('Unable to grant point lottery prize to uid %s: %o', this.user._id, error);
             fail('奖品发放失败，本次积分已退回，请稍后重试。');
             return;
@@ -881,7 +900,8 @@ class PointLotteryDrawHandler extends Handler {
         const responseBadgeStyles = badgeAward
             ? { ...badgeStyles, [badgeAward.awardedBadgeId]: badgeAward.badgeStyle }
             : badgeStyles;
-        await this.ctx.db.collection('lottery.draw').insertOne({
+        const draws = this.ctx.db.collection('lottery.draw');
+        const drawLog = {
             _id: drawId,
             domainId,
             uid: this.user._id,
@@ -891,8 +911,24 @@ class PointLotteryDrawHandler extends Handler {
             points,
             totalPoints,
             ...(badgeAward?.expiresAt ? { badgeExpiresAt: badgeAward.expiresAt } : {}),
+            ...(isBadgeChoice ? {
+                badgeChoice: { durationHours: prize.badgeDurationHours, excludedIds: prize.badgeChoiceExcludedIds || [] },
+            } : {}),
             createdAt: new Date(),
-        });
+        };
+        try {
+            await draws.insertOne(drawLog);
+        } catch (error) {
+            if (!isBadgeChoice) throw error;
+            // If the write succeeded but its acknowledgement was lost, the
+            // saved entitlement remains valid and the draw must stay charged.
+            if (!await draws.findOne({ _id: drawId }, { projection: { _id: 1 } })) {
+                await refund();
+                this.ctx.logger.warn('Unable to save point lottery badge choice for uid %s: %o', this.user._id, error);
+                fail('奖品发放失败，本次积分已退回，请稍后重试。');
+                return;
+            }
+        }
         const serverNow = new Date();
         // A display-only refresh must not turn an already-paid successful draw
         // into a failure. The new award itself still has its authoritative validity.
@@ -907,7 +943,7 @@ class PointLotteryDrawHandler extends Handler {
             ok: true,
             serverNow: serverNow.toISOString(),
             badgeValidities,
-            prize: awardedPrize,
+            prize: isBadgeChoice ? { ...awardedPrize, choiceId: drawId.toString() } : awardedPrize,
             prizeIndex,
             prizes: publicPointLotteryPrizes(
                 config.prizes,
@@ -922,6 +958,48 @@ class PointLotteryDrawHandler extends Handler {
                 awardedBadgeId: badgeAward.awardedBadgeId,
                 badgeLevel: badgeAward.badgeLevel,
             } : {}),
+        };
+    }
+}
+
+class PointLotteryBadgeChoiceHandler extends Handler {
+    async prepare() {
+        this.response.addHeader('Cache-Control', 'private, no-store');
+    }
+
+    @query('choiceId', Types.ObjectId)
+    async get({ }, choiceId: ObjectId) {
+        if (await canReceivePointLotteryBadge(this.ctx, this.user._id, this.domain)) {
+            const options = await getPointLotteryBadgeChoiceOptions(this.ctx, this.user._id, this.domain, choiceId);
+            if (options) {
+                this.response.body = { ok: true, ...options };
+                return;
+            }
+        }
+        this.response.body = { ok: false, error: { message: '这份自选勋章奖品当前无法领取。' } };
+    }
+
+    @param('choiceId', Types.ObjectId)
+    @param('badgeId', Types.PositiveInt)
+    async post({ }, choiceId: ObjectId, badgeId: number) {
+        const award = await canReceivePointLotteryBadge(this.ctx, this.user._id, this.domain)
+            ? await claimPointLotteryBadgeChoice(this.ctx, this.user._id, this.domain, choiceId, badgeId)
+            : null;
+        if (!award) {
+            this.response.body = { ok: false, error: { message: '这枚勋章当前无法领取，请刷新后查看剩余选项。' } };
+            return;
+        }
+        const pendingBadgeChoices = await getPendingPointLotteryBadgeChoices(this.ctx, this.user._id, this.domain).catch((error) => {
+            this.ctx.logger.warn('Unable to refresh pending point lottery badge choices: %o', error);
+            return null;
+        });
+        this.response.body = {
+            ok: true,
+            serverNow: new Date().toISOString(),
+            prize: award.prize,
+            badgeValidities: { [award.awardedBadgeId]: award.badgeValidity },
+            awardedBadgeId: award.awardedBadgeId,
+            ...(pendingBadgeChoices ? { pendingBadgeChoices } : {}),
         };
     }
 }
@@ -1437,6 +1515,7 @@ export async function apply(ctx: Context) {
     ctx.Route('service_worker_config', '/service-worker-config', ServiceWorkerConfigHandler);
     ctx.Route('point_lottery_prize_image', '/lottery/prize/:filename', PointLotteryPrizeImageHandler);
     ctx.Route('point_lottery_draw', '/lottery/draw', PointLotteryDrawHandler, PRIV.PRIV_USER_PROFILE);
+    ctx.Route('point_lottery_badge_choice', '/lottery/badge-choice', PointLotteryBadgeChoiceHandler, PRIV.PRIV_USER_PROFILE);
     ctx.Route('home_security', '/home/security', HomeSecurityHandler, PRIV.PRIV_USER_PROFILE);
     ctx.Route('user_changemail_with_code', '/home/changeMail/:code', UserChangemailWithCodeHandler, PRIV.PRIV_USER_PROFILE);
     ctx.Route('home_settings', '/home/settings/:category', HomeSettingsHandler, PRIV.PRIV_USER_PROFILE);
