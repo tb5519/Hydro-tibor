@@ -1,3 +1,5 @@
+import { clipInk, ellipseOutline, rectangleOutline, type InkPoint as Point } from './whiteboard_eraser';
+
 export type WhiteboardItem = {
   id: string;
   kind: 'stroke' | 'rect' | 'ellipse' | 'text' | 'image';
@@ -8,12 +10,14 @@ export type WhiteboardItem = {
   color?: string;
   text?: string;
   points?: [number, number][];
+  breaks?: number[];
   imageId?: string;
   version?: number;
 };
 
 export interface WhiteboardPreview extends Omit<WhiteboardItem, 'id' | 'imageId' | 'version' | 'kind'> {
   kind: Exclude<WhiteboardItem['kind'], 'image'>;
+  editBase?: number;
 }
 
 interface BoardActions {
@@ -27,7 +31,6 @@ interface BoardActions {
   onViewport?(top: number): void;
   onStudentEditingChange?(allowed: boolean): void;
 }
-type Point = [number, number];
 type Tool = 'select' | 'stroke' | 'eraser' | 'rect' | 'ellipse' | 'text';
 const worldWidth = 960;
 const yLimit = 990_000_000;
@@ -50,31 +53,36 @@ const icons = {
   close: 'M6 12h12', focus: 'M4 9V4h5 M15 4h5v5 M20 15v5h-5 M9 20H4v-5 M9 12h6 M12 9v6',
 };
 
-function nearSegment(p: Point, a: Point, b: Point, radius: number) {
-  const dx = b[0] - a[0], dy = b[1] - a[1];
-  const length = dx * dx + dy * dy;
-  const t = length ? clamp(((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / length, 0, 1) : 0;
-  return (p[0] - a[0] - t * dx) ** 2 + (p[1] - a[1] - t * dy) ** 2 <= radius * radius;
+function inkPaths(points: Point[], breaks: number[] = []) {
+  return [0, ...breaks].map((start, i) => points.slice(start, breaks[i] ?? points.length));
 }
 
-// Test the swept eraser against the actual ink, including sparse samples and single dots.
-function crossesInk(item: WhiteboardItem, from: Point, to: Point, radius: number) {
-  if (item.kind !== 'stroke' || !item.points?.length) return false;
-  const left = Math.min(from[0], to[0]) - radius - item.x, right = Math.max(from[0], to[0]) + radius - item.x;
-  const top = Math.min(from[1], to[1]) - radius - item.y, bottom = Math.max(from[1], to[1]) + radius - item.y;
-  if (right < 0 || bottom < 0 || left > item.width || top > item.height) return false;
-  const a: Point = [from[0] - item.x, from[1] - item.y], b: Point = [to[0] - item.x, to[1] - item.y];
-  const side = (p: Point, q: Point, r: Point) => (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
-  let c = item.points[0];
-  for (const d of item.points) {
-    if (Math.max(c[0], d[0]) >= left && Math.min(c[0], d[0]) <= right
-      && Math.max(c[1], d[1]) >= top && Math.min(c[1], d[1]) <= bottom
-      && ((side(a, b, c) * side(a, b, d) < 0 && side(c, d, a) * side(c, d, b) < 0)
-        || nearSegment(a, c, d, radius) || nearSegment(b, c, d, radius)
-        || nearSegment(c, a, b, radius) || nearSegment(d, a, b, radius))) return true;
-    c = d;
+function itemInk(item: WhiteboardItem): Point[][] {
+  if (item.kind === 'stroke') return inkPaths(item.points || [], item.breaks);
+  if (item.kind === 'rect') return [rectangleOutline(0, 0, item.width, item.height)];
+  if (item.kind === 'ellipse') return [ellipseOutline(0, 0, item.width, item.height)];
+  return [];
+}
+
+function packInk(paths: Point[][], limit: number) {
+  const minimum = paths.reduce((sum, path) => sum + Math.min(2, path.length), 0);
+  if (minimum > limit) return null;
+  let extras = paths.reduce((sum, path) => sum + path.length, 0) - minimum;
+  let available = Math.min(limit - minimum, extras);
+  const points: Point[] = [], breaks: number[] = [];
+  const round = (value: number) => Math.round(value * 100) / 100;
+  for (const path of paths) {
+    const fixed = Math.min(2, path.length), candidates = path.length - fixed;
+    const extra = extras ? Math.floor(candidates * available / extras) : 0;
+    const count = fixed + extra;
+    available -= extra; extras -= candidates;
+    if (points.length) breaks.push(points.length);
+    for (let i = 0; i < count; i++) {
+      const [x, y] = path[Math.round(i * (path.length - 1) / Math.max(1, count - 1))];
+      points.push([round(x), round(y)]);
+    }
   }
-  return false;
+  return { points, breaks: breaks.length ? breaks : undefined };
 }
 
 // Flatten every pasted image to one frame, strip metadata and fit the transport limit.
@@ -178,7 +186,7 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
   surface.setAttribute('aria-label', '演示板，上下滚动可延伸');
   const world = make('div', 'obo-board__world'); surface.append(world);
   const footer = make('div', 'obo-board__footer');
-  const help = make('span', 'obo-board__help', actions.companion ? '笔尖原地轻点两下切换画笔与橡皮擦 · 用「选择」拖动画布' : '上下滚动可延伸 · 可直接粘贴图片');
+  const help = make('span', 'obo-board__help', actions.companion ? '笔尖原地轻点两下切换画笔与橡皮擦 · 用「选择」拖动画布' : '按住右键画线 · 上下滚动可延伸 · 可直接粘贴图片');
   const locate = button('focus', '定位最近内容', () => {
     const item = (lastEdited && items.get(lastEdited)) || activeItem();
     panTo(item ? item.y + item.height / 2 - surface.clientHeight / zoom / 2 : 0, true);
@@ -193,10 +201,13 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
   let draft: HTMLElement | null = null; let previousFocus: HTMLElement | null = null;
   let leftRatio = 0.5; let topRatio = 0.4;
   let positionDrag: { id: number, x: number, y: number, left: number, top: number } | null = null;
+  type Erasure = { source: WhiteboardItem; paths: Point[][]; node?: HTMLElement; needsPaint: boolean; needsSend: boolean; sentAt?: number };
   type Gesture = { id: number; kind: 'pan' | 'move' | 'resize' | 'draw' | 'erase'; start: Point; screenY: number; originalTop: number;
-    item?: WhiteboardItem; points: Point[]; last: Point; client: Point; moved: boolean; eraseIds?: Set<string>;
+    item?: WhiteboardItem; points: Point[]; last: Point; client: Point; moved: boolean; erasures?: Map<string, Erasure>;
+    quickInk?: boolean; erasePreviewAt?: number;
     tapStart?: Point; downAt: number };
   let gesture: Gesture | null = null; let frame = 0;
+  let eraserHeartbeat = 0;
   let usingPencil = false;
   let pendingTap: { client: Point; at: number; timer: number; commit(): void } | null = null;
   let composing = false, importingImages = 0;
@@ -282,12 +293,17 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
     n.style.left = `${item.x}px`; n.style.top = `${item.y}px`; n.style.width = `${Math.max(1, item.width)}px`;
     n.style.height = `${Math.max(1, item.height)}px`; n.style.color = item.color || colors[0][1];
   }
+  function inkTag(item: WhiteboardItem | WhiteboardPreview) {
+    return item.kind === 'stroke' ? (item.breaks?.length ? 'path' : 'polyline') : item.kind;
+  }
   function updateInk(node: Element, item: WhiteboardItem | WhiteboardPreview) {
     if (item.kind === 'text') { node.textContent = item.text || ''; return; }
     if (item.kind === 'stroke') {
       const points = item.points || [];
-      const line = points.length === 1 ? `${points[0]} ${points[0][0] + 0.1},${points[0][1]}` : points.join(' ');
-      node.setAttribute('points', line);
+      const withDot = (path: Point[]) => path.length === 1 ? [...path, [path[0][0] + 0.1, path[0][1]]] : path;
+      if (item.breaks?.length) {
+        node.setAttribute('d', inkPaths(points, item.breaks).map(path => `M${withDot(path).join(' L')}`).join(' '));
+      } else node.setAttribute('points', withDot(points).join(' '));
       return;
     }
     const w = Math.max(1, item.width);
@@ -309,7 +325,7 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
       const handle = make('span', 'obo-board__resize'); handle.dataset.boardResize = ''; handle.title = '拖动调整图片大小'; n.append(handle);
     } else {
       const drawing = svg('svg'); drawing.setAttribute('aria-hidden', 'true');
-      const shape = svg(item.kind === 'stroke' ? 'polyline' : item.kind);
+      const shape = svg(inkTag(item));
       updateInk(shape, item);
       drawing.append(shape);
       n.append(drawing);
@@ -334,14 +350,22 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
   }
   function setPreview(key: string, item: WhiteboardPreview | null) {
     if (!item) { clearPreview(key); return; }
-    if (destroyed || element.hidden || (item.kind === 'stroke' && !item.points?.length)
-      || (item.kind !== 'text' && items.has(key)) || gesture?.item?.id === key || typing?.item.id === key) return;
+    const current = items.get(key);
+    if (destroyed || element.hidden || gesture?.erasures?.has(key) || gesture?.item?.id === key || typing?.item.id === key) return;
+    if (item.editBase !== undefined) {
+      if (!current || current.version !== item.editBase) return;
+    } else if ((item.kind === 'stroke' && !item.points?.length) || (item.kind !== 'text' && current)) return;
     const old = previews.get(key);
     let node = old?.node;
     if (node?.dataset.kind === item.kind) {
       styleBox(node, item);
       const content = node.firstElementChild!;
-      updateInk(item.kind === 'text' ? content : content.firstElementChild!, item);
+      if (item.kind === 'text') updateInk(content, item);
+      else {
+        const tag = inkTag(item);
+        if (content.firstElementChild?.localName !== tag) content.replaceChildren(svg(tag));
+        updateInk(content.firstElementChild!, item);
+      }
     } else {
       if (old) clearPreview(key);
       node = paint({ id: key, ...item });
@@ -410,7 +434,8 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
       if (old && !imageReady && (previous === i || (i.version !== undefined && previous?.version === i.version && JSON.stringify(previous) === JSON.stringify(i)))) continue;
       const node = paint(i); if (i.id === selected) node.classList.add('is-selected');
       if (previews.has(i.id)) node.classList.add('has-remote-preview');
-      if (gesture?.eraseIds?.has(i.id) && !gesture.tapStart) node.classList.add('is-erasing');
+      const erasure = gesture?.erasures?.get(i.id);
+      if (erasure && !gesture?.tapStart && matchesErasure(erasure, i)) node.classList.add('is-erasing');
       if (typing?.item.id === i.id || gesture?.item?.id === i.id) node.hidden = true;
       if (old) old.replaceWith(node); else world.append(node); nodes.set(i.id, node);
       if (!imageReady) lastEdited = i.id;
@@ -504,6 +529,80 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
     if (draft) draft.replaceWith(latest); else world.append(latest); draft = latest;
     if (gesture.kind === 'draw' && (gesture.moved || item.kind === 'stroke')) offerPreview(item);
   }
+  function matchesErasure(erasure: Erasure, current?: WhiteboardItem) {
+    return current === erasure.source || (erasure.source.version !== undefined && current?.version === erasure.source.version);
+  }
+  function erasedInk(g: Gesture, from: Point, radius: number) {
+    const left = Math.min(from[0], g.last[0]) - radius, right = Math.max(from[0], g.last[0]) + radius;
+    const topEdge = Math.min(from[1], g.last[1]) - radius, bottom = Math.max(from[1], g.last[1]) + radius;
+    for (const i of items.values()) {
+      if (i.kind === 'image' || i.kind === 'text' || i.x > right || i.x+i.width < left || i.y > bottom || i.y+i.height < topEdge) continue;
+      const old = g.erasures!.get(i.id);
+      if (old && !matchesErasure(old, i)) continue;
+      const paths = clipInk(old?.paths ?? itemInk(i), [from[0]-i.x, from[1]-i.y], [g.last[0]-i.x, g.last[1]-i.y], radius);
+      if (!paths) continue;
+      if (old) { old.paths = paths; old.needsPaint = true; old.needsSend = true; }
+      else g.erasures!.set(i.id, { source: i, paths, needsPaint: true, needsSend: true });
+    }
+  }
+  function drawErasures(g: Gesture) {
+    if (!g.erasures || g.tapStart) return false;
+    const now = win.performance.now();
+    let toSend: Erasure | undefined;
+    for (const [key, erasure] of g.erasures) {
+      if (!matchesErasure(erasure, items.get(key))) {
+        clearErasure(erasure, false); g.erasures.delete(key); continue;
+      }
+      if (erasure.needsPaint) {
+        // The overlay keeps the original item in state until the edit is committed.
+        const ink = packInk(erasure.paths, erasure.paths.length > 1 ? 4096 : 2048);
+        if (ink) {
+          if (erasure.node) erasure.node.remove();
+          if (ink.points.length) {
+            erasure.node = paint({ ...erasure.source, ...ink, kind: 'stroke' });
+            delete erasure.node.dataset.boardItem;
+            erasure.node.classList.add('is-preview'); world.append(erasure.node);
+          }
+          nodes.get(key)?.classList.add('is-erasing');
+        }
+        erasure.needsPaint = false;
+      }
+      if (erasure.sentAt !== undefined && now - erasure.sentAt >= previewHeartbeat) erasure.needsSend = true;
+      if (!toSend && erasure.needsSend && erasure.source.version && actions.onPreview) toSend = erasure;
+    }
+    if (!toSend) return false;
+    if (now - (g.erasePreviewAt ?? -Infinity) >= 42) {
+      const { id: key, version, x, y, width, height, color: inkColor } = toSend.source;
+      const ink = packInk(toSend.paths, 256);
+      if (ink) {
+        actions.onPreview?.(key, { kind: 'stroke', ...ink, editBase: version, x, y, width, height, color: inkColor });
+        toSend.sentAt = now;
+      } else if (toSend.sentAt !== undefined) {
+        actions.onPreview?.(key, null);
+        toSend.sentAt = undefined;
+      }
+      toSend.needsSend = false;
+      g.erasePreviewAt = now;
+    }
+    return [...g.erasures.values()].some(erasure => erasure.needsSend && erasure.source.version);
+  }
+  function clearErasure(erasure: Erasure, keepPreview: boolean) {
+    erasure.node?.remove(); erasure.node = undefined;
+    nodes.get(erasure.source.id)?.classList.remove('is-erasing');
+    if (erasure.sentAt !== undefined && !keepPreview) actions.onPreview?.(erasure.source.id, null);
+  }
+  function saveErasures(erasures?: Map<string, Erasure>) {
+    for (const [key, erasure] of erasures || []) {
+      if (!matchesErasure(erasure, items.get(key))) { clearErasure(erasure, false); continue; }
+      const ink = packInk(erasure.paths, erasure.paths.length > 1 ? 4096 : 2048);
+      const saved = submit(() => {
+        if (!ink) throw new Error('这段笔迹较复杂，请分次擦除。');
+        if (ink.points.length) actions.onEdit({ ...erasure.source, ...ink, kind: 'stroke' });
+        else actions.onRemove(key);
+      });
+      if (!saved) clearErasure(erasure, false);
+    }
+  }
   function track(client: Point) {
     const g = gesture; if (!g) return;
     g.client = client;
@@ -511,19 +610,12 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
     if (g.tapStart && Math.hypot(client[0] - g.tapStart[0], client[1] - g.tapStart[1]) > tapSlop) {
       g.tapStart = undefined;
       finishTap(); // A following stroke must not swallow a preceding dot.
-      for (const key of g.eraseIds || []) nodes.get(key)?.classList.add('is-erasing');
     }
     const previous = g.last;
     g.last = worldPoint(...client);
     if (Math.abs(g.last[0] - g.start[0]) + Math.abs(g.last[1] - g.start[1]) >= 3) g.moved = true;
-    if (g.eraseIds) {
-      const radius = 8 / zoom + 1.5;
-      for (const item of items.values()) {
-        if (g.eraseIds.has(item.id) || !crossesInk(item, previous, g.last, radius)) continue;
-        g.eraseIds.add(item.id);
-        if (!g.tapStart) nodes.get(item.id)?.classList.add('is-erasing');
-      }
-    } else if (g.item?.kind === 'stroke' && g.kind === 'draw') {
+    if (g.erasures) erasedInk(g, previous, 8 / zoom + 1.5);
+    else if (g.item?.kind === 'stroke' && g.kind === 'draw') {
       const last = g.points[g.points.length-1];
       if (Math.abs(g.last[0] - last[0]) + Math.abs(g.last[1] - last[1]) >= 2) {
         if (g.points.length >= 2048) g.points = g.points.filter((_, idx) => idx % 2 === 0);
@@ -532,18 +624,26 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
     }
   }
   function nextFrame() {
+    win.clearTimeout(eraserHeartbeat); eraserHeartbeat = 0;
     frame = 0; const g = gesture;
     if (!g || g.kind === 'pan') return;
     const bounds = surface.getBoundingClientRect(); const y = g.client[1];
     const speed = y < bounds.top + 18 ? -Math.min(12, (bounds.top+18-y)/2) : y > bounds.bottom-18 ? Math.min(12, (y-bounds.bottom+18)/2) : 0;
-    if (speed && g.moved) { panTo(top + speed / zoom, true); track(g.client); frame = win.requestAnimationFrame(nextFrame); }
+    if (speed && g.moved) { panTo(top + speed / zoom, true); track(g.client); }
+    const moreErasures = drawErasures(g);
+    if ((speed && g.moved) || moreErasures) frame = win.requestAnimationFrame(nextFrame);
+    else if (g.erasures && !g.tapStart && [...g.erasures.values()].some(erasure => erasure.sentAt !== undefined)) {
+      eraserHeartbeat = win.setTimeout(() => { if (!frame) frame = win.requestAnimationFrame(nextFrame); }, previewHeartbeat);
+    }
     preview();
   }
-  function cancelGesture(clearDraftPreview = true) {
+  function cancelGesture(clearDraftPreview = true, keepErasurePreviews = false) {
     const g = gesture; gesture = null; win.cancelAnimationFrame(frame); frame = 0;
+    win.clearTimeout(eraserHeartbeat); eraserHeartbeat = 0;
     if (g?.item) endPreview(g.item.id, !clearDraftPreview);
     draft?.remove(); draft = null; if (g?.item) nodes.get(g.item.id)?.removeAttribute('hidden');
-    for (const key of g?.eraseIds || []) nodes.get(key)?.classList.remove('is-erasing');
+    for (const erasure of g?.erasures?.values() || []) clearErasure(erasure, keepErasurePreviews);
+    delete surface.dataset.quickInk;
     if (g && surface.hasPointerCapture(g.id)) surface.releasePointerCapture(g.id);
     notifyIdle();
   }
@@ -560,7 +660,9 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
     const inkTool = tool === 'stroke' || tool === 'eraser';
     if (actions.companion && usingPencil && ev.pointerType === 'touch' && inkTool) return;
     const eraserEnd = ev.pointerType === 'pen' && (ev.button === 5 || (ev.buttons & 32) !== 0);
-    if (gesture || (ev.button !== 0 && !eraserEnd) || !ev.isPrimary || ev.target === typing?.node) return;
+    const quickInk = ev.pointerType === 'mouse' && ev.button === 2 && editable;
+    if (gesture || (ev.button !== 0 && !eraserEnd && !quickInk) || !ev.isPrimary || (ev.target === typing?.node && !quickInk)) return;
+    const activeTool = quickInk ? 'stroke' : tool;
     const client: Point = [ev.clientX, ev.clientY];
     const tapStart = editable && inkTool && !eraserEnd
       && (ev.pointerType === 'pen' || (actions.companion && ev.pointerType === 'touch')) ? client : undefined;
@@ -573,47 +675,48 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
     const target = ev.target as Element; finishText(); surface.focus({ preventScroll: true });
     const p = worldPoint(ev.clientX, ev.clientY); const obj = target.closest<HTMLElement>('[data-board-item]');
     const item = obj && items.get(obj.dataset.boardItem!);
-    if (editable && tool === 'text' && !eraserEnd) {
+    if (editable && activeTool === 'text' && !eraserEnd) {
       const textItem = item?.kind === 'text' ? item : { id: id(), kind: 'text' as const, x: clamp(p[0], 0, worldWidth-300),
         y: p[1], width: 300, height: 36, color, text: '' };
       ev.preventDefault(); startText(textItem); return;
     }
     let kind: Gesture['kind'] = 'pan'; let source: WhiteboardItem | undefined;
-    if (editable && (eraserEnd || tool === 'eraser')) kind = 'erase';
-    else if (editable && tool === 'select' && item) { kind = target.closest('[data-board-resize]') ? 'resize' : 'move'; source = item; select(item.id); }
-    else if (editable && (tool === 'stroke' || tool === 'rect' || tool === 'ellipse')) {
-      kind = 'draw'; source = { id: id(), kind: tool, x: p[0], y: p[1], width: 1, height: 1, color };
+    if (editable && (eraserEnd || activeTool === 'eraser')) kind = 'erase';
+    else if (editable && activeTool === 'select' && item) { kind = target.closest('[data-board-resize]') ? 'resize' : 'move'; source = item; select(item.id); }
+    else if (editable && (activeTool === 'stroke' || activeTool === 'rect' || activeTool === 'ellipse')) {
+      kind = 'draw'; source = { id: id(), kind: activeTool, x: p[0], y: p[1], width: 1, height: 1, color };
     }
     else select('');
     gesture = { id: ev.pointerId, kind, start: p, screenY: ev.clientY, originalTop: top, item: source,
-      points: [p], last: p, client, moved: false, tapStart, downAt: win.performance.now(),
-      eraseIds: kind === 'erase' ? new Set() : undefined };
+      points: [p], last: p, client, moved: false, tapStart, quickInk, downAt: win.performance.now(),
+      erasures: kind === 'erase' ? new Map() : undefined };
+    if (quickInk) surface.dataset.quickInk = '';
     ev.preventDefault(); surface.setPointerCapture(ev.pointerId);
     if (kind === 'draw') preview();
-    if (kind === 'erase') track(client);
+    if (kind === 'erase') { track(client); frame = win.requestAnimationFrame(nextFrame); }
   });
+  surface.addEventListener('contextmenu', ev => { if (editable && ev.button === 2) ev.preventDefault(); });
   surface.addEventListener('pointermove', ev => {
     if (!gesture || gesture.id !== ev.pointerId) return;
+    if (gesture.quickInk && !(ev.buttons & 2)) { finishGesture(ev); return; }
     if (ev.pointerType === 'pen' && (gesture.kind === 'erase' || (gesture.kind === 'draw' && gesture.item?.kind === 'stroke'))) {
       for (const sample of ev.getCoalescedEvents?.() || []) track([sample.clientX, sample.clientY]);
     }
     track([ev.clientX, ev.clientY]);
     if (gesture.moved && gesture.item) nodes.get(gesture.item.id)?.setAttribute('hidden', '');
-    if ((gesture.moved || gesture.kind === 'draw') && !frame) frame = win.requestAnimationFrame(nextFrame);
+    if ((gesture.moved || gesture.kind === 'draw' || gesture.kind === 'erase') && !frame) frame = win.requestAnimationFrame(nextFrame);
   });
-  surface.addEventListener('pointerup', ev => {
+  function finishGesture(ev: PointerEvent) {
     const g = gesture; if (!g || g.id !== ev.pointerId) return;
     track([ev.clientX, ev.clientY]);
     let result: WhiteboardItem | undefined;
     if (editable && g.kind === 'draw' && (g.moved || g.item?.kind === 'stroke')) result = drawBox(g);
     else if (editable && (g.kind === 'move' || g.kind === 'resize') && g.moved && items.has(g.item!.id)) result = selectedBox(g);
-    cancelGesture(!result);
+    cancelGesture(!result, editable);
     if (!editable) return;
     const commit = () => {
       if (result && !submit(() => actions.onEdit(result!)) && g.kind === 'draw') actions.onPreview?.(result.id, null);
-      for (const key of g.eraseIds || []) {
-        if (items.has(key) && !submit(() => actions.onRemove(key))) break;
-      }
+      saveErasures(g.erasures);
     };
     const now = win.performance.now();
     if (g.tapStart && now - g.downAt <= 240) {
@@ -624,7 +727,8 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
         pendingTap = { client: g.tapStart, at: now, commit, timer: win.setTimeout(() => { if (editable) finishTap(); }, doubleTapMs) };
       }
     } else { finishTap(); commit(); }
-  });
+  }
+  surface.addEventListener('pointerup', finishGesture);
   const pointerCancel = (ev: PointerEvent) => {
     if (gesture?.id === ev.pointerId) { cancelGesture(); finishTap(); }
   };

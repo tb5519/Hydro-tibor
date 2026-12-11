@@ -127,7 +127,10 @@ export async function editBoard(id: string, m: Extract<BoardMessage, { type: 'bo
     if (!m.base) await ensureBoard(id);
     const previous = await boards.findOne({ _id: id }, { projection: { [itemPath]: 1, [removedPath]: 1, [`sizes.${key}`]: 1 } });
     const old = previous?.items?.[key];
-    if (!previous || previous.removed?.[key] || (old?.version || 0) !== m.base || (old && m.item && old.kind !== m.item.kind)) throw conflict();
+    // Partially erasing a shape leaves a collection of freehand paths under the original ID.
+    const clippedShape = m.item?.kind === 'stroke' && (old?.kind === 'rect' || old?.kind === 'ellipse');
+    if (!previous || previous.removed?.[key] || (old?.version || 0) !== m.base
+        || (old && m.item && old.kind !== m.item.kind && !clippedShape)) throw conflict();
     const item = m.item && { ...m.item, version: m.base + 1 };
     const bytes = (item ? Buffer.byteLength(JSON.stringify(item)) + 1 : 0) - (old ? Buffer.byteLength(JSON.stringify(old)) + 1 : 0);
     const imageBytes = m.imageData?.length || (m.removeId ? -(previous.sizes?.[key] || 0) : 0);

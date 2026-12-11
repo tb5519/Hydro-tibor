@@ -614,6 +614,14 @@ process.send = message => {
         (async () => {
             await accounts();
             for (const name of (process.env.BOARD_TEST_BROWSERS || 'chromium,webkit').split(',')) {
+                if (!process.env.BOARD_TEST_CASE || process.env.BOARD_TEST_CASE === 'ink') {
+                    const browser = await browserFor(name);
+                    try {
+                        await require('./helpers/whiteboard_ink')({ name, browser, join, startAssist,
+                            startFromLauncher, waitForPresentedBoard, board, item, tool, pasteImage, write });
+                    } finally { await browser.close(); }
+                    if (process.env.BOARD_TEST_CASE === 'ink') continue;
+                }
                 if (process.env.BOARD_TEST_CASE !== 'ipad') await exercise(name);
                 if (process.env.BOARD_TEST_CASE === 'existing') continue;
                 const browser = await browserFor(name);

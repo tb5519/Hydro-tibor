@@ -181,6 +181,8 @@
       cursor: grab
     &[data-tool=text]
       cursor: text
+    &[data-quick-ink]
+      cursor: crosshair
     &:focus, &:focus-visible
       outline: none
   &__world
@@ -212,14 +214,14 @@
     &.is-selected
       outline: 1.5px dashed #2c8379
       outline-offset: 4px
-    .obo-board__surface[data-tool=select] &
+    .obo-board__surface[data-tool=select]:not([data-quick-ink]) &
       cursor: move
     &.is-preview
       pointer-events: none
     &.has-remote-preview
       visibility: hidden
     &.is-erasing
-      opacity: .25
+      visibility: hidden
   &__text, textarea.obo-board__input
     font: 500 24px/1.35 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif
     white-space: pre-wrap

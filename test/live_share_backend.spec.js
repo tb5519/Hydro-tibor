@@ -1989,6 +1989,51 @@ describe('shared lesson board', () => {
         return { instance, sent, closed, tick: async () => { tick(); await instance.queue; } };
     }
 
+    it('relays and saves partially erased strokes as one item with separate subpaths', async () => {
+        const { teacher, learner, sessionId } = await start();
+        const stroke = { ...item('split-stroke', 'stroke'), points: [[0, 15], [110, 15]] };
+        const edit = { type: 'board:edit', sessionId, requestId: 'starting-stroke', base: 0, item: stroke };
+        await teacher.instance.message(edit); await settle();
+
+        const clipped = { ...stroke, points: [[0, 15], [35, 15], [75, 15], [110, 15]], breaks: [2] };
+        const { id: previewId, ...fragment } = clipped;
+        const preview = { type: 'board:preview', sessionId, previewId, item: { ...fragment, editBase: 1 } };
+        await learner.instance.message(preview); await settle();
+        assert.deepEqual(teacher.sent.at(-1).item.breaks, [2]);
+        assert.equal(teacher.sent.at(-1).item.editBase, 1);
+        assert.equal((await model.boards.findOne({ _id: sessionId })).revision, 1);
+
+        const change = { ...edit, requestId: 'partial-stroke-edit', base: 1, item: clipped };
+        await learner.instance.message(change); await settle();
+        assert.deepEqual(JSON.parse(JSON.stringify(teacher.sent.at(-1).item)), { ...clipped, version: 2 });
+        await teacher.instance.message({ type: 'board:sync', sessionId });
+        assert.deepEqual(JSON.parse(JSON.stringify(teacher.sent.at(-1).items)), [{ ...clipped, version: 2 }]);
+
+        for (const breaks of [[0], [4], [2, 2], [3, 2], [1.5], ['2'], null]) {
+            assert.throws(() => boardProtocol.validateBoardMessage({ ...change, item: { ...clipped, breaks } }), errorCode('INVALID_BOARD'));
+            assert.throws(() => boardProtocol.validateBoardRealtime({ ...preview, item: { ...preview.item, breaks } }), errorCode('INVALID_BOARD'));
+        }
+        assert.throws(() => boardProtocol.validateBoardMessage({ ...change, item: { ...item('other-shape', 'rect'), breaks: [1] } }),
+            errorCode('INVALID_BOARD'));
+        assert.throws(() => boardProtocol.validateBoardMessage({ ...change, item: { ...clipped, editBase: 1 } }), errorCode('INVALID_BOARD'));
+        assert.throws(() => boardProtocol.validateBoardRealtime({ ...preview, item: { ...preview.item, editBase: 0 } }), errorCode('INVALID_BOARD'));
+        const empty = { ...fragment, points: [], breaks: [] };
+        assert.throws(() => boardProtocol.validateBoardRealtime({ ...preview, item: empty }), errorCode('INVALID_BOARD'));
+        assert.doesNotThrow(() => boardProtocol.validateBoardRealtime({ ...preview, item: { ...empty, editBase: 1 } }));
+        const dense = { ...preview.item, points: Array.from({ length: 256 }, (_, x) => [x, 15]) };
+        assert.doesNotThrow(() => boardProtocol.validateBoardRealtime({ ...preview, item: dense }));
+        assert.throws(() => boardProtocol.validateBoardRealtime({ ...preview, item: { ...dense, points: [...dense.points, [256, 15]] } }),
+            errorCode('INVALID_BOARD'));
+
+        const shape = item('erasable-shape', 'rect');
+        await teacher.instance.message({ ...edit, requestId: 'starting-shape', item: shape }); await settle();
+        await learner.instance.message({ ...change, requestId: 'partial-shape-edit', item: { ...clipped, id: shape.id } }); await settle();
+        assert.equal(teacher.sent.at(-1).item.id, shape.id);
+        assert.equal(teacher.sent.at(-1).item.kind, 'stroke');
+        await learner.instance.message({ ...change, requestId: 'invalid-change-type', base: 2, item: shape });
+        assert.equal(learner.sent.at(-1).code, 'BOARD_CONFLICT');
+    });
+
     it('relays only to board peers and restores signed scroll and shared visibility after switching direction', async () => {
         const { teacher, learner, peer, sessionId } = await start();
         const open = { type: 'board:visibility', sessionId, open: true, presentationId: 'learner-board-open' };

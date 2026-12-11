@@ -49,7 +49,7 @@ export function createShareWhiteboard(send: (message: any) => boolean, randomId:
   let queuedViewport: number | undefined;
   let followingPeerViewport = false;
   let viewportResync = true;
-  const previews = new Map<string, { item: WhiteboardPreview; student: boolean; at: number }>();
+  const previews = new Map<string, { item: WhiteboardPreview; student: boolean; at: number; source?: string }>();
   const saved = new Map<string, WhiteboardItem>();
   const images = new Map<string, string>();
   const failedImages = new Set<string>();
@@ -156,10 +156,10 @@ export function createShareWhiteboard(send: (message: any) => boolean, randomId:
     previews.clear();
     editor?.clearPreviews();
   }
-  function paintPreview(id: string, item: WhiteboardPreview, student: boolean) {
+  function paintPreview(id: string, item: WhiteboardPreview, student: boolean, source?: string) {
     const at = Date.now();
     for (const [key, value] of previews) if (at - value.at >= previewLifetime) clearPreview(key);
-    previews.set(id, { item, student, at });
+    previews.set(id, { item, student, at, source });
     editor?.setPreview(id, item);
   }
   function visibleItems() {
@@ -332,8 +332,8 @@ export function createShareWhiteboard(send: (message: any) => boolean, randomId:
     } else if (message.type === 'board:preview') {
       if (!opened || (message.student && (!studentCanEdit || message.permissionVersion < permissionVersion))) return;
       if (typeof message.previewId === 'string') {
-        if (!message.item) clearPreview(message.previewId);
-        else paintPreview(message.previewId, message.item, message.student === true);
+        if (message.item) paintPreview(message.previewId, message.item, message.student === true, message.boardSource);
+        else if (previews.get(message.previewId)?.source === message.boardSource) clearPreview(message.previewId);
       } else if (Array.isArray(message.points) && !saved.has(message.strokeId)) {
         if (!message.points.length) { clearPreview(message.strokeId); return; }
         const points = message.points as [number, number][];
@@ -412,6 +412,7 @@ export function createShareWhiteboard(send: (message: any) => boolean, randomId:
         const id = pending[0].id;
         pending = pending.filter(change => change.id !== id);
         if (!saved.has(id)) images.delete(id);
+        sendBoard({ type: 'board:preview', previewId: id, item: null });
         notice = message.message || '未能保存这项修改'; showItems();
         if (!pending.length && deferredClose) finishClose();
         else sync();
