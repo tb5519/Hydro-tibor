@@ -138,6 +138,151 @@ async function write(page, text, x, y) {
     await tool(page, '选择').click();
 }
 
+function worldTop(node) {
+    const matrix = new DOMMatrixReadOnly(getComputedStyle(node).transform);
+    return -matrix.m42 / matrix.m22;
+}
+
+async function waitForSameTop(page, follower) {
+    const selector = surface + ' .obo-board__world';
+    const expected = await page.locator(selector).evaluate(worldTop);
+    await follower.waitForFunction(({ selector, expected }) => {
+        const world = document.querySelector(selector);
+        if (!world) return false;
+        const matrix = new DOMMatrixReadOnly(getComputedStyle(world).transform);
+        return Math.abs(-matrix.m42 / matrix.m22 - expected) < 1;
+    }, { selector, expected });
+    return expected;
+}
+
+async function concurrentViewportTest(teacher, pupil) {
+    const pages = [teacher, pupil];
+    const selector = surface + ' .obo-board__world';
+    await Promise.all(pages.map(async page => {
+        const box = await page.locator(surface).boundingBox();
+        await page.mouse.move(box.x + 85, box.y + 65);
+    }));
+    await pupil.evaluate(() => { window.boardTestTransport.viewports.length = 0; });
+    await Promise.all([teacher.mouse.wheel(0, -750), pupil.mouse.wheel(0, 1130)]);
+    await pupil.waitForFunction(() => new Set(window.boardTestTransport.viewports.map(v => v.viewportId)).size >= 2);
+    const top = await pupil.evaluate(() => window.boardTestTransport.viewports
+        .reduce((a, b) => a.viewportVersion > b.viewportVersion ? a : b).top);
+    for (const page of pages) await page.waitForFunction(({ selector, top }) => {
+        const matrix = new DOMMatrixReadOnly(getComputedStyle(document.querySelector(selector)).transform);
+        return Math.abs(-matrix.m42 / matrix.m22 - top) < 1;
+    }, { selector, top });
+}
+
+async function livePreviewTest(teacher, pupil, sample) {
+    const textPreview = pupil.locator(board + ' [data-board-preview][data-kind="text"]');
+    await tool(teacher, '文字').click();
+    await teacher.locator(surface).click({ position: { x: 110, y: 60 } });
+    const typing = teacher.locator(board + ' textarea');
+    await typing.fill('像素');
+    await textPreview.filter({ hasText: '像素' }).waitFor();
+    await typing.fill(sample);
+    await textPreview.filter({ hasText: sample }).waitFor();
+    assert.equal(await item(pupil, 'text').count(), 0, 'A still-focused text draft is visible before persistence');
+    await tool(teacher, '选择').click();
+    await textPreview.waitFor({ state: 'detached' });
+    await item(pupil, 'text').filter({ hasText: sample }).waitFor();
+
+    await tool(pupil, '画笔').click();
+    const bounds = await pupil.locator(surface).boundingBox();
+    const x = bounds.x + 50, y = bounds.y + 175;
+    const preview = teacher.locator(board + ' [data-board-preview][data-kind="stroke"]');
+    await pupil.mouse.move(x, y);
+    await pupil.mouse.down();
+    try {
+        await pupil.mouse.move(x + 25, y + 10, { steps: 3 });
+        await preview.waitFor();
+        const id = await preview.getAttribute('data-board-preview');
+        const width = (await preview.boundingBox()).width;
+        await pupil.mouse.move(x + 88, y + 30, { steps: 5 });
+        await teacher.waitForFunction(({ id, width }) => {
+            const stroke = document.querySelector('[data-board-preview="' + id + '"]');
+            return stroke && stroke.getBoundingClientRect().width > width + 10;
+        }, { id, width });
+        assert.equal(await item(teacher, 'stroke').count(), 0, 'A growing stroke is visible while the learner still holds the button');
+    } finally { await pupil.mouse.up(); }
+    await item(teacher, 'stroke').waitFor();
+    await preview.waitFor({ state: 'detached' });
+
+    await tool(pupil, '文字').click();
+    await item(pupil, 'text').click();
+    const pupilInput = pupil.locator(board + ' textarea');
+    await pupilInput.fill('还在输入的修改');
+    const teacherPreview = teacher.locator(board + ' [data-board-preview][data-kind="text"]');
+    await teacherPreview.filter({ hasText: '还在输入的修改' }).waitFor();
+    await pupilInput.press('Escape');
+    await teacherPreview.waitFor({ state: 'detached' });
+    await item(teacher, 'text').filter({ hasText: sample }).waitFor();
+}
+
+async function studentPermissionsTest(teacher, pupil, socket) {
+    const toggle = teacher.getByRole('switch', { name: '允许学员编辑' });
+    const sessionSwitch = pupil.getByRole('switch', { name: '允许学员编辑' });
+    assert.equal(await toggle.getAttribute('aria-checked'), 'true');
+    assert.equal(await sessionSwitch.count(), 0);
+    await tool(pupil, '文字').click();
+    await pupil.locator(surface).click({ position: { x: 175, y: 120 } });
+    await pupil.locator(board + ' textarea').fill('锁定时尚未提交的学员草稿');
+    const draft = teacher.locator(board + ' [data-board-preview][data-kind="text"]');
+    await draft.filter({ hasText: '锁定时尚未提交的学员草稿' }).waitFor();
+    await toggle.click();
+    await pupil.locator(board + '[data-readonly="true"]').waitFor();
+    await draft.waitFor({ state: 'detached' });
+    assert.equal(await pupil.locator(board + ' textarea').isVisible(), false);
+
+    // The local room also rejects ordinary edits already in flight when the teacher locks editing.
+    const denied = [['board:edit', 'BOARD_READ_ONLY'], ['board:permissions', 'FORBIDDEN']].map(([operation, code]) => socket.waitForEvent('framereceived', {
+        predicate: frame => {
+            try {
+                const m = JSON.parse(String(frame.payload));
+                return m.type === 'board:error' && m.operation === operation && m.code === code;
+            } catch { return false; }
+        }, timeout: 10000,
+    }));
+    await pupil.evaluate(() => {
+        const { socket, sessionId } = window.boardTestTransport;
+        const id = 'readonly-regression';
+        const textItem = { kind: 'text', x: 10, y: 20, width: 70, height: 36, text: '锁定后的文字', color: '#245edb' };
+        for (const payload of [
+            { type: 'board:edit', requestId: 'readonly-request', base: 0, item: { ...textItem, id } },
+            { type: 'board:preview', previewId: id, item: textItem },
+            { type: 'board:permissions', permissionId: 'student-attempt', studentCanEdit: true },
+        ]) socket.send(JSON.stringify({ ...payload, sessionId }));
+    });
+    await Promise.all(denied);
+    assert.equal(await toggle.getAttribute('aria-checked'), 'false');
+    assert.equal(await item(teacher, 'text').filter({ hasText: '锁定后的文字' }).count(), 0);
+    assert.equal(await draft.count(), 0);
+
+    await tool(teacher, '文字').click();
+    await teacher.locator(surface).click({ position: { x: 215, y: 120 } });
+    await teacher.locator(board + ' textarea').fill('老师仍在演示');
+    await pupil.locator(board + ' [data-board-preview]').filter({ hasText: '老师仍在演示' }).waitFor();
+    await teacher.locator(board + ' textarea').press('Escape');
+
+    const bounds = await pupil.locator(surface).boundingBox();
+    await pupil.mouse.move(bounds.x + 70, bounds.y + 45);
+    await pupil.mouse.wheel(0, 340);
+    await pupil.waitForFunction(selector => {
+        const matrix = new DOMMatrixReadOnly(getComputedStyle(document.querySelector(selector)).transform);
+        return Math.abs(matrix.m42 / matrix.m22) > 200;
+    }, surface + ' .obo-board__world');
+    await waitForSameTop(pupil, teacher);
+    await tool(pupil, '收起演示板').click();
+    await teacher.locator(board).waitFor({ state: 'hidden' });
+    await pupil.locator(launch).click();
+    await pupil.locator(board + '[data-readonly="true"]').waitFor();
+    await waitForPresentedBoard(teacher);
+    await pupil.reload({ waitUntil: 'domcontentloaded' });
+    await pupil.locator(board + '[data-readonly="true"]').waitFor();
+    await toggle.click();
+    await pupil.locator(board + '[data-readonly="false"]').waitFor();
+}
+
 async function pasteImage(page) {
     const png = new PNG({ width: 120, height: 68 });
     const heart = ['011000110', '111101111', '111111111', '011111110', '001111100', '000111000', '000010000'];
@@ -266,7 +411,25 @@ async function exercise(name) {
                 pupilSockets.add(socket);
                 socket.on('close', () => pupilSockets.delete(socket));
             }
-        });
+        }, { init: () => {
+            const send = WebSocket.prototype.send;
+            WebSocket.prototype.send = function (data) {
+                if (typeof data === 'string' && new URL(this.url).pathname.endsWith('/live-share/conn')) {
+                    try {
+                        const message = JSON.parse(data);
+                        if (message.type === 'board:sync' && window.boardTestTransport?.socket !== this) {
+                            window.boardTestTransport = { socket: this, sessionId: message.sessionId, viewports: [] };
+                            this.addEventListener('message', event => {
+                                if (!String(event.data).includes('board:viewport')) return;
+                                const view = JSON.parse(event.data);
+                                if (view.type === 'board:viewport') window.boardTestTransport.viewports.push(view);
+                            });
+                        }
+                    } catch { /* Heartbeats use plain text. */ }
+                }
+                return send.call(this, data);
+            };
+        } });
         const teacher = await join(browser, 'board_teacher', checkPrivate('teacher sent private text', 'framesent'));
         await personalBoardTest(teacher, pupil);
         assert.equal(await teacher.locator(launch).isVisible(), false);
@@ -288,25 +451,20 @@ async function exercise(name) {
         await dragControl(teacher, teacher.locator(board + ' [data-board-drag]'), 48, 36);
         assert.deepEqual(await pupil.locator(board).boundingBox(), pupilDialog);
         await tool(pupil, '收起演示板').click();
+        await teacher.locator(board).waitFor({ state: 'hidden' });
         const [originalSocket] = pupilSockets;
         assert.ok(originalSocket, 'Student is connected to the shared class');
         await Promise.all([originalSocket.waitForEvent('close'), pupil.context().setOffline(true)]);
         const replay = pupil.waitForEvent('websocket', socket => new URL(socket.url()).pathname.endsWith('/live-share/conn'))
-            .then(async socket => {
-                await waitForPresentationMessage(socket);
-                return socket;
-            });
-        const [pupilSocket] = await Promise.all([replay, pupil.context().setOffline(false)]);
+            .then(socket => waitForPresentationMessage(socket, false));
+        await Promise.all([replay, pupil.context().setOffline(false)]);
+        assert.equal(await pupil.locator(board).isVisible(), false, 'A closed board stays closed after reconnect');
+        await startFromLauncher(pupil);
+        await waitForPresentedBoard(teacher);
         const sample = '像素画练习：找到爱心的对称轴';
-        // Neither the replayed open nor the following classroom edit should reopen the same presentation.
-        await Promise.all([pupilSocket.waitForEvent('framereceived', {
-            predicate: frame => String(frame.payload).includes(sample), timeout: 15000,
-        }), write(teacher, sample, 110, 60)]);
-        assert.equal(await pupil.locator(board).isVisible(), false);
-        await tool(teacher, '收起演示板').click();
-        await startFromLauncher(teacher);
-        await waitForPresentedBoard(pupil);
-        await draw(pupil, '画笔', 50, 175);
+        const [currentSocket] = pupilSockets;
+        await studentPermissionsTest(teacher, pupil, currentSocket);
+        await livePreviewTest(teacher, pupil, sample);
         await item(pupil, 'text').filter({ hasText: '像素画练习：找到爱心的对称轴' }).waitFor();
         await item(teacher, 'stroke').waitFor();
         assert.equal(await item(teacher, 'text').filter({ hasText: privateNote }).count(), 0);
@@ -317,8 +475,17 @@ async function exercise(name) {
         await tool(pupil, '选择').click();
         await item(teacher, 'text').filter({ hasText: '像素画练习：寻找对称轴' }).waitFor();
         assert.equal(await item(teacher, 'text').count(), 1, 'A learner edits the teacher’s original text object');
-        await draw(teacher, '矩形', 235, 152);
+        await tool(teacher, '矩形').click();
+        const rectArea = await teacher.locator(surface).boundingBox();
+        await teacher.mouse.move(rectArea.x + 235, rectArea.y + 152);
+        await teacher.mouse.down();
+        try {
+            await teacher.mouse.move(rectArea.x + 295, rectArea.y + 182, { steps: 5 });
+            await pupil.locator(board + ' [data-board-preview][data-kind="rect"]').waitFor();
+            assert.equal(await item(pupil, 'rect').count(), 0);
+        } finally { await teacher.mouse.up(); }
         await item(pupil, 'rect').waitFor();
+        await pupil.locator(board + ' [data-board-preview][data-kind="rect"]').waitFor({ state: 'detached' });
         await pasteImage(pupil);
         await Promise.all([waitImage(teacher), waitImage(pupil)]);
         const image = item(teacher, 'image');
@@ -333,16 +500,26 @@ async function exercise(name) {
             fs.mkdirSync(process.env.BOARD_TEST_SCREENSHOTS, { recursive: true });
             await teacher.screenshot({ path: path.join(process.env.BOARD_TEST_SCREENSHOTS, name + '-teacher.png') });
             await pupil.screenshot({ path: path.join(process.env.BOARD_TEST_SCREENSHOTS, name + '-following.png') });
+            const permission = teacher.getByRole('switch', { name: '允许学员编辑' });
+            await permission.click();
+            await pupil.locator(board + '[data-readonly="true"]').waitFor();
+            await teacher.locator(board).screenshot({ path: path.join(process.env.BOARD_TEST_SCREENSHOTS, name + '-teacher-editing-paused.png') });
+            await pupil.locator(board).screenshot({ path: path.join(process.env.BOARD_TEST_SCREENSHOTS, name + '-student-readonly.png') });
+            await permission.click();
+            await pupil.locator(board + '[data-readonly="false"]').waitFor();
         }
         await checkPan(teacher, -6000, '演示板上方');
-        await checkPan(teacher, 15000, '演示板下方');
+        await waitForSameTop(teacher, pupil);
+        await checkPan(pupil, 15000, '演示板下方');
+        await waitForSameTop(pupil, teacher);
+        await concurrentViewportTest(teacher, pupil);
         await item(pupil, 'text').filter({ hasText:'演示板下方' }).waitFor({ state:'attached' });
         assert.equal(await item(pupil, 'text').count(), 3);
         const readIds = page => page.locator(board + ' [data-board-item]').evaluateAll(nodes => nodes.map(n => n.dataset.boardItem).sort());
         const ids = await readIds(pupil);
         assert.equal(ids.length, 6);
         await tool(pupil, '收起演示板').click();
-        await tool(teacher, '收起演示板').click();
+        await teacher.locator(board).waitFor({ state: 'hidden' });
         await teacher.getByRole('button', { name: '分享我的画面', exact: true }).click();
         await teacher.locator('[data-teacher-share-controls][data-mode="broadcast"]').waitFor();
         await startFromLauncher(teacher);
@@ -356,15 +533,19 @@ async function exercise(name) {
         await item(teacher, 'text').filter({ hasText: privateNote }).waitFor();
         await write(teacher, secondPrivateNote, 215, 118);
         await tool(teacher, '收起演示板').click();
-        assert.deepEqual(await readIds(pupil), ids);
+        assert.equal(await pupil.locator(board).isVisible(), false, 'The personal board stays private');
         const penToggle = teacher.getByRole('button', { name:'允许学员批注' });
         await penToggle.click();
+        await startFromLauncher(pupil);
+        await waitForPresentedBoard(teacher);
+        assert.deepEqual(await readIds(pupil), ids);
         await draw(pupil, '椭圆', 120, 170);
         await startFromLauncher(teacher);
         await item(teacher, 'ellipse').waitFor();
         assert.equal(await item(teacher, 'text').filter({ hasText: secondPrivateNote }).count(), 0);
         const snapshot = await readIds(teacher);
-        await Promise.all([tool(teacher, '收起演示板').click(), tool(pupil, '收起演示板').click()]);
+        await tool(teacher, '收起演示板').click();
+        await pupil.locator(board).waitFor({ state: 'hidden' });
         await teacher.getByRole('button', { name: '查看学员画面', exact: true }).click();
         await teacher.locator('[data-teacher-share-controls][data-mode="assist"]').waitFor();
         await startFromLauncher(teacher);
@@ -375,8 +556,18 @@ async function exercise(name) {
         // Offline/online drives the product's socket close and reconnect logic without touching the teacher.
         await pupil.context().setOffline(true);
         await pupil.locator(board + '[data-readonly="true"]').waitFor();
+        const teacherWorld = teacher.locator(surface + ' .obo-board__world');
+        const before = await teacherWorld.evaluate(worldTop);
+        const scrollArea = await teacher.locator(surface).boundingBox();
+        await teacher.mouse.move(scrollArea.x + 90, scrollArea.y + 90);
+        await teacher.mouse.wheel(0, -720);
+        await teacher.waitForFunction(oldTop => {
+            const matrix = new DOMMatrixReadOnly(getComputedStyle(document.querySelector('[data-whiteboard]:not([hidden]) .obo-board__world')).transform);
+            return Math.abs(-matrix.m42 / matrix.m22 - oldTop) > 100;
+        }, before);
         await pupil.context().setOffline(false);
         await waitForPresentedBoard(pupil);
+        await waitForSameTop(teacher, pupil);
         await waitImage(pupil);
         assert.deepEqual(await readIds(pupil), snapshot);
         // Reloading a learner tab preserves the live connection's board, including independently fetched bitmaps.
@@ -401,6 +592,7 @@ async function exercise(name) {
         await startFromLauncher(teacher);
         await pupil.goto(returnTo, { waitUntil: 'domcontentloaded' });
         await waitForPresentedBoard(pupil);
+        assert.equal(await teacher.getByRole('switch', { name: '允许学员编辑' }).getAttribute('aria-checked'), 'true');
         await write(teacher, '新的演示板', 90, 65);
         await item(pupil, 'text').filter({hasText:'新的演示板'}).waitFor();
         assert.equal((await readIds(pupil)).length, 1);
@@ -409,7 +601,7 @@ async function exercise(name) {
         await teacher.getByRole('button', { name: '断开共享', exact: true }).click();
         await pupil.locator(launch).waitFor({state:'hidden'});
         assert.deepEqual([...exposed], [], 'Private notes stayed off the live transport');
-        console.log('PASS '+ name + ' authenticated personal assistant entry, private account draft across reload, no class created, clean collaborative session, independent floating controls, concurrent text and drawing, '
+        console.log('PASS '+ name + ' authenticated personal assistant entry, private draft isolation, two-way open/close and viewport, read-only enforcement, in-progress strokes/shapes and text, '
             + 'clipboard image roundtrip and movement, vertical expansion, automatic student opening in both modes, restored presentation on reload and reconnect, student edits while page annotations disabled, and fresh board after restart');
     } finally { await browser.close(); }
 }

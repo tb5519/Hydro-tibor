@@ -110,7 +110,7 @@ export function installBoardCompanion(endpoint: string, uid: number, login: stri
   function leaveShared() {
     clearTimeout(joinTimeout);
     choice.accepted = ''; choice.followingDesktop = undefined; requested = ''; confirmed = ''; rememberView();
-    if (shared) { shared.withdrawPresentation(); shared.destroy(); shared = undefined; }
+    if (shared) { shared.destroy(); shared = undefined; }
     send({ type: 'companion:leave' });
   }
   function closePersonal() {
@@ -122,6 +122,11 @@ export function installBoardCompanion(endpoint: string, uid: number, login: stri
     choice.inBoard = false;
     if (shared || requested || choice.accepted) leaveShared();
     closePersonal(); rememberView(); refresh();
+  }
+  function sharedClosed() {
+    if (!choice.followingDesktop) { exitBoard(); return; }
+    leaveShared();
+    void openPersonal();
   }
   function dismiss() {
     exitBoard();
@@ -189,14 +194,14 @@ export function installBoardCompanion(endpoint: string, uid: number, login: stri
           leaveShared(); if (!personal || personal.element.hidden) void openPersonal(); return;
         }
         personal?.close();
-        shared = createShareWhiteboard(send, randomId, { companion: true, followDesktop: !!choice.followingDesktop, onClose: exitBoard,
+        shared = createShareWhiteboard(send, randomId, { companion: true, onClose: sharedClosed,
           onOpenError: () => joinFailed('课堂演示板未能打开，请再试一次。') });
         if (choice.followingDesktop) choice.followingDesktop = 'joined';
         rememberView();
       } finally { if (attaching === connection) attaching = ''; refresh(); }
     }
     shared.bind(room, true);
-    if (!shared.isOpen()) await shared.open();
+    if (!shared.isOpen()) await shared.open(!!choice.followingDesktop);
     refresh();
   }
   function status(next: BoardRoom | null, joined: boolean) {

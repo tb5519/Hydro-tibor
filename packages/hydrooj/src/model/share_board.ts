@@ -1,6 +1,6 @@
 import { LiveShareError } from '../lib/live_share';
 import type { BoardItem, BoardMessage } from '../lib/share_board';
-import { boards } from './live_share';
+import { boards, boardViewports } from './live_share';
 
 export type BoardPresenter = 'primary' | 'companion';
 export interface ShareBoardDoc {
@@ -8,7 +8,9 @@ export interface ShareBoardDoc {
     items: Record<string, BoardItem>; images: Record<string, string>; removed: Record<string, boolean>; sizes: Record<string, number>;
     presentationId?: string; presentationVersion?: number; recentPresentationIds?: string[];
     presenters?: Partial<Record<BoardPresenter, string>>;
+    studentCanEdit?: boolean; permissionVersion?: number; permissionId?: string; recentPermissionIds?: string[];
 }
+export interface BoardViewportDoc { _id: string, top: number, viewportVersion: number, viewportId?: string, expiresAt: Date }
 
 // Leave room for the message envelope. Image payloads are projected out of every snapshot.
 const MAX_ITEM_BYTES = 340 * 1024;
@@ -16,6 +18,7 @@ const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const MAX_ISSUED_IDS = 16384;
 export const boardExpiry = (now = Date.now()) => new Date(now + 24 * 60 * 60 * 1000);
 const conflict = () => new LiveShareError('BOARD_CONFLICT', '这项内容已经改变，请同步后再修改。');
+export const boardReadOnly = () => new LiveShareError('BOARD_READ_ONLY', '老师已暂停学员编辑演示板。');
 
 async function ensureBoard(id: string) {
     try {
@@ -25,9 +28,14 @@ async function ensureBoard(id: string) {
     } catch (err) { if (err.code !== 11000) throw err; }
 }
 
-const presentationProjection = { presentationId: 1, presentationVersion: 1 };
+const permissionProjection = { permissionId: 1, permissionVersion: 1, studentCanEdit: 1 };
+const permissionState = (board: ShareBoardDoc | null) => ({
+    permissionId: board?.permissionId, permissionVersion: board?.permissionVersion || 0, studentCanEdit: board?.studentCanEdit !== false,
+});
+const presentationProjection = { presentationId: 1, presentationVersion: 1, ...permissionProjection };
 const presentationState = (board: ShareBoardDoc | null) => ({
     presentationId: board?.presentationId || null, presentationVersion: board?.presentationVersion || 0,
+    ...permissionState(board),
 });
 
 export async function boardPresentation(id: string) {
@@ -55,6 +63,48 @@ export async function setBoardPresentation(id: string, presenter: BoardPresenter
     return { changed: !!updated, state: updated ? presentationState(updated) : await boardPresentation(id) };
 }
 
+export async function setBoardVisibility(id: string, presentationId: string, open: boolean) {
+    await ensureBoard(id);
+    const updated = await boards.findOneAndUpdate({ _id: id, recentPresentationIds: { $ne: presentationId } }, {
+        $set: { expiresAt: boardExpiry(), ...(open && { presentationId, presenters: { primary: presentationId } }) },
+        ...(!open && { $unset: { presentationId: '', presenters: '' } }),
+        $inc: { presentationVersion: 1 },
+        $push: { recentPresentationIds: { $each: [presentationId], $slice: -64 } },
+    }, { returnDocument: 'after', projection: presentationProjection });
+    return { changed: !!updated, state: updated ? presentationState(updated) : await boardPresentation(id) };
+}
+
+export async function boardPermissions(id: string) {
+    return permissionState(await boards.findOne({ _id: id }, { projection: permissionProjection }));
+}
+
+export async function setBoardPermissions(id: string, permissionId: string, studentCanEdit: boolean) {
+    await ensureBoard(id);
+    const updated = await boards.findOneAndUpdate({ _id: id, recentPermissionIds: { $ne: permissionId } }, {
+        $set: { expiresAt: boardExpiry(), permissionId, studentCanEdit }, $inc: { permissionVersion: 1 },
+        $push: { recentPermissionIds: { $each: [permissionId], $slice: -64 } },
+    }, { returnDocument: 'after', projection: permissionProjection });
+    return { changed: !!updated, state: updated ? permissionState(updated) : await boardPermissions(id) };
+}
+
+const viewportState = (doc: BoardViewportDoc | null) => ({ top: doc?.top || 0, viewportVersion: doc?.viewportVersion || 0, viewportId: doc?.viewportId });
+
+export async function boardViewport(id: string) {
+    return viewportState(await boardViewports.findOne({ _id: id }));
+}
+
+export async function setBoardViewport(id: string, top: number, viewportId?: string) {
+    const update = { $set: { top, expiresAt: boardExpiry(), ...(viewportId && { viewportId }) }, $inc: { viewportVersion: 1 },
+        ...(!viewportId && { $unset: { viewportId: '' as const } }) };
+    try {
+        return viewportState(await boardViewports.findOneAndUpdate({ _id: id }, update, { returnDocument: 'after', upsert: true }));
+    } catch (error) {
+        if (error.code !== 11000) throw error;
+        // Concurrent first scroll from the two sides may race the initial upsert.
+        return viewportState(await boardViewports.findOneAndUpdate({ _id: id }, update, { returnDocument: 'after' }));
+    }
+}
+
 export async function boardState(id: string) {
     const board = await boards.findOne({ _id: id }, { projection: { items: 1, revision: 1 } });
     return { revision: board?.revision || 0, items: Object.values(board?.items || {}) };
@@ -68,7 +118,7 @@ export async function boardImage(id: string, imageId: string) {
     return data;
 }
 
-export async function editBoard(id: string, m: Extract<BoardMessage, { type: 'board:edit' }>) {
+export async function editBoard(id: string, m: Extract<BoardMessage, { type: 'board:edit' }>, student = false) {
     const key = `i_${m.removeId || m.item.id}`;
     // Keep the current image outside the projection even when moving a large pasted image.
     const itemPath = `items.${key}`;
@@ -84,6 +134,7 @@ export async function editBoard(id: string, m: Extract<BoardMessage, { type: 'bo
     const versionFilter = old ? { [`${itemPath}.version`]: m.base } : { [itemPath]: { $exists: false }, [removedPath]: { $exists: false } };
     const changed = await boards.findOneAndUpdate({
         _id: id, ...versionFilter, ...(!old && { issued: { $lt: MAX_ISSUED_IDS } }),
+        ...(student && { studentCanEdit: { $ne: false } }),
         ...(bytes > 0 && { itemBytes: { $lte: MAX_ITEM_BYTES - bytes } }),
         ...(imageBytes > 0 && { imageBytes: { $lte: MAX_IMAGE_BYTES - imageBytes } }),
     }, {
@@ -93,6 +144,7 @@ export async function editBoard(id: string, m: Extract<BoardMessage, { type: 'bo
         ...(m.removeId && { $unset: { [itemPath]: '', [imagePath]: '', [`sizes.${key}`]: '' } }),
     }, { projection: { revision: 1 }, returnDocument: 'after' });
     if (!changed) {
+        if (student && !(await boardPermissions(id)).studentCanEdit) throw boardReadOnly();
         if (!await boards.findOne({ _id: id, ...versionFilter }, { projection: { _id: 1 } })) throw conflict();
         throw new LiveShareError('BOARD_FULL', '演示板内容较多，请删除不需要的内容后再试。');
     }

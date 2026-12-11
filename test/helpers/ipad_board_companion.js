@@ -247,7 +247,17 @@ module.exports = async function ipadBoardTest({ name, browser, domain, join, sta
         await wait(item(pupil, 'stroke').nth(1));
     }
     await checkPenAndEraser(ipad, [teacher, pupil], name, board, item, tool);
-    assert.equal(presentations.size, 1, 'An iPad following the teacher edits without starting a second presentation');
+    await tool(pupil, '收起演示板').click();
+    await teacher.locator(board).waitFor({ state: 'hidden' });
+    await wait(ipad.locator(standalone));
+    await wait(item(ipad, 'text').filter({ hasText: draft }));
+    assert.equal(await item(ipad, 'stroke').count(), 0, 'The unfinished personal page does not contain classroom ink');
+    await startFromLauncher(pupil);
+    await waitForPresentedBoard(teacher);
+    await wait(ipad.locator(collaborative + '[data-readonly="false"]'));
+    await wait(item(ipad, 'stroke').first());
+    assert.equal(await item(ipad, 'text').filter({ hasText: draft }).count(), 0);
+    assert.equal(presentations.size, 2, 'Each desktop open has a single presentation ID across all three participants');
     await draw(pupil, '矩形', 180, 150);
     await wait(item(ipad, 'rect'));
     await ipad.context().setOffline(true);
@@ -286,27 +296,22 @@ module.exports = async function ipadBoardTest({ name, browser, domain, join, sta
             for (let i = 0; i < 4; i++) await tap(Math.round(box.x + 90 + i * 20), Math.round(box.y + 110));
         });
         await tool(ipad, '退出手写板').click();
-        await wait(item(teacher, 'stroke').nth(expected - 1));
-        await wait(item(pupil, 'stroke').nth(expected - 1));
         await ipad.locator(collaborative).waitFor({ state: 'hidden' });
+        await Promise.all([teacher, pupil].map(p => p.locator(board).waitFor({ state: 'hidden' })));
     } finally { boards.findOneAndUpdate = update; }
     await ipad.locator(reopen).click();
     await wait(ipad.locator(collaborative + '[data-readonly="false"]'));
-    await wait(item(ipad, 'stroke').nth(expected - 1));
-    await tool(pupil, '收起演示板').click();
-    // Exiting the newest presenter (iPad) reveals the older desktop presentation, without reopening the pupil's board.
-    await Promise.all([waitForPresentationMessage(pupilSocket), tool(ipad, '退出手写板').click()]);
-    assert.equal(await pupil.locator(board).isVisible(), false);
-    // Reloading while the desktop still presents must restore the board. After the last presenter leaves it must stay closed.
-    await pupil.reload({ waitUntil: 'domcontentloaded' });
-    await waitForPresentedBoard(pupil);
-    await Promise.all([waitForPresentationMessage(pupilSocket, false), tool(teacher, '收起演示板').click()]);
+    await Promise.all([teacher, pupil, ipad].map(p => wait(item(p, 'stroke').nth(expected - 1))));
+    await Promise.all([waitForPresentationMessage(pupilSocket, false), tool(pupil, '收起演示板').click()]);
+    await teacher.locator(board).waitFor({ state: 'hidden' });
+    await ipad.locator(collaborative).waitFor({ state: 'hidden' });
     await pupil.reload({ waitUntil: 'domcontentloaded' });
     await wait(pupil.locator('[data-share-whiteboard-launch]'));
-    assert.equal(await pupil.locator(board).isVisible(), false);
+    assert.equal(await pupil.locator(board).isVisible(), false, 'A pupil closure remains closed across reload');
     await ipad.locator(reopen).click();
     await wait(ipad.locator(collaborative + '[data-readonly="false"]'));
     await waitForPresentedBoard(pupil);
+    await waitForPresentedBoard(teacher);
     await ipad.reload({ waitUntil: 'domcontentloaded' });
     await wait(ipad.locator(collaborative + '[data-readonly="false"]'));
     await wait(item(ipad, 'stroke').nth(expected - 1));
@@ -355,7 +360,7 @@ module.exports = async function ipadBoardTest({ name, browser, domain, join, sta
     await wait(ipad.locator(reopen));
     assert.equal(await ipad.locator(board).isVisible(), false, 'An explicit Exit returns to the platform across reload');
     assert.equal(await ipad.locator(invite).isVisible(), false);
-    console.log('PASS ' + name + ' iPad auto-follows only the presenting desktop in both modes; pen-tip double taps, synchronized eraser; '
+    console.log('PASS ' + name + ' iPad follows desktop or learner visibility in both modes and restores private drafts; pen-tip double taps, synchronized eraser; '
         + 'opted-out iPad stays outside, offline-open recovery, uncommitted private notes; '
         + 'personal and classroom board mode across reload, manual exit persisted, three-device pen previews and commits, private note isolation, '
         + 'reconnect, share switch, return to personal board after class, and desktop AV ownership');

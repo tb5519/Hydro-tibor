@@ -12,6 +12,10 @@ export type WhiteboardItem = {
   version?: number;
 };
 
+export interface WhiteboardPreview extends Omit<WhiteboardItem, 'id' | 'imageId' | 'version' | 'kind'> {
+  kind: Exclude<WhiteboardItem['kind'], 'image'>;
+}
+
 interface BoardActions {
   onEdit(item: WhiteboardItem, imageData?: string): void;
   onRemove(id: string): void;
@@ -19,7 +23,9 @@ interface BoardActions {
   onClose?(): void;
   personal?: boolean;
   companion?: boolean;
-  onPenPreview?(strokeId: string, color: string, points: Point[]): void;
+  onPreview?(id: string, item: WhiteboardPreview | null): void;
+  onViewport?(top: number): void;
+  onStudentEditingChange?(allowed: boolean): void;
 }
 type Point = [number, number];
 type Tool = 'select' | 'stroke' | 'eraser' | 'rect' | 'ellipse' | 'text';
@@ -28,6 +34,10 @@ const yLimit = 990_000_000;
 const imageLimit = 240 * 1024;
 const doubleTapMs = 330;
 const tapSlop = 5;
+const previewInterval = 34;
+const previewHeartbeat = 5000;
+const previewExpiry = 15000;
+const previewPointLimit = 128;
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
 const colors = [ ['墨蓝', '#263950'], ['海蓝', '#2563eb'], ['松绿', '#087f72'], ['珊瑚', '#ce4c51'] ];
 const icons = {
@@ -156,6 +166,14 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
     }); palette.append(b);
   }
   const deleteButton = button('remove', '删除选中内容', removeSelected); toolbar.append(palette, deleteButton);
+  let studentCanEdit = true;
+  const editPermission = actions.onStudentEditingChange ? make('button', 'obo-board__permission', '允许学员编辑') : null;
+  if (editPermission) {
+    editPermission.type = 'button'; editPermission.setAttribute('role', 'switch');
+    editPermission.setAttribute('aria-checked', 'true');
+    editPermission.addEventListener('click', () => actions.onStudentEditingChange?.(!studentCanEdit));
+    toolbar.append(editPermission);
+  }
   const surface = make('div', 'obo-board__surface'); surface.dataset.boardSurface = ''; surface.tabIndex = 0;
   surface.setAttribute('aria-label', '演示板，上下滚动可延伸');
   const world = make('div', 'obo-board__world'); surface.append(world);
@@ -163,7 +181,7 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
   const help = make('span', 'obo-board__help', actions.companion ? '笔尖原地轻点两下切换画笔与橡皮擦 · 用「选择」拖动画布' : '上下滚动可延伸 · 可直接粘贴图片');
   const locate = button('focus', '定位最近内容', () => {
     const item = (lastEdited && items.get(lastEdited)) || activeItem();
-    panTo(item ? item.y + item.height / 2 - surface.clientHeight / zoom / 2 : 0);
+    panTo(item ? item.y + item.height / 2 - surface.clientHeight / zoom / 2 : 0, true);
     surface.focus({ preventScroll: true });
   }); locate.append(make('span', '', '定位内容')); footer.append(help, locate);
   element.append(header, toolbar, surface, footer, fileInput);
@@ -223,10 +241,21 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
     topRatio = clamp((vertical - (v?.offsetTop || 0) - 8) / Math.max(1, (v?.height || win.innerHeight) - element.offsetHeight - 16), 0, 1);
     layout();
   }
-  function panTo(y: number) {
-    top = clamp(y, -yLimit, yLimit); world.style.transform = `scale(${zoom}) translateY(${-top}px)`;
+  function panTo(y: number, notify = false) {
+    const previous = top;
+    top = clamp(y, -yLimit, yLimit);
+    world.style.transform = `scale(${zoom}) translateY(${-top}px)`;
     const grid = 24 * zoom; surface.style.backgroundSize = `${grid}px ${grid}px`;
     surface.style.backgroundPosition = `0 ${-(top * zoom) % grid}px`;
+    if (notify && previous !== top) actions.onViewport?.(top);
+  }
+  function setViewport(y: number) {
+    if (destroyed || !Number.isFinite(y)) return;
+    panTo(y);
+    if (gesture?.kind === 'pan') {
+      gesture.originalTop = top;
+      gesture.screenY = gesture.client[1];
+    }
   }
   function choose(next: Tool) {
     finishTap(); finishText(); cancelGesture(); tool = next;
@@ -249,9 +278,26 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
       return false;
     }
   }
-  function styleBox(n: HTMLElement, item: WhiteboardItem) {
+  function styleBox(n: HTMLElement, item: WhiteboardItem | WhiteboardPreview) {
     n.style.left = `${item.x}px`; n.style.top = `${item.y}px`; n.style.width = `${Math.max(1, item.width)}px`;
     n.style.height = `${Math.max(1, item.height)}px`; n.style.color = item.color || colors[0][1];
+  }
+  function updateInk(node: Element, item: WhiteboardItem | WhiteboardPreview) {
+    if (item.kind === 'text') { node.textContent = item.text || ''; return; }
+    if (item.kind === 'stroke') {
+      const points = item.points || [];
+      const line = points.length === 1 ? `${points[0]} ${points[0][0] + 0.1},${points[0][1]}` : points.join(' ');
+      node.setAttribute('points', line);
+      return;
+    }
+    const w = Math.max(1, item.width);
+    const h = Math.max(1, item.height);
+    if (item.kind === 'rect') {
+      node.setAttribute('width', `${w}`); node.setAttribute('height', `${h}`);
+    } else {
+      node.setAttribute('cx', `${w / 2}`); node.setAttribute('cy', `${h / 2}`);
+      node.setAttribute('rx', `${w / 2}`); node.setAttribute('ry', `${h / 2}`);
+    }
   }
   function paint(item: WhiteboardItem) {
     const n = make('div', 'obo-board__item'); n.dataset.boardItem = item.id; n.dataset.kind = item.kind; styleBox(n, item);
@@ -263,23 +309,22 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
       const handle = make('span', 'obo-board__resize'); handle.dataset.boardResize = ''; handle.title = '拖动调整图片大小'; n.append(handle);
     } else {
       const drawing = svg('svg'); drawing.setAttribute('aria-hidden', 'true');
-      if (item.kind === 'stroke') {
-        const line = svg('polyline'); const pts = item.points || [];
-        line.setAttribute('points', pts.length === 1 ? `${pts[0]} ${pts[0][0]+0.1},${pts[0][1]}` : pts.join(' ')); drawing.append(line);
-      } else {
-        const shape = svg(item.kind); const w = Math.max(1, item.width), h = Math.max(1, item.height);
-        if (item.kind === 'rect') { shape.setAttribute('width', `${w}`); shape.setAttribute('height', `${h}`); }
-        else for (const [attr, value] of Object.entries({ cx: w/2, cy: h/2, rx: w/2, ry: h/2 })) shape.setAttribute(attr, `${value}`);
-        drawing.append(shape);
-      }
+      const shape = svg(item.kind === 'stroke' ? 'polyline' : item.kind);
+      updateInk(shape, item);
+      drawing.append(shape);
       n.append(drawing);
     }
     return n;
   }
-  function clearPenPreview(key: string) {
+  function clearPreview(key: string) {
     const old = previews.get(key);
     if (!old) return;
-    win.clearTimeout(old.timeout); old.node.remove(); previews.delete(key);
+    win.clearTimeout(old.timeout);
+    old.node.remove(); previews.delete(key);
+    nodes.get(key)?.classList.remove('has-remote-preview');
+  }
+  function clearPreviews() {
+    for (const key of previews.keys()) clearPreview(key);
   }
   function strokeBox(points: Point[]) {
     const xs = points.map(p => p[0]), ys = points.map(p => p[1]);
@@ -287,14 +332,70 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
     return { x, y, width: Math.max(1, Math.max(...xs) - x), height: Math.max(1, Math.max(...ys) - y),
       points: points.map(([px, py]): Point => [px - x, py - y]) };
   }
-  function setPenPreview(key: string, colorValue: string, points: Point[]) {
-    clearPenPreview(key);
-    if (destroyed || element.hidden || !points.length || items.has(key) || gesture?.item?.id === key) return;
-    const node = paint({ id: key, kind: 'stroke', ...strokeBox(points), color: colorValue });
-    delete node.dataset.boardItem;
-    node.dataset.boardPreview = key; node.classList.add('is-preview');
-    world.append(node);
-    previews.set(key, { node, timeout: win.setTimeout(() => clearPenPreview(key), 3500) });
+  function setPreview(key: string, item: WhiteboardPreview | null) {
+    if (!item) { clearPreview(key); return; }
+    if (destroyed || element.hidden || (item.kind === 'stroke' && !item.points?.length)
+      || (item.kind !== 'text' && items.has(key)) || gesture?.item?.id === key || typing?.item.id === key) return;
+    const old = previews.get(key);
+    let node = old?.node;
+    if (node?.dataset.kind === item.kind) {
+      styleBox(node, item);
+      const content = node.firstElementChild!;
+      updateInk(item.kind === 'text' ? content : content.firstElementChild!, item);
+    } else {
+      if (old) clearPreview(key);
+      node = paint({ id: key, ...item });
+      delete node.dataset.boardItem;
+      node.dataset.boardPreview = key; node.classList.add('is-preview');
+      world.append(node);
+    }
+    if (old) win.clearTimeout(old.timeout);
+    nodes.get(key)?.classList.add('has-remote-preview');
+    previews.set(key, { node, timeout: win.setTimeout(() => clearPreview(key), previewExpiry) });
+  }
+  let offeredPreview: { id: string, item: WhiteboardPreview } | null = null;
+  let sentPreview = '';
+  let previewTimer = 0;
+  let previewAt = -Infinity;
+  function flushPreview() {
+    win.clearTimeout(previewTimer);
+    previewTimer = 0;
+    if (!offeredPreview || !editable || !actions.onPreview) return;
+    const { id: key, item } = offeredPreview;
+    previewAt = win.performance.now();
+    sentPreview = key;
+    actions.onPreview(key, item);
+    previewTimer = win.setTimeout(flushPreview, previewHeartbeat);
+  }
+  function offerPreview(item: WhiteboardItem) {
+    if (!actions.onPreview || item.kind === 'image') return;
+    const { id: key, kind, x, y, width, height, color: ink, text, points } = item;
+    const sampled = points && points.length > previewPointLimit
+      ? Array.from({ length: previewPointLimit }, (_, i) => points[Math.round(i * (points.length - 1) / (previewPointLimit - 1))])
+      : points;
+    offeredPreview = {
+      id: key,
+      item: {
+        kind, x, y, width, height, color: ink || colors[0][1],
+        ...(sampled && { points: sampled }), ...(text !== undefined && { text: text.slice(0, 4000) }),
+      },
+    };
+    const delay = previewInterval - (win.performance.now() - previewAt);
+    if (sentPreview !== key || delay <= 0) flushPreview();
+    else {
+      win.clearTimeout(previewTimer);
+      previewTimer = win.setTimeout(flushPreview, delay);
+    }
+  }
+  function endPreview(key: string, keepUntilCommit = false) {
+    if (offeredPreview?.id === key) {
+      win.clearTimeout(previewTimer);
+      previewTimer = 0;
+      offeredPreview = null;
+    }
+    if (sentPreview !== key) return;
+    sentPreview = '';
+    if (!keepUntilCommit) actions.onPreview?.(key, null);
   }
   function setItems(next: WhiteboardItem[]) {
     if (destroyed) return;
@@ -303,12 +404,12 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
       if (!seen.has(key)) { n.remove(); nodes.delete(key); }
     }
     for (const i of next) {
-      clearPenPreview(i.id);
       const previous = items.get(i.id); const old = nodes.get(i.id);
       // Reconcile image placeholders when a separately requested bitmap arrives.
       const imageReady = i.kind === 'image' && old && !old.querySelector('img') && actions.imageUrl(i.imageId!);
       if (old && !imageReady && (previous === i || (i.version !== undefined && previous?.version === i.version && JSON.stringify(previous) === JSON.stringify(i)))) continue;
       const node = paint(i); if (i.id === selected) node.classList.add('is-selected');
+      if (previews.has(i.id)) node.classList.add('has-remote-preview');
       if (gesture?.eraseIds?.has(i.id) && !gesture.tapStart) node.classList.add('is-erasing');
       if (typing?.item.id === i.id || gesture?.item?.id === i.id) node.hidden = true;
       if (old) old.replaceWith(node); else world.append(node); nodes.set(i.id, node);
@@ -319,14 +420,22 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
   }
   function startText(item: WhiteboardItem) {
     if (!editable) return;
-    finishText(); select(item.id); nodes.get(item.id)?.setAttribute('hidden', '');
+    finishText();
+    if (typing) return;
+    clearPreview(item.id); select(item.id); nodes.get(item.id)?.setAttribute('hidden', '');
     const node = make('textarea', 'obo-board__input'); node.setAttribute('aria-label', '演示板文字');
     node.placeholder = '输入文字'; node.maxLength = 4000; node.value = item.text || ''; styleBox(node, item);
     typing = { node, item }; world.append(node);
-    const resize = () => { node.style.height = '36px'; node.style.height = `${Math.max(36, node.scrollHeight + 2)}px`; };
-    resize(); node.addEventListener('input', resize);
+    const resize = () => {
+      node.style.height = '36px';
+      const height = Math.max(36, node.scrollHeight + 2);
+      node.style.height = `${height}px`;
+      return height;
+    };
+    const update = () => offerPreview({ ...item, text: node.value, height: resize() });
+    resize(); node.addEventListener('input', update);
     node.addEventListener('compositionstart', () => { composing = true; });
-    node.addEventListener('compositionend', () => { composing = false; notifyIdle(); });
+    node.addEventListener('compositionend', () => { composing = false; update(); notifyIdle(); });
     node.addEventListener('blur', () => { if (typing?.node === node) finishText(); });
     node.addEventListener('keydown', ev => {
       if (ev.isComposing || ev.keyCode === 229) return;
@@ -340,11 +449,18 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
     if (save && !editable) return;
     const { node, item } = typing;
     const height = Math.max(36, node.scrollHeight + 2); const text = node.value;
+    const editing = typing;
+    typing = null;
+    let committed = false;
     if (save && text !== (item.text || '')) {
-      if (text.trim() && !submit(() => actions.onEdit({ ...item, text, height }))) return;
-      if (!text.trim() && items.has(item.id) && !submit(() => actions.onRemove(item.id))) return;
+      if (text.trim()) committed = submit(() => actions.onEdit({ ...item, text, height }));
+      else if (items.has(item.id)) committed = submit(() => actions.onRemove(item.id));
+      if (!committed && (text.trim() || items.has(item.id))) {
+        typing = editing; endPreview(item.id); return;
+      }
     }
-    typing = null; composing = false; node.remove(); nodes.get(item.id)?.removeAttribute('hidden'); notifyIdle();
+    endPreview(item.id, committed);
+    composing = false; node.remove(); nodes.get(item.id)?.removeAttribute('hidden'); notifyIdle();
   }
   async function insertImage(file: File) {
     if (!editable || element.hidden || destroyed) return;
@@ -386,22 +502,12 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
     if (draft && gesture.kind !== 'draw') { styleBox(draft, item); return; }
     const latest = paint(item); latest.classList.add('is-preview');
     if (draft) draft.replaceWith(latest); else world.append(latest); draft = latest;
-  }
-  let previewAt = -Infinity;
-  let previewStroke = '';
-  function publishPenPreview() {
-    const g = gesture;
-    if (!actions.onPenPreview || g?.kind !== 'draw' || g.item?.kind !== 'stroke' || !g.moved || g.tapStart
-      || win.performance.now() - previewAt < 130) return;
-    previewAt = win.performance.now(); previewStroke = g.item.id;
-    const count = Math.min(g.points.length, 128);
-    const points = count < 128 ? g.points : Array.from({ length: count }, (_, i) => g.points[Math.round(i * (g.points.length - 1) / (count - 1))]);
-    actions.onPenPreview(g.item.id, g.item.color!, points);
+    if (gesture.kind === 'draw' && (gesture.moved || item.kind === 'stroke')) offerPreview(item);
   }
   function track(client: Point) {
     const g = gesture; if (!g) return;
     g.client = client;
-    if (g.kind === 'pan') { panTo(g.originalTop - (client[1] - g.screenY)/zoom); return; }
+    if (g.kind === 'pan') { panTo(g.originalTop - (client[1] - g.screenY)/zoom, true); return; }
     if (g.tapStart && Math.hypot(client[0] - g.tapStart[0], client[1] - g.tapStart[1]) > tapSlop) {
       g.tapStart = undefined;
       finishTap(); // A following stroke must not swallow a preceding dot.
@@ -430,13 +536,12 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
     if (!g || g.kind === 'pan') return;
     const bounds = surface.getBoundingClientRect(); const y = g.client[1];
     const speed = y < bounds.top + 18 ? -Math.min(12, (bounds.top+18-y)/2) : y > bounds.bottom-18 ? Math.min(12, (y-bounds.bottom+18)/2) : 0;
-    if (speed && g.moved) { panTo(top + speed / zoom); track(g.client); frame = win.requestAnimationFrame(nextFrame); }
-    preview(); publishPenPreview();
+    if (speed && g.moved) { panTo(top + speed / zoom, true); track(g.client); frame = win.requestAnimationFrame(nextFrame); }
+    preview();
   }
-  function cancelGesture(clearPreview = true) {
+  function cancelGesture(clearDraftPreview = true) {
     const g = gesture; gesture = null; win.cancelAnimationFrame(frame); frame = 0;
-    if (clearPreview && previewStroke && g?.item) actions.onPenPreview?.(previewStroke, g.item.color!, []);
-    previewStroke = '';
+    if (g?.item) endPreview(g.item.id, !clearDraftPreview);
     draft?.remove(); draft = null; if (g?.item) nodes.get(g.item.id)?.removeAttribute('hidden');
     for (const key of g?.eraseIds || []) nodes.get(key)?.classList.remove('is-erasing');
     if (g && surface.hasPointerCapture(g.id)) surface.releasePointerCapture(g.id);
@@ -505,7 +610,7 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
     cancelGesture(!result);
     if (!editable) return;
     const commit = () => {
-      if (result) submit(() => actions.onEdit(result!));
+      if (result && !submit(() => actions.onEdit(result!)) && g.kind === 'draw') actions.onPreview?.(result.id, null);
       for (const key of g.eraseIds || []) {
         if (items.has(key) && !submit(() => actions.onRemove(key))) break;
       }
@@ -532,7 +637,7 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
   surface.addEventListener('wheel', ev => {
     if (ev.ctrlKey || ev.target === typing?.node) return;
     ev.preventDefault(); ev.stopPropagation(); finishText();
-    panTo(top + ev.deltaY * (ev.deltaMode === 1 ? 20 : ev.deltaMode === 2 ? surface.clientHeight : 1) / zoom);
+    panTo(top + ev.deltaY * (ev.deltaMode === 1 ? 20 : ev.deltaMode === 2 ? surface.clientHeight : 1) / zoom, true);
   }, { passive: false });
   drag.addEventListener('pointerdown', ev => {
     if (actions.companion || ev.button !== 0 || !ev.isPrimary) return;
@@ -560,7 +665,7 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
       else if (editable && item && direction) {
         ev.preventDefault(); submit(() => actions.onEdit({ ...item, x: clamp(item.x + direction[0]*step, 0, Math.max(0, worldWidth-item.width)), y: coord(item.y + direction[1]*step) }));
       } else if (ev.key === 'PageUp' || ev.key === 'PageDown' || direction?.[1]) {
-        ev.preventDefault(); panTo(top + (direction ? direction[1]*42 : (ev.key === 'PageUp' ? -1 : 1)*surface.clientHeight*0.85) / zoom);
+        ev.preventDefault(); panTo(top + (direction ? direction[1]*42 : (ev.key === 'PageUp' ? -1 : 1)*surface.clientHeight*0.85) / zoom, true);
       }
     }
   });
@@ -568,14 +673,23 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
     element.addEventListener(name, ev => ev.stopPropagation());
   }
   function setStatus(message: string) { status.textContent = message; status.title = message; }
-  function setEditable(value: boolean) {
-    if (!value) cancelGesture();
+  function setStudentCanEdit(allowed: boolean) {
+    studentCanEdit = allowed; editPermission?.setAttribute('aria-checked', String(allowed));
+  }
+  function setEditable(value: boolean, discardDraft = false) {
+    const restoring = value && !editable;
+    if (!value && gesture?.kind !== 'pan') cancelGesture();
+    if (!value && discardDraft) { finishTap(false); finishText(false); }
+    else if (!value && typing) endPreview(typing.item.id);
     if (typing) typing.node.readOnly = !value;
     editable = value; element.dataset.readonly = String(!value); fileButton.disabled = !value;
     for (const [key, b] of tools) b.disabled = !value && key !== 'select';
     for (const b of Array.from(palette.querySelectorAll('button'))) b.disabled = !value;
     deleteButton.disabled = !value || !activeItem();
     if (value && pendingTap && !gesture && win.performance.now() - pendingTap.at >= doubleTapMs) finishTap();
+    if (restoring && !element.hidden && typing && typing.node.value !== (typing.item.text || '')) {
+      offerPreview({ ...typing.item, text: typing.node.value, height: Math.max(36, typing.node.scrollHeight + 2) });
+    }
   }
   function bringToFront() {
     const front = doc.querySelector<HTMLElement>('[data-whiteboard][data-board-front]');
@@ -595,18 +709,19 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
   function close() {
     if (element.hidden) return;
     finishTap(); finishText(); cancelGesture(); positionDrag = null;
+    if (typing) endPreview(typing.item.id);
     if (modal?.open) modal.close();
     element.hidden = true;
-    for (const key of previews.keys()) clearPenPreview(key);
+    clearPreviews();
     if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true }); previousFocus = null;
   }
   win.addEventListener('resize', layout); win.visualViewport?.addEventListener('resize', layout); win.visualViewport?.addEventListener('scroll', layout);
   choose(actions.companion ? 'stroke' : 'select'); element.dataset.drawingBoundary = 'whiteboard';
-  return { element, open, close, whenIdle, setItems, setPenPreview, setStatus, setEditable, destroy() {
+  return { element, open, close, whenIdle, setItems, setPreview, clearPreviews, setViewport, setStatus, setEditable, setStudentCanEdit, destroy() {
     destroyed = true; finishTap(false); finishText(false); cancelGesture(); element.remove();
     win.removeEventListener('resize', layout); win.visualViewport?.removeEventListener('resize', layout); win.visualViewport?.removeEventListener('scroll', layout);
     items.clear(); nodes.clear();
-    for (const key of previews.keys()) clearPenPreview(key);
+    clearPreviews();
   } };
 }
 

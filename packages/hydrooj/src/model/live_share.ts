@@ -6,7 +6,7 @@ import {
 import db from '../service/db';
 import { BUILTIN_ROLES, PERM, PRIV } from './builtin';
 import domain from './domain';
-import type { ShareBoardDoc } from './share_board';
+import type { BoardViewportDoc, ShareBoardDoc } from './share_board';
 import { coll as users } from './user';
 import workspace from './workspace';
 
@@ -31,6 +31,7 @@ interface ShareOccupancy {
 declare module '../service/db' {
     interface Collections {
         'live.share.board': ShareBoardDoc;
+        'live.share.board.viewport': BoardViewportDoc;
         'live.share.presence': SharePresence;
         'live.share.session': ShareSession;
         'live.share.grant': ShareGrant;
@@ -42,6 +43,7 @@ declare module '../service/bus' {
 }
 
 export const boards = db.collection('live.share.board');
+export const boardViewports = db.collection('live.share.board.viewport');
 export const presence = db.collection('live.share.presence');
 export const sessions = db.collection('live.share.session');
 export const grants = db.collection('live.share.grant');
@@ -127,7 +129,7 @@ export async function closeConnection(room: ShareConnection, participants: Share
     if (!result && !await currentTransport(room)) return false;
     retireTransport(room._id);
     await releaseParticipants(connectionKey(room));
-    await boards.deleteOne({ _id: connectionKey(room) });
+    await Promise.all([boards.deleteOne({ _id: connectionKey(room) }), boardViewports.deleteOne({ _id: connectionKey(room) })]);
     const online = await presence.find({ uid: { $in: participants.map((p) => p.uid) }, connected: true }).toArray();
     const audience = new Map([[`${room.teacherUid}:${room.teacherTabId}`, { uid: room.teacherUid, tabId: room.teacherTabId }],
         ...participants.map((p) => [`${p.uid}:${p.tabId}`, { uid: p.uid, tabId: p.tabId }] as const),
@@ -456,6 +458,7 @@ export function apply() {
         db.ensureIndexes(presence, { key: { expiresAt: 1 }, name: 'live_share_presence_expiry', expireAfterSeconds: 0 },
             { key: { workspaceId: 1, uid: 1 }, name: 'live_share_presence_workspace' }),
         db.ensureIndexes(boards, { key: { expiresAt: 1 }, name: 'live_share_board_expiry', expireAfterSeconds: 0 }),
+        db.ensureIndexes(boardViewports, { key: { expiresAt: 1 }, name: 'live_share_board_viewport_expiry', expireAfterSeconds: 0 }),
         db.ensureIndexes(grants, { key: { expiresAt: 1 }, name: 'live_share_grant_expiry', expireAfterSeconds: 0 }),
         db.ensureIndexes(occupancy, { key: { expiresAt: 1 }, name: 'live_share_occupancy_expiry', expireAfterSeconds: 0 }),
         // Room exclusivity is a correctness boundary: fail closed if these

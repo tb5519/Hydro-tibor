@@ -7,13 +7,18 @@ import {
     sessionRole, shareId, sharePage, validateRelayData, validateShareMessage,
 } from '../lib/live_share';
 import { createDesktopTrtcTicket, readLessonMediaConfig } from '../lib/lesson_trtc';
-import { BoardMessage, validateBoardMessage, validateBoardPreview } from '../lib/share_board';
+import {
+    BoardMessage, BoardPreview, BoardViewport, isBoardRealtime, validateBoardMessage, validateBoardRealtime,
+} from '../lib/share_board';
 import { broadcastDrawing, validateBroadcastMessage, validateBroadcastRelay } from '../lib/teacher_broadcast';
 import { PERM, PRIV } from '../model/builtin';
 import * as share from '../model/live_share';
 import domain from '../model/domain';
 import { switchDirection } from '../model/live_share_switch';
-import { boardExpiry, boardImage, boardPresentation, BoardPresenter, boardState, desktopBoardPresentation, editBoard, setBoardPresentation } from '../model/share_board';
+import {
+    boardExpiry, boardImage, boardPermissions, boardPresentation, BoardPresenter, boardReadOnly, boardState, boardViewport,
+    desktopBoardPresentation, editBoard, setBoardPermissions, setBoardPresentation, setBoardViewport, setBoardVisibility,
+} from '../model/share_board';
 import * as broadcast from '../model/teacher_broadcast';
 import token from '../model/token';
 import workspace from '../model/workspace';
@@ -43,6 +48,7 @@ export function emitLiveShare(event: share.ShareEvent) {
 }
 
 type BoardRoom = ShareSession | broadcast.BroadcastRoom;
+const boardEvents = new Set(['board:changed', 'board:preview', 'board:viewport', 'board:presentation', 'board:permissions']);
 
 function emitBoard(room: BoardRoom, message: Record<string, any>) {
     const teacher = { uid: room.teacherUid, tabId: room.teacherTabId };
@@ -63,6 +69,11 @@ abstract class BoardConnection extends ConnectionHandler {
     maxMessageBytes = LIVE_SHARE_MAX_BYTES;
     protected disposed = false;
     protected readonly presenter: BoardPresenter = 'primary';
+    protected readonly boardSource = share.opaqueShareId();
+    private boardLease: { room: BoardRoom, expiresAt: number, permissions: Awaited<ReturnType<typeof boardPermissions>> } | null = null;
+    private readonly draftPreviews = new Map<string, BoardPreview>();
+    private previewTokens = 8;
+    private previewUpdated = Date.now();
     private readonly limiter = new ShareRateLimit();
     private readonly boardDownloads = new ShareRateLimit();
     private pending = 0;
@@ -74,9 +85,11 @@ abstract class BoardConnection extends ConnectionHandler {
 
     async message(payload: any) {
         if (this.disposed) return;
+        const realtime = isBoardRealtime(payload);
         let bytes = 0;
         try {
             this.validateMessage(payload);
+            if (realtime && payload.type === 'board:preview' && (this.pending >= 16 || !this.takePreviewToken(payload))) return;
             bytes = this.limiter.accept(payload);
             // WebSocket callbacks can deliver an entire small-frame burst while
             // the first permission lookup is awaiting I/O. Bound actual queued
@@ -84,7 +97,12 @@ abstract class BoardConnection extends ConnectionHandler {
             if (this.pending >= MAX_PENDING_MESSAGES || this.pendingBytes + bytes > MAX_PENDING_BYTES) {
                 throw new LiveShareError('BACKPRESSURE', '共享正在重新同步，请稍候。');
             }
-        } catch (error) { this.report(error, payload?.type?.startsWith?.('broadcast:'), payload); return; }
+        } catch (error) {
+            if (!realtime || !['RATE_LIMIT', 'BACKPRESSURE'].includes(error.code)) {
+                this.report(error, payload?.type?.startsWith?.('broadcast:'), payload);
+            }
+            return;
+        }
         this.pending++;
         this.pendingBytes += bytes;
         this.queue = this.queue.then(async () => { if (!this.disposed) await this.processMessage(payload); })
@@ -101,6 +119,7 @@ abstract class BoardConnection extends ConnectionHandler {
             this.send({ type: 'board:error', sessionId: shareId(payload.sessionId) ? payload.sessionId : undefined,
                 requestId: shareId(payload.requestId) ? payload.requestId : undefined, imageId: shareId(payload.imageId) ? payload.imageId : undefined,
                 ...(shareId(payload.presentationId) && { presentationId: payload.presentationId }),
+                ...(shareId(payload.permissionId) && { permissionId: payload.permissionId }),
                 operation: payload.type.slice(0, 32), code: known ? error.code : 'UNAVAILABLE', message: known ? error.message : '演示板暂时无法同步，请重试。' });
             return;
         }
@@ -109,25 +128,89 @@ abstract class BoardConnection extends ConnectionHandler {
                 requestId: typeof payload.requestId === 'string' ? payload.requestId.slice(0, 96) : undefined } : {}) });
     }
 
+    private takePreviewToken(preview: BoardPreview) {
+        if ('previewId' in preview ? !preview.item : !preview.points.length) return true;
+        const now = Date.now();
+        this.previewTokens = Math.min(8, this.previewTokens + (now - this.previewUpdated) * 36 / 1000);
+        this.previewUpdated = now;
+        if (this.previewTokens < 1) return false;
+        this.previewTokens--;
+        return true;
+    }
+
+    protected revokeBoardLease() { if (this.boardLease) this.boardLease.expiresAt = 0; }
+
+    protected clearDraftPreviews() {
+        const lease = this.boardLease;
+        const previews = [...this.draftPreviews.values()];
+        this.draftPreviews.clear();
+        if (!lease || share.transportRetired(lease.room._id)) return;
+        for (const preview of previews) {
+            const cleared = 'previewId' in preview ? { ...preview, item: null } : { ...preview, points: [] };
+            try {
+                emitBoard(lease.room, { ...cleared, boardSource: this.boardSource, student: lease.room.teacherUid !== this.user._id,
+                    permissionVersion: lease.permissions.permissionVersion });
+            } catch { /* The receiving preview expires if its clear cannot be delivered. */ }
+        }
+    }
+
+    protected async processBoardRealtime(payload: BoardPreview | BoardViewport) {
+        if (share.transportRetired(payload.sessionId)) return;
+        if (this.boardLease?.room._id !== payload.sessionId || this.boardLease.expiresAt <= Date.now()) {
+            const room = await this.boardRoom(payload.sessionId);
+            const permissions = await boardPermissions(share.connectionKey(room));
+            if (this.boardLease?.room._id !== room._id) this.clearDraftPreviews();
+            this.boardLease = { room, permissions, expiresAt: Date.now() + 500 };
+        }
+        const { room, permissions } = this.boardLease;
+        if (this.disposed || share.transportRetired(room._id)) return;
+        if (payload.type === 'board:viewport') {
+            const state = await setBoardViewport(share.connectionKey(room), payload.top, payload.viewportId);
+            if (!this.disposed && !share.transportRetired(room._id)) emitBoard(room, { type: payload.type, ...state });
+            return;
+        }
+        const student = room.teacherUid !== this.user._id;
+        if (student && !permissions.studentCanEdit) return;
+        const id = 'previewId' in payload ? payload.previewId : payload.strokeId;
+        const active = 'previewId' in payload ? !!payload.item : !!payload.points.length;
+        if (active && this.draftPreviews.size >= 16 && !this.draftPreviews.has(id)) {
+            this.draftPreviews.delete(this.draftPreviews.keys().next().value);
+        }
+        if (active) this.draftPreviews.set(id, payload);
+        else this.draftPreviews.delete(id);
+        emitBoard(room, { ...payload, boardSource: this.boardSource, student, permissionVersion: permissions.permissionVersion });
+    }
+
     protected async processBoard(payload: BoardMessage) {
         let room = await this.boardRoom(payload.sessionId);
         const id = share.connectionKey(room);
         const envelope = { sessionId: room._id, connectionId: id };
-        if (payload.type === 'board:edit' || payload.type === 'board:presentation') {
+        if (payload.type === 'board:edit' || payload.type === 'board:presentation' || payload.type === 'board:visibility' || payload.type === 'board:permissions') {
             let message: Record<string, any>;
             let changed = true;
-            if (payload.type === 'board:presentation') {
-                if (room.teacherUid !== this.user._id) throw new LiveShareError('FORBIDDEN', '只有老师可以为课堂打开演示板。');
-                const result = await setBoardPresentation(id, this.presenter, payload.presentationId, payload.open);
-                message = { type: 'board:presentation', ...result.state };
+            if (payload.type === 'board:presentation' || payload.type === 'board:visibility') {
+                if (payload.type === 'board:presentation' && room.teacherUid !== this.user._id) {
+                    throw new LiveShareError('FORBIDDEN', '此演示板开关需要老师操作。');
+                }
+                const result = payload.type === 'board:visibility' ? await setBoardVisibility(id, payload.presentationId, payload.open)
+                    : await setBoardPresentation(id, this.presenter, payload.presentationId, payload.open);
+                message = { type: 'board:presentation', ...result.state, ...await boardViewport(id) };
                 changed = result.changed;
-            } else {
-                message = { type: 'board:changed', ...await editBoard(id, payload), requestId: payload.requestId };
+            } else if (payload.type === 'board:permissions') {
+                if (room.teacherUid !== this.user._id) throw new LiveShareError('FORBIDDEN', '只有老师可以设置演示板的编辑权限。');
+                const result = await setBoardPermissions(id, payload.permissionId, payload.studentCanEdit);
+                message = { type: 'board:permissions', ...result.state };
+                changed = result.changed;
+            } else if (payload.type === 'board:edit') {
+                const student = room.teacherUid !== this.user._id;
+                if (student && !(await boardPermissions(id)).studentCanEdit) throw boardReadOnly();
+                message = { type: 'board:changed', ...await editBoard(id, payload, student), requestId: payload.requestId };
+                this.draftPreviews.delete(payload.item?.id || payload.removeId);
             }
             // If a direction switch committed during the write, its new audience may have read the previous snapshot.
             const authority = await share.occupancy.findOne({ _id: room.teacherUid, roomId: id, closed: { $ne: true } });
             if (!authority) {
-                await share.boards.deleteOne({ _id: id });
+                await Promise.all([share.boards.deleteOne({ _id: id }), share.boardViewports.deleteOne({ _id: id })]);
                 throw new LiveShareError('ENDED', '这次共享已经结束。');
             }
             if (authority.transportId && authority.transportId !== room._id) {
@@ -136,15 +219,19 @@ abstract class BoardConnection extends ConnectionHandler {
                 if (!room) throw new LiveShareError('STALE_SESSION', '共享方向已改变，请重新同步。');
             }
             if (changed) emitBoard(room, message);
-            if (payload.type === 'board:presentation' && !this.disposed) {
+            if ((payload.type === 'board:presentation' || payload.type === 'board:visibility') && !this.disposed) {
                 this.send({ ...message, sessionId: room._id, connectionId: id,
                     acknowledgedPresentationId: payload.presentationId, acknowledgedOpen: payload.open });
+            } else if (payload.type === 'board:permissions' && !this.disposed) {
+                this.send({ ...message, sessionId: room._id, connectionId: id, acknowledgedPermissionId: payload.permissionId });
             }
         } else {
             let message: Record<string, any>;
             if (payload.type === 'board:sync') message = { type: 'board:state', ...envelope, ...await boardState(id) };
-            else if (payload.type === 'board:presentation-sync') message = { type: 'board:presentation', ...envelope, ...await boardPresentation(id) };
-            else message = { type: 'board:image', ...envelope, imageId: payload.imageId, imageData: await boardImage(id, payload.imageId) };
+            else if (payload.type === 'board:presentation-sync') {
+                const [presentation, viewport] = await Promise.all([boardPresentation(id), boardViewport(id)]);
+                message = { type: 'board:presentation', ...envelope, ...presentation, ...viewport };
+            } else message = { type: 'board:image', ...envelope, imageId: payload.imageId, imageData: await boardImage(id, payload.imageId) };
             if (this.disposed) return;
             if (!await share.currentTransport(room)) throw new LiveShareError('STALE_SESSION', '共享方向已改变，请重新同步。');
             if (this.conn.bufferedAmount > 2 * 1024 * 1024) throw new LiveShareError('BACKPRESSURE', '图片传输中，请稍后重试。');
@@ -200,6 +287,7 @@ export class LiveShareConnectionHandler extends BoardConnection {
 
     protected validateMessage(payload: any) {
         if (typeof payload?.type === 'string' && payload.type.startsWith('broadcast:')) validateBroadcastMessage(payload);
+        else if (isBoardRealtime(payload) && !('strokeId' in payload)) validateBoardRealtime(payload);
         else if (typeof payload?.type === 'string' && payload.type.startsWith('board:')) validateBoardMessage(payload);
         else validateShareMessage(payload);
     }
@@ -254,7 +342,8 @@ export class LiveShareConnectionHandler extends BoardConnection {
             return;
         }
         if (!this.peer) throw new LiveShareError('NOT_READY', '共享连接正在准备，请稍候。');
-        if (Date.now() - this.lastPeerCheck > 3000 || !['relay', 'broadcast:relay'].includes(payload.type)) {
+        const realtime = isBoardRealtime(payload);
+        if (Date.now() - this.lastPeerCheck > 3000 || (!realtime && !['relay', 'broadcast:relay'].includes(payload.type))) {
             const connected = await share.livePresence(this.peer.uid, this.peer.tabId);
             if (!connected || connected.connectionId !== this.connectionId) {
                 if (connected) this.close(4002, 'Tab identity in use');
@@ -263,6 +352,7 @@ export class LiveShareConnectionHandler extends BoardConnection {
             }
             this.lastPeerCheck = Date.now();
         }
+        if (realtime) { await this.processBoardRealtime(payload); return; }
         if (payload.type.startsWith('board:')) { await this.processBoard(payload); return; }
         if (payload.type === 'page') {
             this.peer = await share.updatePresencePage(this.peer, payload);
@@ -590,7 +680,10 @@ export class LiveShareConnectionHandler extends BoardConnection {
             ? event.recipients.some((recipient) => recipient.uid === this.peer.uid && recipient.tabId === this.peer.tabId)
             : event.uid === this.peer.uid && event.tabId === this.peer.tabId;
         if (!addressed) return;
-        if (event.message.type === 'board:preview' && (this.outgoingBytes > 64 * 1024 || this.conn.bufferedAmount > 128 * 1024)) return;
+        if (event.message.type === 'board:preview' && (event.message.boardSource === this.boardSource
+            || this.outgoingBytes > 64 * 1024 || this.conn.bufferedAmount > 128 * 1024)) return;
+        if (!['relay', 'broadcast:relay'].includes(event.message.type) && !isBoardRealtime(event.message)) this.revokeBoardLease();
+        if (event.message.type === 'board:permissions' && !event.message.studentCanEdit && !this.canTeach) this.clearDraftPreviews();
         const bytes = Buffer.byteLength(JSON.stringify(event));
         if (this.outgoingBytes + bytes > 2 * 1024 * 1024) { this.close(1013, 'Shared view needs resynchronization'); return; }
         this.outgoingBytes += bytes;
@@ -612,10 +705,10 @@ export class LiveShareConnectionHandler extends BoardConnection {
             this.close(1013, 'Shared view is too far behind');
             return;
         }
-        if (['board:changed', 'board:preview', 'board:presentation'].includes(event.message.type)) {
-            const preview = event.message.type === 'board:preview';
+        if (boardEvents.has(event.message.type)) {
+            const realtime = isBoardRealtime(event.message);
             if (share.transportRetired(event.message.sessionId)) return;
-            if (preview && this.previewSession === event.message.sessionId && Date.now() < this.previewAuthorizedUntil) {
+            if (realtime && this.previewSession === event.message.sessionId && Date.now() < this.previewAuthorizedUntil) {
                 this.send(event.message); return;
             }
             // A followed tab, retired direction, or removed viewer must also lose the event stream.
@@ -709,13 +802,17 @@ export class LiveShareConnectionHandler extends BoardConnection {
     }
 
     @subscribe('user/delcache')
-    onUserPermissionsChanged() { this.previewAuthorizedUntil = 0; this.lastAuthorization = 0; this.lastBroadcastAuthorization = 0; }
+    onUserPermissionsChanged() {
+        this.revokeBoardLease(); this.previewAuthorizedUntil = 0;
+        this.lastAuthorization = 0; this.lastBroadcastAuthorization = 0;
+    }
 
     @subscribe('domain/delete-cache')
-    onDomainPermissionsChanged() { this.previewAuthorizedUntil = 0; this.lastAuthorization = 0; this.lastBroadcastAuthorization = 0; }
+    onDomainPermissionsChanged() { this.onUserPermissionsChanged(); }
 
     async cleanup() {
         this.disposed = true;
+        this.clearDraftPreviews();
         if (this.peer) {
             if (!await share.disconnectPresence(this.peer)) return;
             const room = await broadcast.roomFor(this.peer);
@@ -767,8 +864,6 @@ export class BoardCompanionConnectionHandler extends BoardConnection {
     private roomCache: BoardRoom;
     private desktopPresentationId: string | null = null;
     private checkedAt = 0;
-    private previewTokens = 3;
-    private previewUpdated = Date.now();
     private outgoingBytes = 0;
 
     async prepare() {
@@ -796,7 +891,7 @@ export class BoardCompanionConnectionHandler extends BoardConnection {
     protected validateMessage(payload: any) {
         if (payload?.type === 'companion:join' && shareId(payload.connectionId) && Object.keys(payload).length === 2) return;
         if (payload?.type === 'companion:leave' && Object.keys(payload).length === 1) return;
-        if (payload?.type === 'board:preview') { validateBoardPreview(payload); return; }
+        if (isBoardRealtime(payload)) { validateBoardRealtime(payload); return; }
         validateBoardMessage(payload);
     }
 
@@ -833,6 +928,7 @@ export class BoardCompanionConnectionHandler extends BoardConnection {
     private async refresh(announce: boolean, checkPresentation = false) {
         const room = await this.lookup();
         if (this.disposed) return;
+        if (room?._id !== this.roomCache?._id) this.revokeBoardLease();
         if (!room) this.desktopPresentationId = null;
         else if (checkPresentation || !this.roomCache || share.connectionKey(this.roomCache) !== share.connectionKey(room)) {
             this.desktopPresentationId = await desktopBoardPresentation(share.connectionKey(room));
@@ -869,6 +965,7 @@ export class BoardCompanionConnectionHandler extends BoardConnection {
 
     protected async processMessage(payload: any) {
         if (payload.type === 'companion:leave') {
+            this.clearDraftPreviews(); this.revokeBoardLease();
             const owned = this.presentation;
             if (owned && owned.connectionId === this.joined) {
                 await this.refresh(false);
@@ -879,26 +976,14 @@ export class BoardCompanionConnectionHandler extends BoardConnection {
             this.presentation = null; this.joined = ''; this.announce(true); return;
         }
         if (payload.type === 'companion:join') {
+            this.revokeBoardLease();
             await this.refresh(false, true);
             if (this.disposed || !this.roomCache || share.connectionKey(this.roomCache) !== payload.connectionId) {
                 this.announce(true); return;
             }
             this.joined = payload.connectionId; this.announce(true); return;
         }
-        if (payload.type === 'board:preview') {
-            const now = Date.now();
-            this.previewTokens = Math.min(3, this.previewTokens + (now - this.previewUpdated) * 8 / 1000);
-            this.previewUpdated = now;
-            if (this.previewTokens < 1) return;
-            this.previewTokens--;
-            if (!this.joined) return;
-            if (now - this.checkedAt >= 900 || share.transportRetired(payload.sessionId)) await this.refresh(false);
-            const room = this.roomCache;
-            if (!this.disposed && room?._id === payload.sessionId && this.joined === share.connectionKey(room)) {
-                emitBoard(room, { type: 'board:preview', strokeId: payload.strokeId, color: payload.color, points: payload.points });
-            }
-            return;
-        }
+        if (isBoardRealtime(payload)) { await this.processBoardRealtime(payload); return; }
         await this.processBoard(payload);
         if (payload.type === 'board:presentation') {
             if (payload.open) this.presentation = { connectionId: this.joined, id: payload.presentationId };
@@ -909,23 +994,26 @@ export class BoardCompanionConnectionHandler extends BoardConnection {
     @subscribe('live-share/event')
     async onBoardEvent({ uid, message }: share.ShareEvent) {
         if (this.disposed || uid !== this.user._id) return;
+        if (message.type === 'board:preview' && message.boardSource === this.boardSource) return;
         const starts = ['started', 'broadcast:started'].includes(message.type) && message.sessionId !== this.roomCache?._id;
         const ends = message.type === 'connection:ended' && this.roomCache && message.connectionId === share.connectionKey(this.roomCache);
         const presentation = message.type === 'board:presentation';
         if (starts || ends || (presentation && !this.joined)) {
+            this.revokeBoardLease();
             // An idle tablet may discover its teacher's desktop presentation, but board content still requires a join.
             this.queue = this.queue.then(() => this.refresh(false, true)).catch(error => this.handleRefreshError(error));
             await this.queue;
             return;
         }
-        if (!this.joined || this.joined !== message.connectionId || !['board:changed', 'board:preview', 'board:presentation'].includes(message.type)) return;
+        if (!this.joined || this.joined !== message.connectionId || !boardEvents.has(message.type)) return;
         if (message.type === 'board:preview' && (this.outgoingBytes > 64 * 1024 || this.conn.bufferedAmount > 128 * 1024)) return;
+        if (message.type === 'board:permissions') this.revokeBoardLease();
         const bytes = Buffer.byteLength(JSON.stringify(message));
         if (this.outgoingBytes + bytes > 2 * 1024 * 1024) { this.stopUnavailable(); return; }
         this.outgoingBytes += bytes;
         const send = async () => {
             if (this.disposed || this.joined !== message.connectionId) return;
-            if (message.type !== 'board:preview' || Date.now() - this.checkedAt >= 900
+            if (!isBoardRealtime(message) || Date.now() - this.checkedAt >= 500
                 || this.roomCache?._id !== message.sessionId) await this.refresh(false, presentation);
             if (this.disposed || this.joined !== message.connectionId || this.roomCache?._id !== message.sessionId) return;
             if (this.conn.bufferedAmount > 2 * 1024 * 1024) { this.stopUnavailable(); return; }
@@ -935,7 +1023,10 @@ export class BoardCompanionConnectionHandler extends BoardConnection {
         await this.queue;
     }
 
-    async cleanup() { this.disposed = true; this.joined = ''; this.roomCache = null; }
+    async cleanup() {
+        this.disposed = true; this.clearDraftPreviews();
+        this.joined = ''; this.roomCache = null;
+    }
 }
 
 export class DesktopPageExitHandler extends Handler {

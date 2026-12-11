@@ -137,6 +137,35 @@
       content: ''
     &[aria-pressed=true]::before
       box-shadow: 0 0 0 2px white, 0 0 0 3px var(--ink)
+  button.obo-board__permission
+    display: inline-flex
+    align-items: center
+    flex: 0 0 auto
+    gap: 6px
+    margin-left: auto
+    padding: 4px 8px
+    min-height: 29px
+    border: 1px solid var(--board-line)
+    border-radius: 7px
+    background: #fff
+    color: #526775
+    font-family: inherit
+    font-size: 12px
+    font-weight: 600
+    line-height: 1.2
+    white-space: nowrap
+    &::before
+      width: 15px
+      height: 9px
+      border-radius: 8px
+      background: radial-gradient(circle at 4.5px center, #fff 0 2.3px, transparent 2.6px), #82939b
+      content: ''
+    &[aria-checked=true]
+      border-color: #abd0c9
+      background: #e8f5f2
+      color: #115e55
+      &::before
+        background: radial-gradient(circle at 10.5px center, #fff 0 2.3px, transparent 2.6px), #22796f
   &__surface
     position: relative
     flex: 1 1 auto
@@ -187,6 +216,8 @@
       cursor: move
     &.is-preview
       pointer-events: none
+    &.has-remote-preview
+      visibility: hidden
     &.is-erasing
       opacity: .25
   &__text, textarea.obo-board__input

@@ -96,7 +96,7 @@ beforeEach(async () => {
     busListeners = []; busEvents = [];
     logins = new Map([2, 3, 10, 11, 12, 99].map((uid) => [`login-${uid}`, { uid, scope: '3', expireAt: new Date(Date.now() + 60000) }]));
     await Promise.all(['live.share.presence', 'live.share.session', 'live.share.grant', 'live.share.occupancy', 'live.broadcast.room',
-        'live.share.board', 'domain.user', 'user', 'workspace.student', 'workspace.member']
+        'live.share.board', 'live.share.board.viewport', 'domain.user', 'user', 'workspace.student', 'workspace.member']
         .map((name) => database.collection(name).deleteMany({})));
     await accounts.insertMany([2, 3, 10, 11, 12, 99].map((_id) => ({ _id, priv: 2, uname: `user-${_id}` })));
     await workspaceMembers.insertMany([
@@ -1988,6 +1988,88 @@ describe('shared lesson board', () => {
         busListeners.push({ onShareEvent: event => instance.onBoardEvent(event), get outgoing() { return instance.queue; } });
         return { instance, sent, closed, tick: async () => { tick(); await instance.queue; } };
     }
+
+    it('relays only to board peers and restores signed scroll and shared visibility after switching direction', async () => {
+        const { teacher, learner, peer, sessionId } = await start();
+        const open = { type: 'board:visibility', sessionId, open: true, presentationId: 'learner-board-open' };
+        await learner.instance.message(open); await settle();
+        assert.equal(teacher.sent.at(-1).presentationId, open.presentationId);
+        assert.ok(learner.sent.some(m => m.acknowledgedPresentationId === open.presentationId));
+        const { id: previewId, ...content } = item('teacher-preview');
+        const preview = { type: 'board:preview', sessionId, previewId, item: { ...content, text: '' } };
+        await teacher.instance.message(preview); await settle();
+        assert.equal(learner.sent.at(-1).previewId, previewId);
+        assert.equal(learner.sent.at(-1).item.text, '');
+        assert.ok(!teacher.sent.some(m => m.previewId === previewId));
+        assert.ok(!peer.sent.some(m => m.previewId === previewId));
+        assert.equal((await model.boards.findOne({ _id: sessionId })).revision, 0);
+        await teacher.instance.message({ ...preview, item: null }); await settle();
+        assert.equal(learner.sent.at(-1).item, null);
+
+        const viewport = (top, viewportId) => ({ type: 'board:viewport', sessionId, top, viewportId });
+        await teacher.instance.message(viewport(2100, 'teacher-viewport')); await settle();
+        assert.equal(learner.sent.at(-1).top, 2100);
+        await learner.instance.message(viewport(-600, 'learner-viewport')); await settle();
+        assert.equal(teacher.sent.at(-1).viewportVersion, 2);
+        assert.equal(teacher.sent.at(-1).viewportId, 'learner-viewport');
+        await peer.instance.message(viewport(100, 'unrelated-viewport'));
+        assert.equal(peer.sent.at(-1).code, 'FORBIDDEN');
+        await teacher.instance.message({ type: 'switch', sessionId, mode: 'broadcast', requestId: 'shared-board-switch' });
+        await settle();
+        const next = teacher.sent.find(m => m.type === 'switch:ready').sessionId;
+        await learner.instance.message({ type: 'board:presentation-sync', sessionId: next });
+        assert.equal(learner.sent.at(-1).top, -600);
+        assert.equal(learner.sent.at(-1).viewportVersion, 2);
+        assert.equal(learner.sent.at(-1).presentationId, open.presentationId);
+        await learner.instance.message({ ...open, sessionId: next, open: false, presentationId: 'learner-board-close' });
+        await settle();
+        assert.equal(teacher.sent.at(-1).presentationId, null);
+        await learner.instance.message({ ...open, sessionId: next });
+        assert.equal(learner.sent.at(-1).presentationId, null, 'an acknowledgment retry must not reopen the board');
+        await teacher.instance.message({ type: 'broadcast:stop', sessionId: next }); await settle();
+        assert.equal(await model.boardViewports.countDocuments({ _id: sessionId }), 0);
+    });
+
+    it('applies the teacher’s edit switch before an in-flight learner write and blocks learner drafts until allowed again', async () => {
+        const { teacher, learner, sessionId } = await start();
+        const toggle = (studentCanEdit, permissionId) => ({ type: 'board:permissions', sessionId, studentCanEdit, permissionId });
+        const edit = (objectId) => ({ type: 'board:edit', sessionId, requestId: `${objectId}-request`, base: 0, item: item(objectId) });
+        const { id: previewId, ...content } = item('learner-preview');
+        const preview = { type: 'board:preview', sessionId, previewId, item: content };
+        await learner.instance.message(preview); await settle();
+        assert.equal(teacher.sent.at(-1).permissionVersion, 0);
+        assert.equal(teacher.sent.at(-1).student, true);
+
+        const update = model.boards.findOneAndUpdate;
+        let release, writing;
+        const gate = new Promise(resolve => { release = resolve; });
+        const entered = new Promise(resolve => { writing = resolve; });
+        model.boards.findOneAndUpdate = async function (filter, operations, options) {
+            if (operations.$inc?.revision) { writing(); await gate; }
+            return update.call(this, filter, operations, options);
+        };
+        try {
+            const pending = learner.instance.message(edit('in-flight-learner-edit'));
+            await entered;
+            await teacher.instance.message(toggle(false, 'teacher-lock-board')); await settle();
+            release(); await pending; await settle();
+            assert.equal(learner.sent.at(-1).code, 'BOARD_READ_ONLY');
+            assert.equal((await model.boards.findOne({ _id: sessionId })).revision, 0);
+        } finally { release(); model.boards.findOneAndUpdate = update; }
+        assert.ok(teacher.sent.some(m => m.previewId === previewId && m.item === null), 'locking clears unfinished learner work');
+        const frameCount = teacher.sent.length;
+        await learner.instance.message(preview); await settle();
+        assert.equal(teacher.sent.length, frameCount);
+        await learner.instance.message(toggle(true, 'learner-unlock-board'));
+        assert.equal(learner.sent.at(-1).code, 'FORBIDDEN');
+        await teacher.instance.message(edit('teacher-still-edits')); await settle();
+        assert.equal(learner.sent.at(-1).item.id, 'teacher-still-edits');
+        await teacher.instance.message(toggle(true, 'teacher-unlock-board')); await settle();
+        await learner.instance.message(preview); await settle();
+        assert.equal(teacher.sent.at(-1).permissionVersion, 2);
+        await learner.instance.message(edit('learner-permitted')); await settle();
+        assert.equal(teacher.sent.at(-1).item.id, 'learner-permitted');
+    });
 
     it('automatically announces a teacher presentation to exactly its current students and restores it after a direction change', async () => {
         const { teacher, learner, peer, sessionId } = await start(true);
