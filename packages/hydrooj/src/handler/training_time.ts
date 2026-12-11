@@ -110,7 +110,8 @@ export class DailyQuizTrainingGrantHandler extends Handler {
         this.response.addHeader('Vary', 'Cookie, Authorization');
         this.response.body = { trainingTime: null };
         const { sessionId, questionId } = this.request.query;
-        if (!isTrainingStudent(this) || sessionId !== `${this.user._id}-${beijingDay()}`
+        const quizDay = beijingDay();
+        if (!isTrainingStudent(this) || sessionId !== `${this.user._id}-${quizDay}`
             || typeof questionId !== 'string' || !/^[1-9]\d*$/.test(questionId)) return;
         const session = await dailyQuiz.sessionColl.findOne({ _id: sessionId, uid: this.user._id, rolledForward: { $ne: true } },
             { projection: { cursor: 1, 'items.id': 1, 'items.domainId': 1, 'items.sourceId': 1, 'items.cancelled': 1 } });
@@ -118,7 +119,7 @@ export class DailyQuizTrainingGrantHandler extends Handler {
         if (!item || item.cancelled || item.id !== Number(questionId)) return;
         const policy = await dailyQuiz.effectivePolicy(this.user._id);
         if (!policy.enabled || !policy.domains.some((rule) => rule.domainId === item.domainId)) return;
-        const config = await trainingConfig(this, item.domainId, { kind: 'daily', pid: item.sourceId });
+        const config = await trainingConfig(this, item.domainId, { kind: 'daily', pid: item.sourceId, quizDay });
         if (config) this.response.body.trainingTime = { ...config, refreshUrl: dailyRefreshUrl(sessionId, item.id) };
     }
 }
@@ -148,10 +149,10 @@ export async function injectTrainingConfig(handler: Handler) {
         let config;
         try {
             const session = await dailyQuiz.sessionColl.findOne({ _id: state.sessionId, uid: handler.user._id },
-                { projection: { items: { $elemMatch: { id: state.current.id } } } });
+                { projection: { day: 1, items: { $elemMatch: { id: state.current.id } } } });
             const item = session?.items?.[0];
             if (!item || item.cancelled || item.domainId !== state.current.domainId) return;
-            config = await trainingConfig(handler, item.domainId, { kind: 'daily', pid: item.sourceId });
+            config = await trainingConfig(handler, item.domainId, { kind: 'daily', pid: item.sourceId, quizDay: session.day });
         } catch (error) {
             logger.warn('Unable to resolve daily training source', error);
             config = { ...trainingContext(handler, state.current.domainId, ''), sourceToken: '', pendingSource: true };

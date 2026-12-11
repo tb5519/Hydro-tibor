@@ -64,6 +64,7 @@ before(async () => {
         '../lib/learning_time': {}, '../lib/training_problem_details': {},
         '../lib/training_dashboard': load('packages/hydrooj/src/lib/training_dashboard.ts'),
         '../utils': { Time: {} }, './builtin': { PERM, PRIV, STATUS: {} }, './domain': domainModel,
+        './daily_quiz': {},
         '../lib/personal_training_growth': {}, './user': userModel, './workspace': workspaceModel, './record': {}, './problem': {}, './training_time': {}, './class_time': model,
     });
     await model.apply({ db });

@@ -11,6 +11,8 @@ export interface TrainingSource {
     pid: number;
     /** The source bank of a shared contest problem when it differs from the learner’s classroom. */
     problemDomainId?: string;
+    /** Beijing date of the authorized daily quiz session. Older ledgers omit it. */
+    quizDay?: string;
 }
 
 /** Exact server-credited activity, retained so imported lessons can mask only
@@ -25,6 +27,7 @@ export function trainingDay(time: Date | number = Date.now()) {
 }
 
 export function trainingSourceKey(source: TrainingSource) {
+    if (source.kind === 'daily' && source.quizDay) return JSON.stringify([source.kind, source.quizDay, source.pid]);
     return source.problemDomainId ? JSON.stringify([source.kind, source.problemDomainId, source.pid]) : `${source.kind}:${source.pid}`;
 }
 

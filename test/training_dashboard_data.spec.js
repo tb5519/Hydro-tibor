@@ -27,7 +27,7 @@ const PRIV = { PRIV_USER_PROFILE: 2, PRIV_EDIT_SYSTEM: 1, PRIV_JUDGE: 4 };
 const STATUS = { STATUS_ACCEPTED: 1 };
 const fixedNow = Date.parse('2026-10-25T18:00:00+08:00');
 const priorNow = moment.now;
-let mongod; let client; let db; let daily; let records; let domains; let accounts; let problems; let classes;
+let mongod; let client; let db; let daily; let records; let domains; let accounts; let problems; let classes; let quizSessions;
 let model; let personalGrowth; let dbContext;
 let startedAt = new Date('2026-10-05T00:00:00+08:00');
 const classrooms = [
@@ -66,6 +66,7 @@ before(async () => {
     db = client.db('training_dashboard');
     daily = db.collection('daily'); records = db.collection('records'); domains = db.collection('domain.user');
     accounts = db.collection('user'); problems = db.collection('problem'); classes = db.collection('classes');
+    quizSessions = db.collection('daily.quiz.session');
     const helper = load('packages/hydrooj/src/lib/training_dashboard.ts');
     const clock = load('packages/hydrooj/src/lib/training_time.ts');
     const learning = load('packages/hydrooj/src/lib/learning_time.ts', { './training_time': clock });
@@ -93,6 +94,11 @@ before(async () => {
         canViewBy: (pdoc, viewer) => !pdoc.hidden || viewer.hasPerm(PERM.PERM_VIEW_PROBLEM_HIDDEN),
     };
     const userAccess = { getById: async (domainId, uid) => account(uid, domainId), getMulti: (query) => accounts.find(query) };
+    const dailyQuiz = load('packages/hydrooj/src/model/daily_quiz.ts', {
+        '../service/db': db, '../error': {}, '../lib/daily_quiz': {}, '../lib/domain_type': {},
+        '../lib/objective': {}, '../lib/point_lottery': {}, './builtin': { PERM, PRIV },
+        './document': {}, './domain': {}, './storage': {}, './user': userAccess, './workspace': {},
+    });
     const problemDetails = load('packages/hydrooj/src/lib/training_problem_details.ts', {
         './training_dashboard': helper, '../model/problem': problemAccess, '../model/user': userAccess,
     });
@@ -103,6 +109,7 @@ before(async () => {
         '../lib/personal_training_growth': personalGrowth,
         '../utils': { Time: { getObjectID: (time) => ObjectId.createFromTime(Math.floor(+time / 1000)) } },
         './domain': { collUser: domains },
+        './daily_quiz': dailyQuiz,
         '../lib/training_problem_details': problemDetails,
         './problem': problemAccess,
         './record': { coll: records, RECORD_PRETEST: 'pretest', RECORD_GENERATE: 'generate' },
@@ -116,7 +123,7 @@ before(async () => {
     });
 });
 beforeEach(async () => {
-    await Promise.all([daily.deleteMany({}), records.deleteMany({}), domains.deleteMany({}), accounts.deleteMany({}), problems.deleteMany({}), classes.deleteMany({})]);
+    await Promise.all([daily, records, domains, accounts, problems, classes, quizSessions].map((collection) => collection.deleteMany({})));
     startedAt = new Date('2026-10-05T00:00:00+08:00');
     await accounts.insertMany([
         { _id: 101, uname: 'alice', displayName: '小艾', priv: 2 },
@@ -486,15 +493,105 @@ describe('teacher dashboard real data aggregation and authorization', () => {
         const admin = await model.loadTrainingDashboard(handler({ student: '101', domains: 'python' }));
         assert.equal(admin.detail.problems[0].title, '未公开竞赛题目');
     });
-    it('attributes daily practice to the actual question and keeps standalone IDE time outside ranked questions', async () => {
-        await daily.updateOne({ uid: 101, domainId: 'python', day: '2026-10-25' }, { $set: { seconds: 1500 }, $push: { sources: {
-            key: 'daily:1', kind: 'daily', pid: 1, seconds: 600,
-        } } });
-        const first = await model.loadTrainingDashboard(handler({ student: '101', domains: 'python' }));
-        assert.equal(first.detail.problems.length, 1);
-        assert.equal(first.detail.problems[0].title, 'Python 题目');
-        assert.equal(first.detail.problems[0].estimatedSeconds, 2100);
+    it('groups daily practice by session date across authorized classrooms and separates ordinary submissions', async () => {
+        const day = '2026-10-25';
+        const at = (time) => new Date(`${day}T${time}:00+08:00`);
+        const source = { kind: 'daily', pid: 1, quizDay: day };
+        const pythonTime = { ...source, start: +at('10:00'), end: +at('10:10') };
+        const cppTime = { ...source, start: +at('10:15'), end: +at('10:17') };
+        await daily.updateOne({ uid: 101, domainId: 'python', day }, {
+            $set: { seconds: 1500, intervals: [pythonTime] }, $push: { sources: { ...source, seconds: 600 } },
+        });
+        await daily.insertMany([
+            { ...timer(101, 'cpp', day, 120, source), intervals: [cppTime] },
+            timer(101, 'python', '2026-10-24', 120, { kind: 'daily', pid: 1 }),
+            timer(101, 'cpp', '2026-10-24', 60, { kind: 'daily', pid: 1 }),
+            timer(101, 'python', '2026-10-18', 60, { kind: 'daily', pid: 1 }),
+        ]);
+        await classes.insertOne({ workspaceId: 'school', domainId: 'python', uid: 101, externalId: 'daily-overlap',
+            startAt: at('10:05'), endAt: at('10:10') });
+        const answer = (correct) => ({ correct, earnedPoints: Number(correct), answeredAt: at('11:05') });
+        await quizSessions.insertMany([
+            { _id: `101-${day}`, uid: 101, day, items: [
+                { domainId: 'python', sourceId: 1, answer: answer(true) },
+                { domainId: 'python', sourceId: 2 },
+                { domainId: 'cpp', sourceId: 1, answer: answer(false) },
+                { domainId: 'cpp', sourceId: 3, cancelled: true },
+                { domainId: 'foreign', sourceId: 1, answer: answer(true) },
+            ] },
+            { _id: `102-${day}`, uid: 102, day, items: [{ domainId: 'python', sourceId: 1, answer: answer(false) }] },
+        ]);
+
+        const query = { student: '101', period: 'thisWeek' };
+        const first = await model.loadTrainingDashboard(handler(query));
+        const practice = first.detail.problems.filter((item) => item.kind === 'daily');
+        assert.deepEqual(Array.from(practice, (item) => [item.quizDay, item.questionCount]), [[day, 3], ['2026-10-24', 2]]);
+        const today = practice[0];
+        assert.equal(today.title, '（2026-10-25）每日一练（3 题）');
+        assert.equal(today.submits, 2);
+        assert.equal(today.correctCount, 1);
+        assert.equal(today.estimatedSeconds, 720);
+        assert.equal(today.autonomousSeconds, 420);
+        assert.equal(today.classTrainingSeconds, 300);
+        assert.equal(today.hasEstimate, false);
+        assert.match(today.domainName, /Python 训练/);
+        assert.match(today.domainName, /C\+\+ 训练/);
+        assert(!today.domainName.includes('foreign'));
+        assert.equal(practice[1].estimatedSeconds, 180);
+        assert.equal(practice[1].submits, 0, 'legacy timers do not fabricate quiz answers');
+        const ordinary = first.detail.problems.find((item) => item.kind === 'problem' && item.domainId === 'python');
+        assert.equal(ordinary.title, 'Python 题目');
+        assert.equal(ordinary.estimatedSeconds, 1500);
+        assert.equal(ordinary.submits, 3);
+        assert.equal(ordinary.accepted, true);
         assert.equal(first.detail.otherPracticeSeconds, 0);
+
+        const restricted = await model.loadTrainingDashboard(handler(query, 11));
+        const limited = restricted.detail.problems.find((item) => item.quizDay === day);
+        assert.equal(limited.title, '（2026-10-25）每日一练（2 题）');
+        assert.equal(limited.domainName, 'Python 训练');
+        assert.equal(limited.estimatedSeconds, 600);
+        assert.equal(limited.submits, 1);
+        assert.equal(limited.correctCount, 1);
+        const previous = await model.loadTrainingDashboard(handler({ ...query, period: 'custom',
+            start: '2026-10-18', end: '2026-10-18' }));
+        assert.deepEqual(Array.from(previous.detail.problems, (item) => item.title), ['（2026-10-18）每日一练（1 题）']);
+    });
+    it('keeps the stamped quiz date when only the time after midnight belongs to this week', async () => {
+        const uid = 102;
+        const domainId = 'cpp';
+        const quizDay = '2026-10-18';
+        const midnight = Date.parse('2026-10-19T00:00:00+08:00');
+        const at = (seconds) => new Date(midnight + seconds * 1000);
+        const ledger = load('packages/hydrooj/src/model/training_time.ts', {
+            '../lib/training_time': load('packages/hydrooj/src/lib/training_time.ts'),
+            '../service/db': { collection: (name) => name === 'training.time.daily' ? daily : db.collection(name) },
+            '../error': { ValidationError }, '../logger': { Logger: class { warn() {} } },
+        });
+        await Promise.all([daily.deleteMany({ uid }), records.deleteMany({ uid })]);
+        await quizSessions.insertOne({ _id: `${uid}-${quizDay}`, uid, day: quizDay, items: [
+            { domainId, sourceId: 1, answer: { correct: true, earnedPoints: 1, answeredAt: at(-30) } },
+            { domainId, sourceId: 2 },
+        ] });
+        const token = await ledger.issueSourceGrant(uid, domainId, { kind: 'daily', pid: 1, quizDay }, at(-22));
+        const active = await ledger.startSession(uid, domainId, token, 'daily-session-through-midnight', at(-20));
+        await ledger.heartbeat(uid, domainId, active.sessionId, 1, false, false, at(20));
+
+        const query = { student: String(uid), domains: domainId };
+        const current = await model.loadTrainingDashboard(handler({ ...query, period: 'thisWeek' }));
+        const previous = await model.loadTrainingDashboard(handler({ ...query, period: 'custom', start: quizDay, end: quizDay }));
+        for (const result of [current, previous]) {
+            assert.equal(result.detail.timeBreakdown.trainingSeconds, 20);
+            assert.equal(result.detail.problems.length, 1);
+            const [row] = result.detail.problems;
+            assert.equal(row.quizDay, quizDay);
+            assert.equal(row.title, '（2026-10-18）每日一练（2 题）');
+            assert.equal(row.estimatedSeconds, 20);
+            assert.equal(row.submits, 1);
+            assert.equal(row.correctCount, 1);
+        }
+    });
+    it('keeps standalone IDE time outside ranked questions', async () => {
         const second = await model.loadTrainingDashboard(handler({ student: '102' }));
         assert.equal(second.detail.otherPracticeSeconds, 1800);
         assert.equal(second.detail.periods.week.seconds, 1800);

@@ -11,6 +11,7 @@ import { loadTrainingProblemDetails, type ProblemRecord } from '../lib/training_
 import type { Handler } from '../service/server';
 import { Time } from '../utils';
 import { PERM, PRIV, STATUS } from './builtin';
+import { getAdminSessions, summarizeAdminItems } from './daily_quiz';
 import domain from './domain';
 import record from './record';
 import user from './user';
@@ -192,12 +193,14 @@ export async function loadTrainingDashboard(
 
     const uid = selected.uid;
     const trendStart = now.clone().startOf('month').subtract(5, 'months');
+    const firstDay = dayString(start);
+    const lastDay = dayString(end);
     const rangeStart = +start;
     const rangeEnd = Math.min(+end.clone().add(1, 'day'), +now);
     // ObjectIds have second precision. Include the observation second for today's records
     // while keeping the next calendar midnight exclusive for a completed range.
     const submissionEnd = Math.min(+end.clone().add(1, 'day'), (Math.floor(+now / 1000) + 1) * 1000);
-    const [snapshot, submissions] = await Promise.all([
+    const [snapshot, submissions, quizSessions] = await Promise.all([
         loadPersonalTrainingSnapshot(handler.ctx, {
             workspaceId: scope.workspaceId, uid, domainIds: ids, authorizedDomainIds: scope.classDomainIds,
         }, time, { start: rangeStart, end: rangeEnd, recentStart: +trendStart, includeEarlierClasses: true }),
@@ -209,16 +212,25 @@ export async function loadTrainingDashboard(
             { $group: { _id: { domainId: '$domainId', pid: '$pid' }, submits: { $sum: 1 },
                 accepted: { $max: { $cond: [{ $eq: ['$status', STATUS.STATUS_ACCEPTED] }, 1, 0] } } } },
         ]).toArray(),
+        // A quiz timer can finish after midnight with the previous day's grant.
+        getAdminSessions([uid], dayString(start.clone().subtract(1, 'day')), lastDay),
     ]);
     // A lesson in any authorized classroom masks simultaneous practice; only selected
     // classrooms contribute visible class time or establish the learner's chart history.
-    const merge = (firstDay: string, lastDay: string, from: number, to: number) => mergeLearningTime(
-        snapshot.rows.filter((row) => row.day >= firstDay && row.day <= lastDay),
+    const merge = (fromDay: string, toDay: string, from: number, to: number, groupDailySourcesByDay = false) => mergeLearningTime(
+        snapshot.rows.filter((row) => row.day >= fromDay && row.day <= toDay),
         snapshot.lessons.filter((lesson) => +lesson.startAt < to && +lesson.endAt > from),
-        from, to, { classDomainIds: ids, observedAt: +now },
+        from, to, { classDomainIds: ids, observedAt: +now, groupDailySourcesByDay },
     );
     const measured = merge(dayString(trendStart), dayString(now), +trendStart, +now);
-    const selectedTimes = merge(dayString(start), dayString(end), rangeStart, rangeEnd);
+    const selectedTimes = merge(firstDay, lastDay, rangeStart, rangeEnd, true);
+    const allowedQuizDomains = new Set(ids);
+    const quizSummaries = quizSessions.map(({ day, items }) => {
+        const visibleItems = items.filter((item) => allowedQuizDomains.has(item.domainId) && (!item.cancelled || item.answer));
+        const { total, answered, correctCount } = summarizeAdminItems(visibleItems);
+        return { quizDay: day, total, answered, correctCount, domainIds: [...new Set(visibleItems.map((item) => item.domainId))],
+            hasAnswersInRange: day >= firstDay && answered > 0 };
+    });
     const selectedLessons = snapshot.lessons.filter((lesson) => ids.includes(lesson.domainId)
         && +lesson.startAt < +lesson.endAt && +lesson.startAt < +now);
     let firstRecordedAt = snapshot.collectionStartedAt;
@@ -248,7 +260,7 @@ export async function loadTrainingDashboard(
             timeLabel: trainingDuration((Math.min(+lesson.endAt, rangeEnd) - Math.max(+lesson.startAt, rangeStart)) / 1000),
         })),
         lessonCount: lessonsInRange.length, lessonLimit: lessonsInRange.length > 100,
-        ...await loadTrainingProblemDetails(handler, selectedTimes, submissions, scope.domains),
+        ...await loadTrainingProblemDetails(handler, selectedTimes, submissions, scope.domains, quizSummaries),
     };
     return dashboard;
 }

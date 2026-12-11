@@ -120,7 +120,7 @@
           <thead><tr><th scope="col">题目</th><th scope="col">做题用时</th><th scope="col">提交</th><th scope="col">结果</th></tr></thead>
           <tbody>
           {% for item in student.problems %}
-            <tr data-training-problem>
+            <tr data-training-problem{% if item.kind == 'daily' %} data-training-daily-practice{% endif %}>
               <td><div class="tdash-problem-name">
                 {% if item.url %}<a href="{{ item.url }}">{{ item.title }}</a>{% else %}<span>{{ item.title }}</span>{% endif %}
                 <small>{% if item.pid %}{{ item.pid }}{% if item.domainName %} · {% endif %}{% endif %}{{ item.domainName or '' }}</small>
@@ -128,7 +128,14 @@
               <td class="tdash-problem-time"><strong data-problem-time>{{ item.timeLabel }}</strong>
                 <span class="tdash-bar" aria-hidden="true"><i style="width:{% if longest %}{{ 100 * (item.estimatedSeconds or 0) / longest }}{% else %}0{% endif %}%"></i></span></td>
               <td data-problem-submits>{{ item.submits or 0 }}</td>
-              <td data-problem-result>{% if item.accepted %}<span class="tdash-ac">{{ icon('check') }}AC</span>{% elif item.submits %}未通过{% else %}—{% endif %}</td>
+              <td data-problem-result>
+                {%- if item.kind == 'daily' -%}
+                  {% if item.submits %}答对 {{ item.correctCount or 0 }}/{{ item.submits }}{% else %}—{% endif %}
+                {%- elif item.accepted -%}<span class="tdash-ac">{{ icon('check') }}AC</span>
+                {%- elif item.submits -%}未通过
+                {%- else -%}—
+                {%- endif -%}
+              </td>
             </tr>
           {% endfor %}
           </tbody>

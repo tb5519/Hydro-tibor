@@ -27,6 +27,7 @@ interface Span {
     kind?: TrainingSource['kind'];
     pid?: number;
     problemDomainId?: string;
+    quizDay?: string;
 }
 
 interface TimeStats {
@@ -54,7 +55,7 @@ const emptyStats = (): TimeStats => ({ seconds: 0, trainingSeconds: 0, trainingU
     overlapSeconds: 0, overlapUpperSeconds: 0, overlapEstimatedSeconds: 0,
     unattributedEstimatedSeconds: 0, unattributedClassTrainingEstimatedSeconds: 0, legacySeconds: 0, last: 0 });
 const duration = (value: number) => (Number.isFinite(value) ? Math.max(0, value) : 0);
-const spanKey = (span: Span) => JSON.stringify([span.domainId, span.kind || '', span.pid ?? 0, span.problemDomainId || '']);
+const spanKey = (span: Span) => JSON.stringify([span.domainId, span.kind || '', span.pid ?? 0, span.problemDomainId || '', span.quizDay || '']);
 
 /** Deterministic interval union. Attribution only breaks ties between
  * overlapping classrooms; it never increases a learner's elapsed time. */
@@ -229,6 +230,8 @@ interface MergeOptions {
     classDomainIds?: string[];
     /** Counter-only activity in a live snapshot has already occurred by this time. */
     observedAt?: number;
+    /** The problem table needs one entry per daily quiz rather than per source problem. */
+    groupDailySourcesByDay?: boolean;
 }
 
 /** Merge server-measured training with imported class windows. Query bounds
@@ -275,11 +278,14 @@ export function mergeLearningTime(rows: DailyTime[], lessons: LearningLesson[], 
             target.estimatedSeconds = target.trainingEstimatedSeconds + target.classSeconds;
         }
     };
-    const addSource = (uid: number, domainId: string, source: TrainingSource, seconds: number, overlap = 0,
+    const addSource = (uid: number, domainId: string, day: string, source: TrainingSource, seconds: number, overlap = 0,
         upper = seconds, overlapUpper = overlap, estimate = seconds, overlapEstimate = overlap, method?: EstimationMethod,
         normalized = false) => {
-        const key = JSON.stringify([uid, domainId, trainingSourceKey(source)]);
-        const entry = sources.get(key) || { uid, domainId, ...source, seconds: 0, trainingUpperSeconds: 0,
+        const { quizDay: sessionDay, ...problemSource } = source;
+        const attributedSource = options.groupDailySourcesByDay && source.kind === 'daily'
+            ? { ...problemSource, quizDay: sessionDay || day } : problemSource;
+        const key = JSON.stringify([uid, domainId, trainingSourceKey(attributedSource)]);
+        const entry = sources.get(key) || { uid, domainId, ...attributedSource, seconds: 0, trainingUpperSeconds: 0,
             estimatedSeconds: 0, hasEstimate: false, estimationMethod: undefined, uncertainSeconds: 0,
             classTrainingSeconds: 0, classTrainingUpperSeconds: 0, classTrainingEstimatedSeconds: 0 };
         entry.seconds += seconds;
@@ -326,6 +332,7 @@ export function mergeLearningTime(rows: DailyTime[], lessons: LearningLesson[], 
         for (const source of row.sources || []) {
             const unaligned = Math.max(0, duration(source.seconds) - (capturedBySource.get(trainingSourceKey(source)) || 0) / 1000);
             if (unaligned) oldSources.push({ kind: source.kind, pid: source.pid, ...(source.problemDomainId && { problemDomainId: source.problemDomainId }),
+                ...(source.quizDay && { quizDay: source.quizDay }),
                 seconds: Math.min(unaligned, legacy) });
         }
         if (legacy) historical.push({ row, seconds: legacy, dayStart, dayEnd, sources: oldSources });
@@ -425,7 +432,7 @@ export function mergeLearningTime(rows: DailyTime[], lessons: LearningLesson[], 
             const trainingBounds = counterBounds(normalizedSeconds, capacity, autonomousCapacity);
             const classBounds = counterBounds(normalizedSeconds, capacity, classCapacity);
             const share = normalizedSeconds / seconds;
-            addSource(row.uid, row.domainId, source, trainingBounds.lower, classBounds.lower,
+            addSource(row.uid, row.domainId, row.day, source, trainingBounds.lower, classBounds.lower,
                 trainingBounds.upper, classBounds.upper, autonomousEstimate * share, overlapEstimate * share,
                 trainingBounds.upper - trainingBounds.lower > 0.000001 || sourceScale !== 1 ? method : undefined,
                 sourceScale !== 1);
@@ -447,7 +454,7 @@ export function mergeLearningTime(rows: DailyTime[], lessons: LearningLesson[], 
             let index = classIndex;
             const credit = (start: number, end: number, overlap: boolean) => splitDays(start, end, (day, seconds, last) => {
                 add(uid, span.domainId, day, { trainingSeconds: overlap ? 0 : seconds, overlapSeconds: overlap ? seconds : 0, last });
-                addSource(uid, span.domainId, { kind: span.kind, pid: span.pid,
+                addSource(uid, span.domainId, day, { kind: span.kind, pid: span.pid, ...(span.quizDay && { quizDay: span.quizDay }),
                     ...(span.problemDomainId && { problemDomainId: span.problemDomainId }) }, overlap ? 0 : seconds, overlap ? seconds : 0);
             });
             while (index < classSpans.length && classSpans[index].start < span.end) {
