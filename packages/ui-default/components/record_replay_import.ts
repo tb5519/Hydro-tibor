@@ -14,6 +14,11 @@ function replayKey() {
 export async function prepareRecordReplayDraft() {
   if (UiContext.objectiveMergedReview || !UiContext.recordReplay) return;
   const replay = UiContext.recordReplay;
+  if (UiContext.homeworkReferenceReadOnly && !UiContext.objectiveAnswerSheet) {
+    UiContext.recordReplayResultActive = true;
+    if (replay.objective) UiContext.objectiveInitialSubmission = replay.objective;
+    return;
+  }
   if (UiContext.objectiveAnswerSheet) {
     if (UiContext.objectiveAnswerSheet.rid !== replay.rid || !replay.objective) {
       throw new Error('答题卡与提交记录不匹配。');

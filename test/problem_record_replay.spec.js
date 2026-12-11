@@ -10,7 +10,7 @@ const root = path.resolve(__dirname, '..');
 const PERM = {
     PERM_VIEW_PROBLEM: 1n, PERM_VIEW_RECORD: 2n, PERM_VIEW_PROBLEM_HIDDEN: 4n,
     PERM_READ_RECORD_CODE: 8n, PERM_READ_RECORD_CODE_ACCEPT: 16n, PERM_EDIT_CONTEST: 32n,
-    PERM_EDIT_HOMEWORK: 64n,
+    PERM_EDIT_HOMEWORK: 64n, PERM_VIEW_HOMEWORK: 128n, PERM_EDIT_DOMAIN: 256n,
 };
 const PRIV = { PRIV_USER_PROFILE: 1, PRIV_READ_RECORD_CODE: 2 };
 const STATUS = {
@@ -49,7 +49,8 @@ function harness(options = {}) {
     const pdoc = {
         domainId: 'class-a', docId: 1002, pid: 'P1002',
         config: { type: options.objective ? 'objective' : 'default' },
-        ...(options.reference ? { reference: { domainId: 'source-domain', pid: 500 } } : {}),
+        ...(options.reference || options.homeworkReference ? { reference: { domainId: 'source-domain', pid: 500 } } : {}),
+        ...(options.homeworkReference ? { homeworkReference: true } : {}),
     };
     const permissions = new Set(options.permissions || [PERM.PERM_VIEW_PROBLEM, PERM.PERM_VIEW_RECORD, PERM.PERM_READ_RECORD_CODE]);
     const privileges = new Set(options.privileges || [PRIV.PRIV_USER_PROFILE]);
@@ -106,6 +107,7 @@ function harness(options = {}) {
             get: async () => options.missingContest ? null : {
                 domainId: options.contestDomain || 'class-a', docId: tid, pids: options.contestPids || [1002],
                 allowViewCode: !!options.allowViewCode,
+                rule: options.contestRule || 'homework',
             },
             getStatus: async () => options.attend ? { attend: 1 } : null,
             canShowRecord: () => options.contestVisible !== false,
@@ -116,6 +118,7 @@ function harness(options = {}) {
         '../model/user': { getById: async (_, uid) => ({ _id: uid, displayName: `学员 ${uid}`, uname: 'student' }) },
         './record_list_scope': { canManageRecordList: canManage },
         './contest_access': { canViewContest: () => options.contestLevelVisible !== false },
+        './mistake_access': { canAccessHomeworkProblem: async () => !!options.canAccessHomework },
         './record_visibility': {
             getHiddenSuperAdminUids: async () => options.hiddenUids || [],
             appendHiddenSuperAdminFilter: (query, ids) => ({ ...query, $and: [{ uid: { $nin: ids } }] }),
@@ -151,6 +154,26 @@ describe('problem record picker permissions', () => {
         assert.equal((await own.loadProblemRecordReplay(own.handler, 'class-a', own.pdoc, rid(1))).uid, 10);
         const other = harness({ manager: false, permissions: [PERM.PERM_VIEW_PROBLEM] });
         await assert.rejects(other.loadProblemRecordReplay(other.handler, 'class-a', other.pdoc, rid(1)), RecordNotFoundError);
+    });
+
+    it('keeps a hidden cross-domain alias replay in the learner’s own assigned homework', async () => {
+        const options = {
+            homeworkReference: true, problemVisible: false, manager: false,
+            permissions: [PERM.PERM_VIEW_HOMEWORK], canAccessHomework: true,
+            docs: [makeRecord(1, { uid: 10, contest: tid })],
+        };
+        const own = harness(options);
+        assert.equal((await own.loadProblemRecordReplay(own.handler, 'class-a', own.pdoc, rid(1))).recordUrl,
+            `/d/class-a/record_detail/${rid(1)}`);
+        await assert.rejects(own.listProblemSubmissionRecords(own.handler, 'class-a', own.pdoc), PermissionError);
+        for (const override of [
+            { canAccessHomework: false }, { contestRule: 'ioi' },
+            { docs: [makeRecord(1, { uid: 21, contest: tid })] },
+            { docs: [makeRecord(1, { uid: 10 })] },
+        ]) {
+            const denied = harness({ ...options, ...override });
+            await assert.rejects(denied.loadProblemRecordReplay(denied.handler, 'class-a', denied.pdoc, rid(1)), RecordNotFoundError);
+        }
     });
 
     it('requires the current domain and a visible problem before querying submissions', async () => {

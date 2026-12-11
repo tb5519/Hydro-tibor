@@ -68,7 +68,7 @@
             {% for pid in tdoc.pids %}
               {% set detail = psdict[pid] %}
               {% set problemUrl = url('problem_detail', pid=pdict[pid].pid|default(pdict[pid].docId), query={tid:tdoc.docId}) %}
-              {% if homeworkDirectProblemLinks %}{% set problemUrl = url('problem_detail', pid=pdict[pid].pid|default(pdict[pid].docId)) %}{% endif %}
+              {% if homeworkDirectProblemLinks and not pdict[pid].homeworkReference %}{% set problemUrl = url('problem_detail', pid=pdict[pid].pid|default(pdict[pid].docId)) %}{% endif %}
               {% if homeworkReviewUid %}{% set problemUrl = url('problem_detail', pid=pdict[pid].pid|default(pdict[pid].docId), query={tid:tdoc.docId, reviewUid:homeworkReviewUid}) %}{% endif %}
               <li>
                 <a class="homework-problem-list__item" href="{{ problemUrl }}" data-no-instant data-emoji-enabled>

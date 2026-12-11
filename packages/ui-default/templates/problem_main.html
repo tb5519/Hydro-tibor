@@ -140,6 +140,9 @@
       color: #dc2626;
       opacity: 1;
     }
+    .problem-homework-shortcut { margin: .3rem .9rem .7rem; padding: .7rem; border: 1px solid #d9e5f1; border-radius: 8px; }
+    .problem-homework-shortcut label { margin: 0 0 .5rem; font-size: .85rem; }
+    .problem-homework-shortcut select, .problem-homework-shortcut button { width: 100%; margin-bottom: 0; }
     @media (max-width: 64em) {
       .problem-list-filter-bar {
         grid-template-columns: minmax(0, 1fr);
@@ -207,13 +210,25 @@
           <ol class="menu">
             <a href="javascript:;" class="menu__link edit-mode-hide" name="enter-edit-mode">
               <span class="icon icon-edit"></span>
-              {{ _('Enter Edit Mode') }}
+              {{ '选题布置作业 / 批量管理' if homeworkDestinations|length else _('Enter Edit Mode') }}
             </a>
             <a href="javascript:;" class="menu__link display-mode-hide" name="leave-edit-mode">
               <span class="icon icon-edit"></span>
               {{ _('Leave Edit Mode') }}
             </a>
             <div id="problem_selection" class="display-mode-hide"></div>
+            {% if homeworkDestinations|length %}
+              <li class="problem-homework-shortcut display-mode-hide">
+                <label{% if homeworkDestinations|length == 1 %} hidden{% endif %}>布置到课堂
+                  <select class="textbox" data-homework-destination>
+                    {% for destination in homeworkDestinations %}
+                      <option value="{{ destination.url }}"{% if destination.id == handler.domain._id %} selected{% endif %}>{{ destination.name }}</option>
+                    {% endfor %}
+                  </select>
+                </label>
+                <button type="button" class="primary rounded button" data-homework-assign disabled>用所选题目布置作业</button>
+              </li>
+            {% endif %}
             {% if handler.user.hasPerm(perm.PERM_EDIT_PROBLEM) %}
               <a href="javascript:;" class="menu__link display-mode-hide" name="hide_selected_problems">
                 <span class="icon icon-close"></span>

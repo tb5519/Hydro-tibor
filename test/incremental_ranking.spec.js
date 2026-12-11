@@ -449,6 +449,36 @@ describe('immutable difficulty and contest RP awards', () => {
         near((await membership(11, 'python')).sharedRpInfo.problem, shared);
     });
 
+    it('preserves the original problem identity when recovering a borrowed homework RP award', async () => {
+        await member(11);
+        const tid = new ObjectId();
+        await collection('contests').insertOne({ domainId: 'cpp', docId: tid, rule: 'homework' });
+        const alias = await result(11, 2, 100, { contest: tid });
+        const canonical = { domainId: 'python', pid: 7 };
+        await collection('problems').updateOne({ domainId: 'cpp', docId: 2 }, {
+            $set: { homeworkReference: true, reference: canonical },
+        });
+        alias.pdoc = await problem.get('cpp', 2);
+        const lostAward = await failAwardEventInsert(alias);
+        await ranking.scheduleRankingRecovery(11, undefined, lostAward);
+        const job = await collection('schedule').findOne({ uid: 11 });
+        assert.deepEqual(job.awards[0].pdoc.reference, canonical);
+
+        const handlers = {};
+        await ranking.applyIncrementalRanking({
+            inject: async (_, callback) => callback({ worker: { addHandler: (name, handler) => { handlers[name] = handler; } } }),
+            on() {},
+        });
+        await handlers['ranking.user'](job);
+        assert.equal(await membership(11, 'python'), null);
+        near((await membership(11)).rpInfo.problem, rp(1));
+        near((await membership(11)).sharedRpInfo.problem, rp(1));
+        await member(11, 'python');
+        await judged(await result(11, canonical.pid, 100, { domainId: canonical.domainId }));
+        near((await membership(11, 'python')).rpInfo.problem, rp(1));
+        near((await membership(11)).sharedRpInfo.problem, rp(1));
+    });
+
     it('keeps a hidden contest private and awards only the remaining increase after an ordinary result', async () => {
         await member(11);
         const tid = new ObjectId();

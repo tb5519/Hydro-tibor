@@ -435,6 +435,8 @@ export async function apply(ctx: Context) {
         { key: { docType: 1, domainId: 1, hidden: 1, parentType: 1, parentId: 1, pin: -1, docId: -1 }, name: 'discussionNodeSort', sparse: true },
         // Hidden doc
         { key: { domainId: 1, docType: 1, hidden: 1, docId: -1 }, name: 'hiddenDoc', sparse: true },
+        { key: { 'reference.domainId': 1, 'reference.pid': 1, domainId: 1 }, name: 'homeworkReference', unique: true,
+            partialFilterExpression: { docType: TYPE_PROBLEM, homeworkReference: true } },
         // For contest
         { key: { domainId: 1, docType: 1, pids: 1 }, name: 'contest', sparse: true },
         { key: { domainId: 1, docType: 1, rule: 1, docId: -1 }, name: 'contestRule', sparse: true },

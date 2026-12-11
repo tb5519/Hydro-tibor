@@ -7,6 +7,7 @@
   problemId: pdoc.pid|default(pdoc.docId),
   problemNumId: pdoc.docId,
   codeLang: codeLang or handler.user.codeLang,
+  homeworkReferenceReadOnly: homeworkReferenceReadOnly,
   codeTemplate: handler.user.codeTemplate,
   cppEditorMode: cppEditorMode,
   cppStarterTemplate: cppStarterTemplate,
@@ -40,7 +41,7 @@
   {{ set(UiContext, 'getRecordDetailUrl', url('record_detail', rid='{rid}')) }}
   {{ set(UiContext, 'pretestConnUrl', "record-conn?pretest=1&uidOrName=" + handler.user._id + "&pid=" + pdoc.docId + "&domainId=" + handler.args.domainId) }}
 {% endif %}
-{% if homeworkReview or UiContext.objectiveMergedReview %}
+{% if homeworkReview or UiContext.objectiveMergedReview or homeworkReferenceReadOnly %}
   {{ set(UiContext, 'canViewRecord', true) }}
   {{ set(UiContext, 'postSubmitUrl', '') }}
   {{ set(UiContext, 'getSubmissionsUrl', '') }}
@@ -340,13 +341,16 @@
     <div class="section ui-v2-problem-detail-hero">
       <div class="section__header">
         <h1 class="section__title">
-          {% if rdoc and pdoc.config.type != 'objective' and not homeworkReview %}
+          {% if homeworkAccepted %}
+            <span class="icon record-status--icon {{ model.builtin.STATUS_CODES[STATUS.STATUS_ACCEPTED] }}"></span>
+            <span class="record-status--text {{ model.builtin.STATUS_CODES[STATUS.STATUS_ACCEPTED] }}">AC</span>
+          {% elif rdoc and pdoc.config.type != 'objective' and not homeworkReview and not homeworkReferenceReadOnly %}
             <a href="{{ url('record_detail', {rid:rdoc._id}) }}">
               <span class="icon record-status--icon {{ model.builtin.STATUS_CODES[rdoc['status']] }}"></span>
               <span class="record-status--text {{ model.builtin.STATUS_CODES[rdoc['status']] }}">{{ rdoc.score }}</span>
             </a>
           {% endif %}
-          {% if handler.user.hasPriv(PRIV.PRIV_USER_PROFILE) and not tdoc and not UiContext.objectiveMergedReview %}
+          {% if handler.user.hasPriv(PRIV.PRIV_USER_PROFILE) and not tdoc and not UiContext.objectiveMergedReview and not homeworkReferenceReadOnly %}
             <form class="form--inline" action="" method="post">
               <input type="hidden" name="star" value="{{ 'true' if not psdoc.star else 'false' }}">
               <input type="hidden" name="operation" value="star">

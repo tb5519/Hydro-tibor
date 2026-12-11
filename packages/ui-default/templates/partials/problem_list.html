@@ -73,7 +73,14 @@
         </td>
         <td class="col--pid display-mode-hide">{{ pdoc.docId }}</td>
         {% if handler.user.hasPriv(PRIV.PRIV_USER_PROFILE) %}
-          {% if psdoc['rid'] %}
+          {% if homeworkAccepted[pdoc.docId] %}
+            <td class="col--status record-status--border edit-mode-hide {{ model.builtin.STATUS_CODES[STATUS.STATUS_ACCEPTED] }}">
+              <div class="col--status__text">
+                <span class="icon record-status--icon {{ model.builtin.STATUS_CODES[STATUS.STATUS_ACCEPTED] }}"></span>
+                <span class="record-status--text {{ model.builtin.STATUS_CODES[STATUS.STATUS_ACCEPTED] }}">{{ model.builtin.STATUS_TEXTS[STATUS.STATUS_ACCEPTED] }}</span>
+              </div>
+            </td>
+          {% elif psdoc['rid'] %}
             {{ record.render_status_td(psdoc, rid_key='rid', class="edit-mode-hide", allDomain=pdoc.domainId!==handler.args.domainId) }}
           {% else %}
             <td class="col--status record-status--border edit-mode-hide"></td>

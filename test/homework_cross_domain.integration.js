@@ -1,0 +1,205 @@
+/* Real HTTP requests, judge callback and ranking writes against an isolated Mongo database. */
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { ObjectId } = require('mongodb');
+const supertest = require('supertest');
+
+process.env.CI = 'true';
+process.env.NODE_APP_INSTANCE = '0';
+process.env.MONGOMS_DOWNLOAD_DIR ||= path.join(os.homedir(), '.cache/mongodb-binaries');
+const testHome = fs.mkdtempSync(path.join(os.tmpdir(), 'hydro-cross-domain-homework-'));
+os.homedir = () => testHome;
+fs.mkdirSync(path.join(testHome, '.hydro'));
+fs.writeFileSync(path.join(testHome, '.hydro/addon.json'), JSON.stringify([path.resolve(__dirname, '../packages/ui-default')]));
+process.argv.push('--host', '127.0.0.1', '--port', process.env.HOMEWORK_CROSS_DOMAIN_TEST_PORT || '19679');
+const timeout = setTimeout(() => { console.error('Cross-domain homework test timed out'); process.exit(1); }, 120000);
+
+function response(res, expected = 200) {
+    assert.equal(res.status, expected, `${res.request.method} ${res.request.url} -> ${res.status}: ${res.text?.slice(0, 800)}`);
+    return res.body;
+}
+function denied(res) {
+    assert(res.status >= 400 && res.status < 500, `${res.request.method} ${res.request.url} -> ${res.status}`);
+}
+async function run() {
+    const { UserModel: users, DomainModel: domains, ProblemModel: problems, ContestModel: contests,
+        RecordModel: records, httpServer, PERM, STATUS } = require('hydrooj');
+    const { JudgeResultCallbackContext } = require('../packages/hydrooj/src/handler/judge');
+    const db = require('../packages/hydrooj/src/service/db').default;
+    const password = 'LocalTest123!';
+    const createUser = (uname) => users.create(`${uname}@example.test`, uname, password);
+    const foreignOwner = await createUser('cross_owner');
+    const teacherId = await createUser('cross_teacher');
+    const studentId = await createUser('cross_student');
+    const otherStudentId = await createUser('cross_other');
+    const cpp = 'crosscpp';
+    const py = 'crosspython';
+    const foreign = 'crossforeign';
+    await Promise.all([
+        domains.add(cpp, teacherId, 'C++ fixture', ''), domains.add(py, teacherId, 'Python fixture', ''),
+        domains.add(foreign, foreignOwner, 'Other teacher bank', ''),
+    ]);
+    const studentPerms = PERM.PERM_VIEW | PERM.PERM_VIEW_PROBLEM | PERM.PERM_SUBMIT_PROBLEM | PERM.PERM_VIEW_HOMEWORK
+        | PERM.PERM_ATTEND_HOMEWORK | PERM.PERM_VIEW_CONTEST | PERM.PERM_ATTEND_CONTEST | PERM.PERM_VIEW_RECORD;
+    for (const id of [cpp, py]) await domains.addRole(id, 'learner', studentPerms);
+    await Promise.all([
+        domains.edit(cpp, { langs: 'cc.cc17', defaultCodeLang: 'cc.cc17' }),
+        domains.edit(py, { langs: 'py.py3', defaultCodeLang: 'py.py3', _join: { method: domains.JOIN_METHOD_ALL, role: 'learner' } }),
+        domains.setUserRole(cpp, studentId, 'learner', true), domains.setUserRole(cpp, otherStudentId, 'learner', true),
+    ]);
+    async function problem(id, title, owner) {
+        const pid = await problems.add(id, 'P1001', title, 'Print 1.', owner, [], { difficulty: 2 });
+        await problems.edit(id, pid, { config: 'type: default\ntime: 1s\nmemory: 256m\n' });
+        return pid;
+    }
+    const [cppPid, pyPid, foreignPid] = await Promise.all([
+        problem(cpp, 'C++ addition', teacherId), problem(py, 'Python addition', teacherId), problem(foreign, 'Unrelated', foreignOwner),
+    ]);
+    assert.equal(cppPid, pyPid);
+    async function login(uname) {
+        const agent = supertest.agent(httpServer);
+        response(await agent.post('/login').send({ uname, password }), 302);
+        return agent;
+    }
+    const [teacher, student, other] = await Promise.all([login('cross_teacher'), login('cross_student'), login('cross_other')]);
+    const get = (agent, url) => agent.get(url).set('Accept', 'application/json');
+    const post = (agent, url, payload) => agent.post(url).set('Accept', 'application/json').send(payload);
+    const p = (domainId, docId) => ({ domainId, docId });
+    const choices = [p(py, pyPid), p(cpp, cppPid)];
+    const persist = (url, selected, agent = teacher) => post(agent, url, {
+        operation: 'update', title: 'Mixed-bank programming homework', assignedUsers: String(studentId),
+        problemSources: JSON.stringify(selected),
+    });
+    const banks = response(await get(teacher, `/d/${py}/p`)).homeworkDestinations;
+    assert.deepEqual(banks.map((item) => item.id), [py, cpp]);
+    const createUrl = banks.find((item) => item.id === cpp).url;
+    assert(createUrl.startsWith(`/d/${cpp}/`));
+    const prefill = response(await get(teacher, createUrl).query({ sourceDomain: py, sourcePids: String(pyPid) }));
+    assert.deepEqual(prefill.homeworkSourceDomains.map((item) => item.id), [cpp, py]);
+    assert.deepEqual(prefill.homeworkProblems, [{ ...choices[0], pid: 'P1001', title: 'Python addition' }]);
+    const search = (agent, sourceDomain) => get(agent, prefill.homeworkSourceSearchUrl).query({ sourceDomain, q: 'addition' });
+    assert.deepEqual(response(await search(teacher, py)).pdocs, prefill.homeworkProblems);
+    denied(await search(teacher, foreign));
+    denied(await search(student, py));
+    denied(await persist(createUrl, [p(foreign, foreignPid)]));
+    console.log('PASS owned source and destination banks, search, shortcut prefill, foreign bank and learner restrictions');
+
+    const created = response(await persist(createUrl, [...choices, choices[0]]));
+    assert(ObjectId.isValid(created.tid));
+    const tid = new ObjectId(created.tid);
+    const homeworkUrl = `/d/${cpp}/homework/${tid}`;
+    const editUrl = `${homeworkUrl}/edit`;
+    const assignment = await contests.get(cpp, tid);
+    assert.equal(assignment.pids.length, 2);
+    const [alias, local] = assignment.pids;
+    assert.equal(local, cppPid);
+    assert.notEqual(alias, local);
+    const wrapper = await problems.get(cpp, alias, undefined, true);
+    assert.deepEqual(wrapper.reference, { domainId: py, pid: pyPid });
+    assert.equal(wrapper.hidden, true);
+    assert.equal(wrapper.homeworkReference, true);
+    const editing = response(await get(teacher, editUrl));
+    assert.deepEqual(editing.homeworkProblems.map(({ domainId, docId }) => p(domainId, docId)), choices);
+    response(await persist(editUrl, choices));
+    assert.deepEqual((await contests.get(cpp, tid)).pids, [alias, cppPid]);
+    denied(await persist(editUrl, [p(foreign, foreignPid)]));
+    denied(await persist(editUrl, choices, student));
+    const wrapperCount = () => problems.getMulti(cpp, { homeworkReference: true }, undefined, true).toArray();
+    assert.equal((await wrapperCount()).length, 1);
+    console.log('PASS overlapping source identifiers, preserved order, idempotent edit and assignment privacy');
+
+    const targetUrl = (pid, submit = false) => `/d/${cpp}/p/${pid}${submit ? '/submit' : ''}?tid=${tid}`;
+    denied(await get(other, targetUrl(alias)));
+    denied(await get(student, `/d/${cpp}/p/${alias}`));
+    const pyMembership = () => domains.collUser.findOne({ domainId: py, uid: studentId, join: true });
+    assert.equal(await pyMembership(), null);
+    const coursePage = await student.get(homeworkUrl).set('Accept', 'text/html');
+    response(coursePage);
+    assert(coursePage.text.includes(`/d/${cpp}/p/${alias}?tid=${tid}`), 'The assigned problem opens inside the learner’s own classroom');
+    const editor = response(await get(student, targetUrl(alias)));
+    assert.deepEqual(editor.pdoc.config.langs, ['py.py3']);
+    assert.equal(editor.codeLang, 'py.py3');
+    assert.equal(editor.pdoc.title, 'Python addition');
+    const localEditor = response(await get(student, targetUrl(local)));
+    assert.deepEqual(localEditor.pdoc.config.langs, ['cc.cc17']);
+    assert.equal(localEditor.codeLang, 'cc.cc17');
+    console.log('PASS assigned C++ URL serves the Python problem and the correct editor language');
+
+    const rating = async () => (await domains.collUser.findOne({ domainId: cpp, uid: studentId }))?.rpInfo?.problem || 0;
+    const before = await rating();
+    const pretest = response(await post(student, targetUrl(alias, true), { lang: 'py.py3', code: 'print(1)', pretest: true, input: ['1'] }));
+    const pretestRid = new ObjectId(pretest.rid);
+    const pretestTask = await db.collection('task').findOne({ rid: pretestRid });
+    assert.equal(pretestTask.source, `${py}/${pyPid}`);
+    assert.equal(pretestTask.domainId, cpp);
+    await JudgeResultCallbackContext.end(cpp, pretestRid, { status: STATUS.STATUS_ACCEPTED, score: 100 });
+    assert.equal((response(await get(student, homeworkUrl))).homeworkProgress.acceptedProblems, 0);
+    assert.equal(await rating(), before);
+    async function solve(id, lang, code) {
+        const submitted = response(await post(student, targetUrl(id, true), { lang, code }));
+        assert(ObjectId.isValid(submitted.rid));
+        const rid = new ObjectId(submitted.rid);
+        const rdoc = await records.get(cpp, rid);
+        assert(rdoc.contest.equals(tid));
+        assert.equal(rdoc.practiceContest, undefined);
+        assert.equal(rdoc.uid, studentId);
+        assert.equal(rdoc.domainId, cpp);
+        assert.equal(rdoc.pid, id);
+        assert.equal(rdoc.lang, lang);
+        await JudgeResultCallbackContext.end(cpp, rid, { status: STATUS.STATUS_ACCEPTED, score: 100, time: 5, memory: 1024 });
+        assert.equal((await records.get(cpp, rid)).status, STATUS.STATUS_ACCEPTED);
+        const award = await db.collection('ranking.awardEvent').findOne({ rid });
+        assert.equal(award.contestFactor, 1);
+        assert.equal(award.difficulty, 2);
+        if (id === alias) assert.deepEqual(award.canonicalProblem, { domainId: py, pid: pyPid });
+        return response(await get(student, homeworkUrl)).homeworkProgress;
+    }
+    assert.equal((await solve(alias, 'py.py3', 'print(1)')).acceptedProblems, 1);
+    assert((await rating()) > before, 'The foreign homework problem earns ordinary problem RP in the target classroom');
+    const afterBorrowed = await rating();
+    assert.deepEqual(await solve(local, 'cc.cc17', 'int main() { return 0; }'), {
+        acceptedProblems: 2, totalProblems: 2, percent: 100, done: true, started: true,
+    });
+    assert((await rating()) > afterBorrowed, 'The local problem with the same numeric ID earns independent RP');
+    assert.equal(await pyMembership(), null);
+    console.log('PASS ordinary records, real judge callbacks, distinct RP, completed homework and no automatic source membership');
+
+    const origin = `http://127.0.0.1:${httpServer.address().port}`;
+    response(await post(student, `/d/${cpp}/domain/join`, { target: py }).set('Origin', origin));
+    assert(await pyMembership());
+    const sourcePage = response(await get(student, `/d/${py}/p/${pyPid}`));
+    assert.equal(sourcePage.homeworkAccepted, true);
+    const list = response(await get(student, `/d/${py}/p`));
+    assert.equal(list.homeworkAccepted[pyPid], true);
+    const [detailHtml, listHtml] = await Promise.all([`/d/${py}/p/${pyPid}`, `/d/${py}/p`]
+        .map((url) => student.get(url).set('Accept', 'text/html')));
+    response(detailHtml);
+    response(listHtml);
+    assert.match(detailHtml.text, /class="record-status--text [^"]*">AC<\/span>/);
+    assert.match(listHtml.text, /class="record-status--text [^"]*">Accepted<\/span>/);
+    assert.equal(await records.coll.countDocuments({ domainId: py, uid: studentId }), 0);
+    const otherPage = response(await get(other, `/d/${cpp}/p/${cppPid}`));
+    assert(!otherPage.homeworkAccepted);
+    console.log('PASS independent source join exposes the learner’s homework AC in both source views without copying submissions');
+    if (process.env.HOMEWORK_CROSS_SERVE === '1') {
+        response(await post(teacher, editUrl, { operation: 'add_students', assignedUsers: String(otherStudentId) }));
+        assert.equal(await domains.collUser.findOne({ domainId: py, uid: otherStudentId, join: true }), null);
+        console.log('SMOKE', JSON.stringify({ origin, teacher: 'cross_teacher', studentWithoutPython: 'cross_other',
+            studentWithPython: 'cross_student', password, editUrl, homeworkUrl, editorUrl: targetUrl(alias),
+            composeUrl: `${createUrl}?sourceDomain=${py}&sourcePids=${pyPid}`, bankUrl: `/d/${py}/p` }));
+    }
+}
+let started = false;
+process.send = (message) => {
+    if (message === 'ready' && !started) {
+        started = true;
+        run().then(() => {
+            clearTimeout(timeout);
+            if (process.env.HOMEWORK_CROSS_SERVE !== '1') process.exit(0);
+        }, (error) => { console.error(error.stack); process.exit(1); });
+    }
+    return true;
+};
+require('hydrooj/bin/hydrooj');

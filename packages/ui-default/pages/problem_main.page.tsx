@@ -479,9 +479,22 @@ const page = new NamedPage(['problem_main'], () => {
 
   const selection = document.getElementById('problem_selection');
   if (selection) {
+    const assign = document.querySelector<HTMLButtonElement>('[data-homework-assign]');
+    const destination = document.querySelector<HTMLSelectElement>('[data-homework-destination]');
+    assign?.addEventListener('click', () => {
+      const pids = ensureAndGetSelectedPids();
+      if (!pids || !destination?.value) return;
+      const url = new URL(destination.value, window.location.href);
+      url.searchParams.set('sourceDomain', UiContext.domainId);
+      url.searchParams.set('sourcePids', pids.join(','));
+      window.location.assign(url.toString());
+    });
     ReactDOM.createRoot(selection).render(
       <ProblemSelectionDisplay
-        onChange={(pids) => { selectedPids = pids; }}
+        onChange={(pids) => {
+          selectedPids = pids;
+          if (assign) assign.disabled = !pids.length;
+        }}
         onClear={(handler) => { clearSelectionHandler = handler; }}
       />,
     );

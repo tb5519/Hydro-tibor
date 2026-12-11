@@ -4,15 +4,19 @@ import AssignSelectAutoComplete from 'vj/components/autocomplete/AssignSelectAut
 import LanguageSelectAutoComplete from 'vj/components/autocomplete/LanguageSelectAutoComplete';
 import ProblemSelectAutoComplete from 'vj/components/autocomplete/ProblemSelectAutoComplete';
 import UserSelectAutoComplete from 'vj/components/autocomplete/UserSelectAutoComplete';
+import { bindHomeworkProblemPicker } from 'vj/components/homework_problem_picker';
 import { confirm } from 'vj/components/dialog';
 import { NamedPage } from 'vj/misc/Page';
 import { i18n, request } from 'vj/utils';
 
 const page = new NamedPage(['contest_edit', 'contest_create', 'homework_create', 'homework_edit'], (pagename) => {
-  ProblemSelectAutoComplete.getOrConstruct($('[name="pids"]'), { multi: true, clearDefaultValue: false });
   UserSelectAutoComplete.getOrConstruct<true>($('[name="maintainer"]'), { multi: true, clearDefaultValue: false });
   if (pagename.startsWith('homework')) {
+    const picker = document.querySelector<HTMLElement>('[data-homework-picker]');
+    if (picker) bindHomeworkProblemPicker(picker);
     UserSelectAutoComplete.getOrConstruct<true>($('[name="assignedUsers"]'), { multi: true, clearDefaultValue: false });
+  } else {
+    ProblemSelectAutoComplete.getOrConstruct($('[name="pids"]'), { multi: true, clearDefaultValue: false });
   }
   LanguageSelectAutoComplete.getOrConstruct($('[name=langs]'), { multi: true });
   if (!pagename.startsWith('homework')) {

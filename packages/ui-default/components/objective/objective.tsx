@@ -90,7 +90,7 @@ export async function loadObjective() {
   const answerSheet = UiContext.objectiveAnswerSheet;
   const mergedQuestions = new Map((merged?.questions || []).map((question) => [question.id, question]));
   const latestMergedAttempts = new Map((merged?.questions || []).map((question) => [question.id, question.attempts[question.attempts.length - 1]]));
-  const readOnly = !!UiContext.homeworkReview || !!merged || !!answerSheet;
+  const readOnly = !!UiContext.homeworkReview || !!merged || !!answerSheet || !!UiContext.homeworkReferenceReadOnly;
   const replay = !UiContext.homeworkReview && !merged && UiContext.recordReplay?.objective ? UiContext.recordReplay : null;
   let replayResultActive = !answerSheet && !!replay && UiContext.recordReplayResultActive === true;
   const loggedOut = !UserContext._id;
@@ -314,7 +314,7 @@ export async function loadObjective() {
     const fallbackMessage = merged ? (merged.summary.pending || merged.summary.error ? '部分作答尚无评测结果，稍后刷新可查看更新。' : '')
       : feedback?.state === 'hidden' ? '本场比赛暂不公开成绩。'
         : feedback?.state === 'pending' ? '评测仍在进行。'
-          : feedback?.state === 'error' ? '本次评测未完成。' : readOnly && !feedback ? '该学员暂无递交记录。' : '';
+          : feedback?.state === 'error' ? '本次评测未完成。' : UiContext.homeworkReview && !feedback ? '该学员暂无递交记录。' : '';
     return <>
       <div className="objective-nav-card" ref={cardRef}>
         {merged && <div className="objective-merged-source">

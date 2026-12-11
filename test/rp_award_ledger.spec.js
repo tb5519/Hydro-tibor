@@ -71,8 +71,14 @@ beforeEach(async () => {
     ]);
     epoch = await ledger.initializeRpAwards();
 });
-async function source(pid, { score = 100, difficulty = 1, factor = 1, domainId = 'cpp', judgeAt = new Date(+epoch + 1000), rid = new ObjectId(), nAccept = 1, contest, deferred = false } = {}) {
-    const pdoc = { domainId, docId: pid, owner: 99, nAccept, difficulty };
+async function source(pid, {
+    score = 100, difficulty = 1, factor = 1, domainId = 'cpp', judgeAt = new Date(+epoch + 1000),
+    rid = new ObjectId(), nAccept = 1, contest, deferred = false, homeworkReference,
+} = {}) {
+    const pdoc = {
+        domainId, docId: pid, owner: 99, nAccept, difficulty,
+        ...(homeworkReference ? { homeworkReference: true, reference: homeworkReference } : {}),
+    };
     await coll('problem').updateOne({ domainId, docId: pid }, { $set: pdoc }, { upsert: true });
     const rdoc = { _id: rid, uid: 11, domainId, pid, status: score === 100 ? 1 : 2, score, judgeAt, contest };
     await coll('record').updateOne({ _id: rid }, { $set: rdoc }, { upsert: true });
@@ -161,6 +167,46 @@ describe('persistent frozen RP ledger', () => {
         const result = await apply();
         near(result.local.get('cpp'), rp(1) + 52 * Math.log(3 / 2) * 1.5);
         near(result.shared, rp(9) + 52 * Math.log(11 / 10) * 1.5);
+    });
+
+    it('credits borrowed homework in the destination and counts the original question once in shared RP', async () => {
+        await coll('domain.user').deleteOne({ uid: 11, domainId: 'python' });
+        const canonical = { domainId: 'python', pid: 17 };
+        const borrowed = await source(4, { homeworkReference: canonical });
+        failMarkers = true;
+        await assert.rejects(apply(), /marker outage/);
+        const first = await apply();
+        near(first.local.get('cpp'), rp(2));
+        near(first.shared, rp(2));
+        assert.equal(await coll('domain.user').countDocuments({ uid: 11, domainId: 'python' }), 0);
+        const event = await coll('ranking.awardEvent').findOne({ rid: borrowed.rdoc._id });
+        assert.deepEqual(event.canonicalProblem, canonical);
+
+        await coll('domain.user').insertOne({ uid: 11, domainId: 'python', join: true });
+        await source(canonical.pid, { domainId: canonical.domainId });
+        const native = await apply();
+        near(native.local.get('python'), rp(1));
+        near(native.shared, first.shared);
+
+        await coll('domain').insertOne({ _id: 'extra' });
+        await source(9, { domainId: 'extra', homeworkReference: canonical });
+        const acrossDomains = await apply(visible, ['cpp', 'python', 'extra']);
+        near(acrossDomains.local.get('extra'), rp(1));
+        near(acrossDomains.shared, first.shared);
+        await source(10, { domainId: 'extra' });
+        const next = await apply(visible, ['cpp', 'python', 'extra']);
+        near(next.shared, rp(3));
+    });
+
+    it('uses the native high-water before crediting only the remaining score on a borrowed question', async () => {
+        const canonical = { domainId: 'python', pid: 17 };
+        await source(canonical.pid, { domainId: canonical.domainId, score: 60 });
+        const native = await apply();
+        near(native.shared, rp(1.6));
+        await source(4, { score: 80, homeworkReference: canonical });
+        const borrowed = await apply();
+        near(borrowed.local.get('cpp'), rp(1.8));
+        near(borrowed.shared, rp(1.8));
     });
 
     it('credits only the newly earned part of a same-record rejudge and never deducts later regressions', async () => {

@@ -76,11 +76,13 @@ interface ProblemCreateOptions {
     objective?: ProblemDoc['objective'];
     objectivePaper?: ProblemDoc['objectivePaper'];
     reference?: { domainId: string, pid: number };
+    homeworkReference?: true;
+    html?: boolean;
 }
 
 const PROJECTION_BASE: Field[] = [
     '_id', 'domainId', 'docType', 'docId', 'pid',
-    'owner', 'title', 'objectiveKind',
+    'owner', 'title', 'objectiveKind', 'homeworkReference',
 ];
 
 export class ProblemModel {
@@ -88,9 +90,11 @@ export class ProblemModel {
         return !!pdoc?.objectiveKind;
     }
 
-    /** Teaching materials are never part of the published problem catalog. */
-    static catalogQuery(query: Filter<ProblemDoc>): Filter<ProblemDoc> {
-        return { ...query, $and: [...(query.$and || []), { objectiveKind: { $exists: false } }] };
+    /** Assignment references and teaching materials have dedicated entry points. */
+    static catalogQuery(query: Filter<ProblemDoc>, includeHomeworkReferences = false): Filter<ProblemDoc> {
+        const exclusions: Filter<ProblemDoc>[] = [{ objectiveKind: { $exists: false } }];
+        if (!includeHomeworkReferences) exclusions.push({ homeworkReference: { $ne: true } });
+        return { ...query, $and: [...(query.$and || []), ...exclusions] };
     }
 
     static PROJECTION_CONTEST_LIST: Field[] = [
@@ -191,6 +195,8 @@ export class ProblemModel {
         if (pid) args.pid = pid;
         if (meta.difficulty) args.difficulty = meta.difficulty;
         if (meta.reference) args.reference = meta.reference;
+        if (meta.homeworkReference) args.homeworkReference = true;
+        if (meta.html) args.html = true;
         if (meta.objectiveKind) args.objectiveKind = meta.objectiveKind;
         if (meta.objective) args.objective = meta.objective;
         if (meta.objectivePaper) args.objectivePaper = meta.objectivePaper;
@@ -289,6 +295,28 @@ export class ProblemModel {
         );
     }
 
+    /** Reuse a stable destination id so editing or repeating an assignment preserves its records. */
+    static async ensureHomeworkReference(domainId: string, original: ProblemDoc) {
+        const reference = { domainId: original.domainId, pid: original.docId };
+        const query = { homeworkReference: true as const, 'reference.domainId': reference.domainId, 'reference.pid': reference.pid };
+        for (let attempt = 0; attempt < 10; attempt++) {
+            // Another writer can win either the reference key or the next local numeric id.
+            // eslint-disable-next-line no-await-in-loop
+            const existing = await ProblemModel.getMulti(domainId, query, ['docId'], true).next();
+            if (existing) return existing.docId;
+            try {
+                // eslint-disable-next-line no-await-in-loop
+                return await ProblemModel.add(domainId, '', original.title, original.content, original.owner, original.tag, {
+                    reference, homeworkReference: true, hidden: true, difficulty: original.difficulty,
+                    html: original.html, objectivePaper: original.objectivePaper,
+                });
+            } catch (error) {
+                if (error.code !== 11000 || attempt === 9) throw error;
+            }
+        }
+        throw new Error('Unable to allocate homework problem reference');
+    }
+
     static push<T extends ArrayKeys<ProblemDoc>>(domainId: string, _id: number, key: ArrayKeys<ProblemDoc>, value: ProblemDoc[T][0]) {
         return document.push(domainId, document.TYPE_PROBLEM, _id, key, value);
     }
@@ -306,6 +334,11 @@ export class ProblemModel {
     }
 
     static async del(domainId: string, docId: number) {
+        const usedInHomework = await document.coll.findOne({
+            docType: document.TYPE_PROBLEM, homeworkReference: true,
+            'reference.domainId': domainId, 'reference.pid': docId,
+        }, { projection: { _id: 1 } });
+        if (usedInHomework) throw new ValidationError('pid', null, '这道题已用于跨域作业，无法删除原题。');
         await bus.parallel('problem/before-del', domainId, docId);
         const res = await Promise.all([
             document.deleteOne(domainId, document.TYPE_PROBLEM, docId),
@@ -417,7 +450,7 @@ export class ProblemModel {
         const r: Record<number, ProblemDoc> = {};
         const l: Record<string, ProblemDoc> = {};
         const ids: Filter<ProblemDoc> = { docId: { $in: pids } };
-        const q = includeObjectiveSources ? ids : ProblemModel.catalogQuery(ids);
+        const q = includeObjectiveSources ? ids : ProblemModel.catalogQuery(ids, true);
         const projectionExpr = buildProjection(projection.includes('config') ? [...projection, 'data', 'reference'] : projection);
         let pdocs = await document.getMulti(domainId, document.TYPE_PROBLEM, q)
             .project<ProblemDoc>(projectionExpr).toArray();

@@ -18,7 +18,11 @@ interface EarnedDomain {
     awardedRp: number;
     solved: number;
 }
-interface EarnedQuestion { domainId: string; pid: number; value: number }
+type ProblemIdentity = Pick<RecordDoc, 'domainId' | 'pid'>;
+interface EarnedQuestion extends ProblemIdentity {
+    value: number;
+    canonicalProblem?: ProblemIdentity;
+}
 interface EarnedLedger {
     _id: number;
     uid: number;
@@ -49,6 +53,7 @@ interface AwardEvent {
     owner: number;
     processed: boolean;
     deferred: boolean;
+    canonicalProblem?: ProblemIdentity;
 }
 interface AwardPolicy { _id: string; version: 1 | 2; epoch: Date; baselinesFrozen?: boolean }
 export type RpAwardVisibility = (records: any[]) => Promise<Map<string, boolean>>;
@@ -72,6 +77,20 @@ const key = (domainId: string, pid: number) => JSON.stringify([domainId, pid]);
 const finite = (value: unknown) => Number.isFinite(+value) ? Math.max(0, +value) : 0;
 const ratio = (value: unknown) => Math.min(1, finite(value));
 const excludedContests = () => [record.RECORD_PRETEST, record.RECORD_GENERATE].filter(Boolean);
+
+function sharedQuestionKey(question: ProblemIdentity & { canonicalProblem?: ProblemIdentity }) {
+    const canonical = question.canonicalProblem || question;
+    return key(canonical.domainId, canonical.pid);
+}
+
+function sharedQuestionScores(questions: EarnedQuestion[]) {
+    const scores = new Map<string, number>();
+    for (const question of questions) {
+        const id = sharedQuestionKey(question);
+        scores.set(id, Math.max(scores.get(id) || 0, question.value));
+    }
+    return scores;
+}
 
 async function policyEpoch() {
     try {
@@ -190,6 +209,7 @@ export async function recordRpAward(rdoc: RecordDoc, pdoc: ProblemDoc, contestFa
         score, status: rdoc.status, difficulty, difficultyMultiplier, awardPolicy,
         contestFactor: contestFactor === 2 ? 2 : 1, contest: rdoc.contest,
         judgeAt, owner: pdoc.owner, processed: false, deferred: !!deferred,
+        ...(pdoc.homeworkReference && pdoc.reference ? { canonicalProblem: pdoc.reference } : {}),
     };
     try {
         await events().updateOne({ _id }, { $setOnInsert: event }, { upsert: true });
@@ -322,7 +342,12 @@ async function seedHistoricalValues(ledger: EarnedLedger, domainIds: string[], v
         const known = [...values.values()].filter((item) => item.domainId === domainId).reduce((sum, item) => sum + item.value, 0);
         local.solved = Math.max(known, solvedFloor(local.baselineRp));
     }
-    ledger.sharedSolved = Math.max(ledger.sharedSolved, ledger.domains.reduce((sum, item) => sum + item.solved, 0), solvedFloor(ledger.sharedBaselineRp));
+    // Newly added question banks can reseed the marginal count. Deduct known
+    // cross-bank duplicates from the historical local total before using it.
+    const questionTotal = ledger.questions.reduce((sum, item) => sum + item.value, 0);
+    const sharedQuestionTotal = [...sharedQuestionScores(ledger.questions).values()].reduce((sum, value) => sum + value, 0);
+    const localTotal = ledger.domains.reduce((sum, item) => sum + item.solved, 0);
+    ledger.sharedSolved = Math.max(ledger.sharedSolved, localTotal - (questionTotal - sharedQuestionTotal), solvedFloor(ledger.sharedBaselineRp));
     ledger.seededDomains.push(...missing);
 }
 
@@ -346,6 +371,7 @@ export async function applyFrozenRpAwards(uid: number, domainIds: string[], visi
     const visible = await visibility(pending.map((event) => ({ ...event, _id: event.rid })));
     const pdocs = await loadProblems(domainIds, pending);
     const questions = new Map(ledger.questions.map((question) => [key(question.domainId, question.pid), question]));
+    const sharedScores = sharedQuestionScores(ledger.questions);
     const locals = new Map(ledger.domains.map((item) => [item.domainId, item]));
     const processed: string[] = [];
     for (const event of pending) {
@@ -357,21 +383,32 @@ export async function applyFrozenRpAwards(uid: number, domainIds: string[], visi
         if (!pdoc || pdoc.owner === uid) { processed.push(event._id); continue; }
         if (!(pdoc.nAccept > 0)) continue;
         const local = locals.get(event.domainId);
+        const sharedId = sharedQuestionKey(event);
+        const sharedPrevious = sharedScores.get(sharedId) || 0;
         const oldSource = +event.judgeAt < +epoch;
         const input = {
-            previousValue: previous, nextValue: event.score,
+            nextValue: event.score,
             difficulty: oldSource ? 1 : event.difficulty,
             difficultyMultiplier: oldSource ? 1 : frozenDifficultyMultiplier(event),
             contestMultiplier: (oldSource ? 1 : event.contestFactor) as 1 | 2,
         };
-        const localAward = calculateProblemRpAward({ ...input, solvedBefore: local.solved });
-        const sharedAward = calculateProblemRpAward({ ...input, solvedBefore: ledger.sharedSolved });
+        const localAward = calculateProblemRpAward({ ...input, previousValue: previous, solvedBefore: local.solved });
+        const sharedAward = calculateProblemRpAward({ ...input, previousValue: sharedPrevious, solvedBefore: ledger.sharedSolved });
         local.solved = localAward.solvedAfter;
         local.awardedRp += localAward.award;
         ledger.sharedSolved = sharedAward.solvedAfter;
         ledger.sharedAwardedRp += sharedAward.award;
-        if (!questions.has(id)) { const question = { domainId: event.domainId, pid: event.pid, value: event.score }; questions.set(id, question); ledger.questions.push(question); }
-        else questions.get(id).value = event.score;
+        sharedScores.set(sharedId, Math.max(sharedPrevious, event.score));
+        const existing = questions.get(id);
+        if (existing) existing.value = event.score;
+        else {
+            const question: EarnedQuestion = {
+                domainId: event.domainId, pid: event.pid, value: event.score,
+                ...(event.canonicalProblem ? { canonicalProblem: event.canonicalProblem } : {}),
+            };
+            questions.set(id, question);
+            ledger.questions.push(question);
+        }
         processed.push(event._id);
     }
     const committed = await earned().replaceOne({ _id: uid }, ledger);

@@ -30,6 +30,7 @@ import { getActiveBadgeAcTheme } from '../lib/badge_ac_theme';
 import { getContestPracticeWindow } from '../lib/contest_practice';
 import { getCppEditorMode } from '../lib/cpp_editor_mode';
 import { isScratchDomain } from '../lib/domain_type';
+import { homeworkDestinations } from '../lib/homework_problem_sources';
 import {
     authorizeHomeworkReview, loadHomeworkReviewRecord, loadHomeworkReviewRecords, publicHomeworkReviewRecord, rejectHomeworkReviewMutation,
 } from '../lib/homework_review';
@@ -205,7 +206,7 @@ async function buildAutoProblemCategories(domainId: string, udoc: User): Promise
 
 const defaultSearch = async (domainId: string, q: string, options?: ProblemSearchOptions) => {
     const escaped = escapeRegExp(q.toLowerCase());
-    const projection: (keyof ProblemDoc)[] = ['domainId', 'docId', 'pid', 'objectiveKind'];
+    const projection: (keyof ProblemDoc)[] = ['domainId', 'docId', 'pid', 'objectiveKind', 'homeworkReference'];
     const $regex = new RegExp(q.length >= 2 ? escaped : `^${escaped}`, 'gim');
     const textFilter: Filter<ProblemDoc> = { $or: [{ pid: { $regex } }, { title: { $regex } }, { tag: q }] };
     const excludedDocIds = new Set(options?.excludeDocIds || []);
@@ -217,7 +218,7 @@ const defaultSearch = async (domainId: string, q: string, options?: ProblemSearc
         exactPdoc = await problem.get(domainId, +q.substring(1), projection);
     }
     // Exact-ID lookup must use the same source exclusion as the paginated catalog.
-    if (problem.isObjectiveSource(exactPdoc)) exactPdoc = null;
+    if (problem.isObjectiveSource(exactPdoc) || exactPdoc?.homeworkReference) exactPdoc = null;
     if (exactPdoc && excludedDocIds.has(exactPdoc.docId)) exactPdoc = null;
     const normalFilter: Filter<ProblemDoc> = exactPdoc
         ? { $and: [filter, { docId: { $ne: exactPdoc.docId } }] }
@@ -320,6 +321,32 @@ export interface QueryContext {
     hint: string;
 }
 
+/** Show a learner their homework AC on the original problem without granting access to a target record. */
+async function getOwnHomeworkAcceptances(domainId: string, pids: number[], uid: number) {
+    if (!pids.length) return {};
+    const references = await document.coll.find({
+        docType: document.TYPE_PROBLEM,
+        homeworkReference: true,
+        hidden: true,
+        'reference.domainId': domainId,
+        'reference.pid': { $in: pids },
+    }).project<Pick<ProblemDoc, 'domainId' | 'docId' | 'reference'>>({
+        _id: 0, domainId: 1, docId: 1, 'reference.pid': 1,
+    }).toArray();
+    if (!references.length) return {};
+    const destinations = new Map<string, Map<number, number>>();
+    for (const reference of references) {
+        if (!destinations.has(reference.domainId)) destinations.set(reference.domainId, new Map());
+        destinations.get(reference.domainId).set(reference.docId, reference.reference.pid);
+    }
+    const statuses = await document.getMultiStatusWithoutDomain(document.TYPE_PROBLEM, {
+        uid,
+        status: STATUS.STATUS_ACCEPTED,
+        $or: [...destinations].map(([target, refs]) => ({ domainId: target, docId: { $in: [...refs.keys()] } })),
+    }).project<Pick<ProblemStatusDoc, 'domainId' | 'docId'>>({ _id: 0, domainId: 1, docId: 1 }).toArray();
+    return Object.fromEntries(statuses.map(({ domainId: target, docId }) => [destinations.get(target).get(docId), true]));
+}
+
 export class ProblemMainHandler extends Handler {
     queryContext: QueryContext = {
         query: {},
@@ -351,7 +378,7 @@ export class ProblemMainHandler extends Handler {
         if (sortStrategy === 'recent') this.queryContext.hint = 'basic';
         // eslint-disable-next-line ts/no-shadow
         const query = this.queryContext.query;
-        const psdict = {};
+        const psdict: Record<number, ProblemStatusDoc> = {};
         const canFilterStudentUnaccepted = this.user.hasPerm(PERM.PERM_EDIT_DOMAIN);
         if (unacUid && !canFilterStudentUnaccepted) throw new PermissionError(PERM.PERM_EDIT_DOMAIN);
         const filterStudent = unacUid
@@ -427,6 +454,10 @@ export class ProblemMainHandler extends Handler {
                 pdocs.map((i) => i.docId),
             ));
         }
+        const homeworkAccepted = !quick && !filterStudent && this.user.hasPriv(PRIV.PRIV_USER_PROFILE)
+            ? await getOwnHomeworkAcceptances(domainId, pdocs
+                .filter((pdoc) => psdict[pdoc.docId]?.status !== STATUS.STATUS_ACCEPTED).map((pdoc) => pdoc.docId), this.user._id)
+            : {};
         let problemCategories: ProblemCategoryEntry[] = [];
         let pinnedContest: Awaited<ReturnType<typeof getLatestVisiblePinnedContest>> = null;
         if (!pjax) {
@@ -445,6 +476,7 @@ export class ProblemMainHandler extends Handler {
                         pcount,
                         pdocs,
                         psdict,
+                        homeworkAccepted,
                         qs: q,
                         sort: sortStrategy,
                         canFilterStudentUnaccepted,
@@ -462,6 +494,7 @@ export class ProblemMainHandler extends Handler {
                 pcountRelation: this.queryContext.pcountRelation,
                 pdocs,
                 psdict,
+                homeworkAccepted,
                 qs: q,
                 sort: sortStrategy,
                 canFilterStudentUnaccepted,
@@ -470,6 +503,7 @@ export class ProblemMainHandler extends Handler {
                 problemCategories,
                 problemCategoriesAuto: true,
                 pinnedContest,
+                homeworkDestinations: quick ? [] : await homeworkDestinations(this),
             };
         }
     }
@@ -664,6 +698,12 @@ export class ProblemDetailHandler extends ContestDetailBaseHandler {
     reviewMistakeStudent?: User;
     studentSubmissionLanguageDomains: string[] = [];
     practiceEntryDomain = '';
+    homeworkCodeDomain?: DomainDoc;
+    protected readonly isHomeworkReferenceStatement = this.constructor === ProblemDetailHandler;
+
+    get preferredCodeDomain() {
+        return this.homeworkCodeDomain || (this.tdoc?.allDomains && this.entryDomain ? this.entryDomain : this.domain);
+    }
 
     getStudentLanguageLimit(domainId: string) {
         // Shared contests keep records in the source domain. Also retain the
@@ -703,6 +743,19 @@ export class ProblemDetailHandler extends ContestDetailBaseHandler {
         this.pdoc = await problem.get(domainId, pid);
         if (!this.pdoc) throw new ProblemNotFoundError(domainId, pid);
         tid ||= this.tdoc?.docId;
+        const isReferenceStatement = this.pdoc.homeworkReference && isReadRequest && this.isHomeworkReferenceStatement;
+        const scopedHomeworkPreview = isReferenceStatement && this.tdoc?.rule === 'homework' && reviewUid === undefined
+            && (this.user.own(this.tdoc) || this.user.hasPerm(PERM.PERM_EDIT_HOMEWORK)
+                || this.user.hasPerm(PERM.PERM_VIEW_HIDDEN_HOMEWORK));
+        const homeworkReferenceReadOnly = this.pdoc.homeworkReference && (!tid || scopedHomeworkPreview);
+        if (this.pdoc.homeworkReference) {
+            if (!this.pdoc.reference || (tid && this.tdoc?.rule !== 'homework')) throw new ProblemNotFoundError(domainId, pid);
+            if (!tid) {
+                const canPreview = this.user.hasPerm(PERM.PERM_VIEW_PROBLEM)
+                    && (this.user.hasPerm(PERM.PERM_EDIT_HOMEWORK) || this.user.hasPerm(PERM.PERM_EDIT_DOMAIN));
+                if (!isReferenceStatement || (!canPreview && !fromRecord)) throw new ProblemNotFoundError(domainId, pid);
+            }
+        }
         // Check before the contest branch: possession of a contest link never exposes a source question.
         if (problem.isObjectiveSource(this.pdoc)) {
             checkObjectiveAuthoring(this);
@@ -713,12 +766,13 @@ export class ProblemDetailHandler extends ContestDetailBaseHandler {
         if (reviewStudent) this.tsdoc = await contest.getStatus(domainId, tid, reviewUid);
         if (tid) {
             if (!this.tdoc?.pids?.includes(this.pdoc.docId)) throw new ContestNotFoundError(domainId, tid);
-            if (!reviewStudent && this.tdoc.rule === 'homework'
+            const readOnlyPreview = reviewStudent || scopedHomeworkPreview;
+            if (!readOnlyPreview && this.tdoc.rule === 'homework'
                 && !await canAccessHomeworkProblem(this.user, domainId, this.pdoc, this.tdoc, this.tsdoc)) {
                 throw new PermissionError(PERM.PERM_VIEW_HOMEWORK);
             }
-            if (!reviewStudent && contest.isNotStarted(this.tdoc)) throw new ContestNotLiveError(tid);
-            if (!reviewStudent && !contest.isDone(this.tdoc, this.tsdoc) && (!this.tsdoc?.attend || !this.tsdoc.startAt)) {
+            if (!readOnlyPreview && contest.isNotStarted(this.tdoc)) throw new ContestNotLiveError(tid);
+            if (!readOnlyPreview && !contest.isDone(this.tdoc, this.tsdoc) && (!this.tsdoc?.attend || !this.tsdoc.startAt)) {
                 throw new ContestNotAttendedError(tid);
             }
             // Delete problem-related info in contest mode
@@ -727,7 +781,7 @@ export class ProblemDetailHandler extends ContestDetailBaseHandler {
             delete this.pdoc.nSubmit;
             delete this.pdoc.difficulty;
             delete this.pdoc.stats;
-        } else if (!isScratchObjectiveTeacher(this) && !problem.canViewBy(this.pdoc, this.user)) {
+        } else if (!homeworkReferenceReadOnly && !isScratchObjectiveTeacher(this) && !problem.canViewBy(this.pdoc, this.user)) {
             throw new PermissionError(PERM.PERM_VIEW_PROBLEM_HIDDEN);
         }
         let ddoc = this.domain;
@@ -738,13 +792,18 @@ export class ProblemDetailHandler extends ContestDetailBaseHandler {
             if (problem.isObjectiveSource(pdoc)) throw new ProblemNotFoundError(this.pdoc.reference.domainId, this.pdoc.reference.pid);
             this.pdoc.config = pdoc.config;
             this.pdoc.additional_file = pdoc.additional_file;
+            if (this.pdoc.homeworkReference) {
+                // The assignment stays in the target domain while the question retains its source language.
+                this.homeworkCodeDomain = ddoc;
+                this.studentSubmissionLanguageDomains.push(ddoc._id);
+            }
         }
         if (typeof this.pdoc.config !== 'string') {
             let baseLangs;
             const t = [];
             if (this.pdoc.config.langs) t.push(this.pdoc.config.langs);
             if (ddoc.langs) t.push(ddoc.langs.split(',').map((i) => i.trim()).filter((i) => i));
-            if (this.domain.langs) t.push(this.domain.langs.split(',').map((i) => i.trim()).filter((i) => i));
+            if (!this.homeworkCodeDomain && this.domain.langs) t.push(this.domain.langs.split(',').map((i) => i.trim()).filter((i) => i));
             if (this.tdoc?.langs?.length) t.push(this.tdoc.langs);
             if (this.pdoc.config.type === 'remote_judge') {
                 const p = this.pdoc.config.subType;
@@ -780,12 +839,12 @@ export class ProblemDetailHandler extends ContestDetailBaseHandler {
             this.UiContext.contestPracticeWindow = practiceWindow;
             this.practiceEntryDomain = this.entryDomain?._id || this.tsdoc?.entryDomainId || domainId;
         }
-        const preferredCodeDomain = this.tdoc?.allDomains && this.entryDomain ? this.entryDomain : this.domain;
         const codeLang = this.pdoc.config && typeof this.pdoc.config === 'object'
-            ? pickPreferredCodeLang(this.pdoc.config.langs || [], this.user, preferredCodeDomain)
+            ? pickPreferredCodeLang(this.pdoc.config.langs || [], this.user, this.preferredCodeDomain)
             : this.user.codeLang;
         const canUseMistake = (!tid || this.tdoc?.rule === 'homework') && !reviewStudent && !fromRecord && mergedUid === undefined
-            && isProgrammingProblem && !problem.isObjectiveSource(this.pdoc) && this.user.hasPerm(PERM.PERM_SUBMIT_PROBLEM);
+            && !homeworkReferenceReadOnly && isProgrammingProblem && !problem.isObjectiveSource(this.pdoc)
+            && this.user.hasPerm(PERM.PERM_SUBMIT_PROBLEM);
         const mistakeActionUrl = this.url('problem_detail', {
             pid: this.pdoc.docId, query: tid ? { tid } : {},
         });
@@ -802,7 +861,8 @@ export class ProblemDetailHandler extends ContestDetailBaseHandler {
         this.response.body = {
             pdoc: this.pdoc,
             udoc: this.udoc,
-            psdoc: tid ? null : this.psdoc,
+            psdoc: tid || homeworkReferenceReadOnly ? null : this.psdoc,
+            homeworkReferenceReadOnly,
             badgeAcTheme: await getActiveBadgeAcTheme(this.ctx, this.user, this.url.bind(this), this.domain),
             badgeAcFirstEligible: this.psdoc?.status !== STATUS.STATUS_ACCEPTED,
             mistakeDoc,
@@ -819,11 +879,13 @@ export class ProblemDetailHandler extends ContestDetailBaseHandler {
             discussionCount: dcnt,
             tdoc: this.tdoc,
             owner_udoc: (tid && this.tdoc.owner !== this.pdoc.owner) ? await user.getById(domainId, this.tdoc.owner) : null,
-            mode: reviewStudent || mergedUid !== undefined ? 'review' : !tid ? 'normal'
-                : practiceWindow?.active ? 'contest'
-                : !this.tsdoc?.attend ? 'view'
-                    : !contest.isDone(this.tdoc) ? 'contest'
-                        : problem.canViewBy(this.pdoc, this.user) ? 'correction' : 'none',
+            mode: reviewStudent || mergedUid !== undefined ? 'review'
+                : homeworkReferenceReadOnly ? 'view'
+                    : !tid ? 'normal'
+                        : practiceWindow?.active ? 'contest'
+                            : !this.tsdoc?.attend ? 'view'
+                                : !contest.isDone(this.tdoc) ? 'contest'
+                                    : problem.canViewBy(this.pdoc, this.user) ? 'correction' : 'none',
         };
         if (reviewStudent) {
             const isObjective = typeof this.pdoc.config === 'object' && this.pdoc.config?.type === 'objective';
@@ -836,7 +898,7 @@ export class ProblemDetailHandler extends ContestDetailBaseHandler {
                 lang: rdoc?.lang || '',
                 record: publicHomeworkReviewRecord(rdoc),
                 returnUrl: this.url('homework_detail', { tid, query: { uid: reviewUid } }),
-                ownAnswerUrl: problem.canViewBy(this.pdoc, this.user)
+                ownAnswerUrl: !this.pdoc.homeworkReference && problem.canViewBy(this.pdoc, this.user)
                     ? this.url('problem_detail', { domainId, pid: this.pdoc.pid || this.pdoc.docId }) : '',
             };
             this.response.body.homeworkReview = this.UiContext.homeworkReview;
@@ -897,6 +959,9 @@ export class ProblemDetailHandler extends ContestDetailBaseHandler {
         // Navigate to current additional file download
         // e.g. ![img](file://a.jpg) will navigate to ![img](./pid/file/a.jpg)
         if (!this.request.json || args[2]) {
+            const tid = this.tdoc?.docId;
+            const reviewUid = this.UiContext.homeworkReview?.uid;
+            const replay = this.pdoc.homeworkReference ? this.UiContext.recordReplay : null;
             this.response.body.pdoc.content = this.response.body.pdoc.content
                 .replace(/file:\/\/([^ \n)\\"]+)/g, (str: string) => {
                     const info = str.match(/file:\/\/([^ \n)\\"]+)/);
@@ -906,8 +971,12 @@ export class ProblemDetailHandler extends ContestDetailBaseHandler {
                         filename = decodeURIComponent(filename);
                     } catch (e) { }
                     if (!this.pdoc.additional_file?.find((i) => i.name === filename)) return str;
-                    if (!args[1]) return `./${this.pdoc.docId}/file/${fileinfo}`;
-                    return `./${this.pdoc.docId}/file/${fileinfo}${fileinfo.includes('?') ? '&' : '?'}tid=${args[1]}`;
+                    const target = `./${this.pdoc.docId}/file/${fileinfo}`;
+                    const scope = new URLSearchParams();
+                    if (tid) scope.set('tid', tid.toString());
+                    if (reviewUid) scope.set('reviewUid', reviewUid.toString());
+                    if (replay) scope.set('fromRecord', replay.rid);
+                    return scope.size ? `${target}${fileinfo.includes('?') ? '&' : '?'}${scope}` : target;
                 });
         }
         this.response.body.page_name = this.tdoc
@@ -926,7 +995,13 @@ export class ProblemDetailHandler extends ContestDetailBaseHandler {
             };
         }
         if (!this.response.body.tdoc) {
-            if (this.psdoc?.rid) {
+            if (!this.pdoc.reference && !this.UiContext.objectiveMergedReview && !this.UiContext.recordReplay
+                && !problem.isObjectiveSource(this.pdoc)
+                && this.psdoc?.status !== STATUS.STATUS_ACCEPTED && this.user.hasPriv(PRIV.PRIV_USER_PROFILE)) {
+                const accepted = await getOwnHomeworkAcceptances(this.pdoc.domainId, [this.pdoc.docId], this.user._id);
+                this.response.body.homeworkAccepted = !!accepted[this.pdoc.docId];
+            }
+            if (!this.pdoc.homeworkReference && this.psdoc?.rid) {
                 this.response.body.rdoc = await record.get(this.args.domainId, this.psdoc.rid);
             }
         }
@@ -1062,8 +1137,7 @@ export class ProblemSubmitHandler extends ProblemDetailHandler {
             ? Object.fromEntries(this.pdoc.config.langs.map((i) => [i, setting.langs[i]?.display || i]))
             : setting.SETTINGS_BY_KEY.codeLang.range;
         this.response.body.langRange = langRange;
-        const preferredCodeDomain = this.tdoc?.allDomains && this.entryDomain ? this.entryDomain : this.domain;
-        this.response.body.codeLang = pickPreferredCodeLang(Object.keys(langRange || {}), this.user, preferredCodeDomain);
+        this.response.body.codeLang = pickPreferredCodeLang(Object.keys(langRange || {}), this.user, this.preferredCodeDomain);
         this.response.body.page_name = this.tdoc
             ? this.tdoc.rule === 'homework'
                 ? 'homework_detail_problem_submit'
@@ -1240,6 +1314,7 @@ export class ProblemHackHandler extends ProblemDetailHandler {
 
 export class ProblemManageHandler extends ProblemDetailHandler {
     async prepare() {
+        if (this.pdoc.homeworkReference) throw new ProblemIsReferencedError('edit');
         if (!isScratchObjectiveTeacher(this) && !this.user.own(this.pdoc, PERM.PERM_EDIT_PROBLEM_SELF)) this.checkPerm(PERM.PERM_EDIT_PROBLEM);
     }
 }
@@ -1480,12 +1555,14 @@ export class ProblemFilesHandler extends ProblemDetailHandler {
 }
 
 export class ProblemFileDownloadHandler extends ProblemDetailHandler {
+    protected readonly isHomeworkReferenceStatement = true;
+
     @query('type', Types.Range(['additional_file', 'testdata']), true)
     @param('filename', Types.Filename)
     @param('noDisposition', Types.Boolean)
     @query('tid', Types.ObjectId, true)
     async get({ }, type = 'additional_file', filename: string, noDisposition = false, tid: ObjectId) {
-        if (!tid && !isScratchObjectiveTeacher(this)) this.checkPerm(PERM.PERM_VIEW_PROBLEM);
+        if (!tid && !this.UiContext?.recordReplay && !isScratchObjectiveTeacher(this)) this.checkPerm(PERM.PERM_VIEW_PROBLEM);
         if (this.pdoc.reference) {
             if (type === 'testdata') throw new ProblemIsReferencedError('download testdata');
             this.pdoc = await problem.get(this.pdoc.reference.domainId, this.pdoc.reference.pid);

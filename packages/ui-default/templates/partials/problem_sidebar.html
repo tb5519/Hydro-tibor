@@ -11,6 +11,6 @@
     {% include "partials/problem_sidebar_contest.html" %}
     {% include "partials/contest_sidebar.html" %}
   {% endif %}
-{% else %}
+{% elif not homeworkReferenceReadOnly %}
   {% include "partials/problem_sidebar_normal.html" %}
 {% endif %}

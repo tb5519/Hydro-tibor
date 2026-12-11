@@ -5,6 +5,9 @@ import {
     ContestNotFoundError, FileLimitExceededError, FileUploadError, HomeworkNotLiveError, NotAssignedError, ValidationError,
 } from '../error';
 import { Tdoc } from '../interface';
+import {
+    homeworkSourceDomains, preloadHomeworkProblems, presentHomeworkProblems, resolveHomeworkProblems, searchHomeworkProblems,
+} from '../lib/homework_problem_sources';
 import { canManageHomeworkReview } from '../lib/homework_review';
 import { PERM, STATUS } from '../model/builtin';
 import * as contest from '../model/contest';
@@ -476,20 +479,49 @@ class HomeworkDetailHandler extends Handler {
     }
 }
 
+async function editableHomework(handler: Handler, domainId: string, tid?: ObjectId) {
+    if (!tid) {
+        handler.checkPerm(PERM.PERM_CREATE_HOMEWORK);
+        return null;
+    }
+    const homework = await contest.get(domainId, tid);
+    if (homework.rule !== 'homework') throw new ContestNotFoundError(domainId, tid);
+    handler.checkPerm(handler.user.own(homework) ? PERM.PERM_EDIT_HOMEWORK_SELF : PERM.PERM_EDIT_HOMEWORK);
+    return homework;
+}
+
+class HomeworkProblemSourcesHandler extends Handler {
+    @param('tid', Types.ObjectId, true)
+    @param('sourceDomain', Types.DomainId, true)
+    @param('q', Types.String, true)
+    async get(domainId: string, tid: ObjectId, sourceDomain = domainId, query = '') {
+        await editableHomework(this, domainId, tid);
+        this.response.type = 'application/json';
+        this.response.addHeader('Cache-Control', 'private, no-store');
+        this.response.body = { pdocs: await searchHomeworkProblems(this, sourceDomain, query) };
+    }
+}
+
 class HomeworkEditHandler extends Handler {
     @param('tid', Types.ObjectId, true)
-    async get(domainId: string, tid: ObjectId) {
-        const tdoc = tid ? await contest.get(domainId, tid) : null;
-        if (!tid) this.checkPerm(PERM.PERM_CREATE_HOMEWORK);
-        else if (!this.user.own(tdoc)) this.checkPerm(PERM.PERM_EDIT_HOMEWORK);
-        else this.checkPerm(PERM.PERM_EDIT_HOMEWORK_SELF);
+    @param('sourceDomain', Types.DomainId, true)
+    @param('sourcePids', Types.String, true)
+    async get(domainId: string, tid: ObjectId, sourceDomain = domainId, sourcePids = '') {
+        const tdoc = await editableHomework(this, domainId, tid);
+        const [homeworkStudentOptions, sourceDomains, homeworkProblems] = await Promise.all([
+            getHomeworkStudentOptions(domainId), homeworkSourceDomains(this),
+            tdoc ? presentHomeworkProblems(domainId, tdoc) : preloadHomeworkProblems(this, sourceDomain, sourcePids),
+        ]);
         this.response.template = 'homework_edit.html';
         this.response.body = {
             tdoc,
             pids: tid ? tdoc.pids.join(',') : '',
             assignedUsers: tid ? (tdoc.assignedUsers || []).join(',') : '',
             homeworkCategory: tid ? normalizeHomeworkCategory(tdoc.homeworkCategory) : '',
-            homeworkStudentOptions: await getHomeworkStudentOptions(domainId),
+            homeworkStudentOptions,
+            homeworkSourceDomains: sourceDomains,
+            homeworkProblems,
+            homeworkSourceSearchUrl: this.url('homework_problem_sources', { query: tid ? { tid } : {} }),
             page_name: tid ? 'homework_edit' : 'homework_create',
         };
     }
@@ -497,23 +529,20 @@ class HomeworkEditHandler extends Handler {
     @param('tid', Types.ObjectId, true)
     @param('title', Types.Title)
     @param('content', Types.Content, true)
-    @param('pids', Types.Content)
+    @param('pids', Types.Content, true)
     @param('maintainer', Types.NumericArray, true)
     @param('assignedUsers', Types.String, true)
     @param('langs', Types.CommaSeperatedArray, true)
     @param('homeworkCategory', Types.String, true)
+    @param('problemSources', Types.Content, true)
     async postUpdate(
         domainId: string, tid: ObjectId, title: string, content = '', _pids = '',
-        maintainer: number[] = [], assignedUsers = '', langs: string[] = [], homeworkCategory = '',
+        maintainer: number[] = [], assignedUsers = '', langs: string[] = [], homeworkCategory = '', problemSources?: string,
     ) {
-        const pids = Array.from(new Set(_pids.replace(/，/g, ',').split(',').map((i) => +i).filter((i) => i)));
+        const tdoc = await editableHomework(this, domainId, tid);
         const recipients = await resolveHomeworkRecipients(domainId, assignedUsers);
         const category = normalizeHomeworkCategory(homeworkCategory);
-        const tdoc = tid ? await contest.get(domainId, tid) : null;
-        if (!tid) this.checkPerm(PERM.PERM_CREATE_HOMEWORK);
-        else if (!this.user.own(tdoc)) this.checkPerm(PERM.PERM_EDIT_HOMEWORK);
-        else this.checkPerm(PERM.PERM_EDIT_HOMEWORK_SELF);
-        await problem.getList(domainId, pids, this.user.hasPerm(PERM.PERM_VIEW_PROBLEM_HIDDEN) || this.user._id, true);
+        const pids = await resolveHomeworkProblems(this, tdoc, problemSources, _pids);
         if (!tid) {
             tid = await contest.add(domainId, title, content, this.user._id, 'homework', new Date(), new Date(HOMEWORK_NO_DEADLINE), pids, false, {
                 penaltySince: new Date(HOMEWORK_NO_DEADLINE),
@@ -540,7 +569,7 @@ class HomeworkEditHandler extends Handler {
                 homeworkCategory: category,
                 langs,
             });
-            if (tdoc.pids.sort().join(' ') !== pids.sort().join(' ')) {
+            if (tdoc.pids.length !== pids.length || tdoc.pids.some((pid) => !pids.includes(pid))) {
                 await contest.recalcStatus(domainId, tdoc.docId);
             }
         }
@@ -639,6 +668,7 @@ export class HomeworkFilesHandler extends Handler {
 export async function apply(ctx) {
     ctx.Route('homework_main', '/homework', HomeworkMainHandler, PERM.PERM_VIEW_HOMEWORK);
     ctx.Route('homework_create', '/homework/create', HomeworkEditHandler);
+    ctx.Route('homework_problem_sources', '/homework/problem-sources', HomeworkProblemSourcesHandler);
     ctx.Route('homework_detail', '/homework/:tid', HomeworkDetailHandler, PERM.PERM_VIEW_HOMEWORK);
     ctx.Route('homework_code', '/homework/:tid/code', ContestCodeHandler, PERM.PERM_VIEW_HOMEWORK);
     ctx.Route('homework_edit', '/homework/:tid/edit', HomeworkEditHandler);

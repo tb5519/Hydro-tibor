@@ -80,7 +80,7 @@ const mapDispatchToProps = (dispatch) => ({
     });
   },
   postPretest(props) {
-    if (UiContext.homeworkReview || !availableLangs[props.editorLang]) return;
+    if (UiContext.homeworkReview || UiContext.homeworkReferenceReadOnly || !availableLangs[props.editorLang]) return;
     if (UiContext.ideMode) {
       const runtime = getActiveIdeRuntime();
       runtime?.command({ type: isIdeRunning(runtime.snapshot().state) ? 'stop' : 'run' });
@@ -99,7 +99,7 @@ const mapDispatchToProps = (dispatch) => ({
     });
   },
   postSubmit(props) {
-    if (UiContext.homeworkReview || !availableLangs[props.editorLang]) return;
+    if (UiContext.homeworkReview || UiContext.homeworkReferenceReadOnly || !availableLangs[props.editorLang]) return;
     const req = request.post(UiContext.postSubmitUrl, {
       lang: props.editorLang,
       code: props.editorCode,
@@ -128,7 +128,7 @@ const mapDispatchToProps = (dispatch) => ({
     });
   },
   loadSubmissions() {
-    if (UiContext.homeworkReview) return;
+    if (UiContext.homeworkReview || UiContext.homeworkReferenceReadOnly) return;
     dispatch({
       type: 'SCRATCHPAD_RECORDS_LOAD_SUBMISSIONS',
       payload: request.get(UiContext.getSubmissionsUrl),
@@ -188,11 +188,12 @@ export default connect(mapStateToProps, mapDispatchToProps)(class ScratchpadTool
 
   render() {
     const review = UiContext.homeworkReview;
+    const readOnly = !!review || UiContext.homeworkReferenceReadOnly;
     const ideRunning = UiContext.ideMode && isIdeRunning(this.state.ideState);
     const ideRunLabel = ideRunning ? '停止运行' : '运行代码';
     const unavailableReplayLanguage = isUnavailableReplayLanguage(this.props.editorLang);
     const unavailableLanguage = !availableLangs[this.props.editorLang];
-    const noAvailableLanguages = !review && !keys.length;
+    const noAvailableLanguages = !readOnly && !keys.length;
     let canUsePretest = UiContext.pdoc.config?.type === 'default';
     const langInfo = availableLangs[this.props.editorLang];
     if (UiContext.pdoc.config?.type === 'remote_judge' && langInfo) {
@@ -201,7 +202,7 @@ export default connect(mapStateToProps, mapDispatchToProps)(class ScratchpadTool
     }
     if (langInfo?.pretest === false) canUsePretest = false;
     if (UiContext.ideMode) canUsePretest = true;
-    if (review) canUsePretest = false;
+    if (readOnly) canUsePretest = false;
     const copyReviewTitle = !review?.ownAnswerUrl
       ? '当前账号没有这道题的独立作答权限'
       : review.rid
@@ -215,7 +216,7 @@ export default connect(mapStateToProps, mapDispatchToProps)(class ScratchpadTool
               <select
                 className="select"
                 aria-label={i18n('Language')}
-                disabled={this.props.isPosting || !!review || noAvailableLanguages}
+                disabled={this.props.isPosting || readOnly || noAvailableLanguages}
                 value={this.props.editorLang}
                 onChange={(ev) => this.props.setEditorLanguage(ev.target.value)}
               >
@@ -252,7 +253,7 @@ export default connect(mapStateToProps, mapDispatchToProps)(class ScratchpadTool
                 : <kbd>F9</kbd>}
             </ToolbarButton>
           )}
-          {!UiContext.ideMode && !review && (
+          {!UiContext.ideMode && !readOnly && (
             <ToolbarButton
               disabled={unavailableLanguage || this.props.isPosting || !!this.props.submitWaitSec}
               className="scratchpad__toolbar__submit"

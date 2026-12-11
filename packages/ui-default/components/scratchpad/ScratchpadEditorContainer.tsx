@@ -53,7 +53,7 @@ export default connect((state: any) => ({
   unmounted = false;
 
   flushDailyQuizDraft = (event: Event) => {
-    if (UiContext.homeworkReview || !this.editor || this.unmounted) return;
+    if (UiContext.homeworkReview || UiContext.homeworkReferenceReadOnly || !this.editor || this.unmounted) return;
     try {
       this.props.handleUpdateCode?.(this.editor.getValue({ lineEnding: '\n', preserveBOM: false }));
     } catch {
@@ -80,7 +80,7 @@ export default connect((state: any) => ({
         // also follows toolbar wrapping and image loads, not only sash drags.
         automaticLayout: true,
         theme: scratchpadMonacoThemeName(currentScratchpadTheme()),
-        readOnly: !!UiContext.homeworkReview,
+        readOnly: !!(UiContext.homeworkReview || UiContext.homeworkReferenceReadOnly),
         lineNumbers: 'on',
         glyphMargin: true,
         lightbulb: { enabled: monaco.editor.ShowLightbulbIconMode.On },
@@ -93,7 +93,7 @@ export default connect((state: any) => ({
       // The shared action registration restores editor.config asynchronously.
       // Keep the coding workspace on its own theme after that completes.
       monaco.editor.setTheme(scratchpadMonacoThemeName(currentScratchpadTheme()));
-      if (UiContext.homeworkReview) this.editor.updateOptions({ readOnly: true });
+      if (UiContext.homeworkReview || UiContext.homeworkReferenceReadOnly) this.editor.updateOptions({ readOnly: true });
       this.releaseFont = UiContext.ideMode ? attachIdeEditorFont(this.editor)
         : attachCodeFontWheel(this.editor.getDomNode()!, (direction) => {
           const size = steppedCodeFont(this.editor.getOption(monaco.editor.EditorOption.fontSize), direction);
@@ -102,7 +102,7 @@ export default connect((state: any) => ({
         });
       this.disposable.push(
         this.editor.onDidChangeModelContent((event) => {
-          if (!UiContext.homeworkReview && !this.__prevent_trigger_change_event) {
+          if (!UiContext.homeworkReview && !UiContext.homeworkReferenceReadOnly && !this.__prevent_trigger_change_event) {
             this.props.handleUpdateCode?.(this.editor.getValue({ lineEnding: '\n', preserveBOM: false }), event);
           }
         }),
@@ -157,10 +157,10 @@ export default connect((state: any) => ({
         ...(UiContext.ideMode ? { fontSize: getIdeFontSize() } : {}),
         automaticLayout: true,
         theme: scratchpadMonacoThemeName(currentScratchpadTheme()),
-        readOnly: !!UiContext.homeworkReview,
+        readOnly: !!(UiContext.homeworkReview || UiContext.homeworkReferenceReadOnly),
       });
     }
-    if (editor && !UiContext.homeworkReview && this.props.pendingCommand) {
+    if (editor && !UiContext.homeworkReview && !UiContext.homeworkReferenceReadOnly && this.props.pendingCommand) {
       editor.focus();
       editor.getAction(this.props.pendingCommand)?.run();
       this.props.commandDone();

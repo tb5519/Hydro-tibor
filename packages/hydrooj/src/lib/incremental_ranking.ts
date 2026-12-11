@@ -47,7 +47,7 @@ interface PendingContest {
 
 export interface RankingAwardSource {
     rdoc: Pick<RecordDoc, '_id' | 'uid' | 'pid' | 'domainId' | 'status' | 'score' | 'judgeAt' | 'contest'>;
-    pdoc: Pick<ProblemDoc, 'domainId' | 'docId' | 'owner' | 'nAccept' | 'difficulty'>;
+    pdoc: Pick<ProblemDoc, 'domainId' | 'docId' | 'owner' | 'nAccept' | 'difficulty' | 'reference' | 'homeworkReference'>;
     contestFactor: 1 | 2;
     deferred: boolean;
 }
@@ -429,7 +429,10 @@ export async function updateIncrementalRanking(rdoc: RecordDoc, pdoc?: ProblemDo
     const awardSource: RankingAwardSource = {
         rdoc: { _id: rdoc._id, uid: rdoc.uid, pid: rdoc.pid, domainId: rdoc.domainId,
             status: rdoc.status, score: rdoc.score, judgeAt: rdoc.judgeAt, contest: rdoc.contest },
-        pdoc: { domainId: pdoc.domainId, docId: pdoc.docId, owner: pdoc.owner, nAccept: pdoc.nAccept, difficulty: pdoc.difficulty },
+        pdoc: {
+            domainId: pdoc.domainId, docId: pdoc.docId, owner: pdoc.owner, nAccept: pdoc.nAccept, difficulty: pdoc.difficulty,
+            ...(pdoc.homeworkReference ? { homeworkReference: pdoc.homeworkReference, reference: pdoc.reference } : {}),
+        },
         contestFactor: tdoc && tdoc.rule !== 'homework' ? 2 : 1,
         deferred: !!rdoc.contest && !canPublishContest(tdoc),
     };

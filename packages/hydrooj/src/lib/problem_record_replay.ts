@@ -9,6 +9,7 @@ import { langs } from '../model/setting';
 import user from '../model/user';
 import type { Handler } from '../service/server';
 import { canViewContest } from './contest_access';
+import { canAccessHomeworkProblem } from './mistake_access';
 import { buildObjectiveMergedReview } from './objective_merged_review';
 import { buildObjectiveInitialSubmission, loadObjectiveSubmissionConfig } from './objective_submission';
 import { canInspectContestPractice, canManageRecordList } from './record_list_scope';
@@ -48,12 +49,16 @@ async function createRecordReader(handler: Handler, domainId: string, pdoc: Prob
     const hasRecordManagement = canManageRecordList(handler.user);
     const canManageRecords = canUseProblemRecordPicker(handler.user);
     const canReadOwnRecord = allowOwnRecord && handler.user.hasPriv(PRIV.PRIV_USER_PROFILE)
-        && handler.user.hasPerm(PERM.PERM_VIEW_PROBLEM);
+        && handler.user.hasPerm(pdoc.homeworkReference ? PERM.PERM_VIEW_HOMEWORK : PERM.PERM_VIEW_PROBLEM);
     if ((hasRecordManagement && !canManageRecords) || (!canManageRecords && !canReadOwnRecord)) {
         throw new PermissionError(PERM.PERM_VIEW_RECORD);
     }
     if (pdoc.domainId !== domainId) throw new ProblemNotFoundError(domainId, pdoc.docId);
-    if (!problem.canViewBy(pdoc, handler.user)) throw new PermissionError(PERM.PERM_VIEW_PROBLEM_HIDDEN);
+    const canManageHomeworkReference = pdoc.homeworkReference && canManageRecords
+        && (handler.user.hasPerm(PERM.PERM_EDIT_HOMEWORK) || handler.user.hasPerm(PERM.PERM_EDIT_DOMAIN));
+    if (pdoc.homeworkReference
+        ? !canManageHomeworkReference && !canReadOwnRecord
+        : !problem.canViewBy(pdoc, handler.user)) throw new PermissionError(PERM.PERM_VIEW_PROBLEM_HIDDEN);
     const [hiddenUids, self] = await Promise.all([
         getHiddenSuperAdminUids(handler.user),
         problem.getStatus(domainId, pdoc.docId, handler.user._id),
@@ -64,6 +69,7 @@ async function createRecordReader(handler: Handler, domainId: string, pdoc: Prob
     }>>();
     async function read(rdoc: RecordDoc) {
         if (!isFormalProblemRecord(rdoc, domainId, pdoc.docId) || hiddenUids.includes(rdoc.uid)) return null;
+        if (pdoc.homeworkReference && (!rdoc.contest || (!canManageHomeworkReference && rdoc.uid !== handler.user._id))) return null;
         if (rdoc.practiceContest && !rdoc.contest && rdoc.uid !== handler.user._id && !canInspectContestPractice(handler.user)) return null;
         // The list picker remains administrative. The answer-sheet replay may also
         // be opened by the owner, but a guessed RID must never expose another user.
@@ -86,6 +92,8 @@ async function createRecordReader(handler: Handler, domainId: string, pdoc: Prob
             const { tdoc, tsdoc } = await contestCache.get(key);
             if (!tdoc || tdoc.domainId !== domainId || !tdoc.pids.includes(pdoc.docId)
                 || !canViewContest(handler.user, tdoc)) return null;
+            if (pdoc.homeworkReference && (tdoc.rule !== 'homework' || (!canManageHomeworkReference
+                && !await canAccessHomeworkProblem(handler.user, domainId, pdoc, tdoc, tsdoc)))) return null;
             const canView = handler.user.own(tdoc) || contest.canShowRecord.call(handler, tdoc)
                 || (rdoc.uid === handler.user._id && contest.canShowSelfRecord.call(handler, tdoc, true));
             visibleRecord = handler.user.own(tdoc) || handler.user.hasPerm(PERM.PERM_EDIT_CONTEST)

@@ -230,6 +230,8 @@ declare module './model/problem' {
             domainId: string;
             pid: number;
         };
+        /** Hidden local problem used to assign work from another owned problem bank. */
+        homeworkReference?: true;
 
         /** string (errormsg) */
         config: string | ProblemConfig;
