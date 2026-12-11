@@ -1137,6 +1137,9 @@ Your Device: 你的裝置
 Your permission: 您的許可權
 Your role: 您的身分組
 Enrollment Settings: 參加設定
+Training Settings: 訓練設定
+Unlock sections in order: 依章節順序解鎖
+Learners must pass every problem in a section before the next section opens.: 學員通過目前章節的所有題目後，即可解鎖下一章。
 Control how learners discover this plan and how its participant count is presented.: 控制學員如何發現訓練計畫，以及參加人數的顯示方式。
 Allow learners to join: 允許學員主動加入
 When enabled, learners can find this plan in Training and enroll themselves.: 開啟後，學員可在「訓練」中找到並自行加入本計畫。
@@ -1162,5 +1165,6 @@ Join this plan to start practicing.: 加入訓練計畫後即可開始練習。
 Ask your teacher to add you to this plan.: 請聯絡老師將你加入此訓練計畫。
 Expand all sections: 展開全部
 Collapse all sections: 收起全部
+Return to training plan: 返回訓練計畫
 Show more: 顯示更多
 Show less: 顯示較少

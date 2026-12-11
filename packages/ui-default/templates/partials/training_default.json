@@ -8,7 +8,7 @@
   {
     "_id": 2,
     "title": "最初的进阶",
-    "requireNids": [1],
+    "requireNids": [],
     "pids": [2, 3]
   }
 ]

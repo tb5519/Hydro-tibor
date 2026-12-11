@@ -1,11 +1,11 @@
 {% extends "layout/basic.html" %}
 {% block content %}
 {% set totalProblemCount = pids|length %}
-{% set enrolledDoneCount = tsdoc['donePids']|length if tsdoc['enroll'] and tsdoc['donePids'] else 0 %}
+{% set enrolledDoneCount = trainingVisibleDoneCount if trainingVisibleDoneCount is defined else (tsdoc['donePids']|length if tsdoc['enroll'] and tsdoc['donePids'] else 0) %}
 {% set rawTrainingProgress = (100 * enrolledDoneCount / totalProblemCount)|round|int if totalProblemCount else 0 %}
 {% set trainingProgress = 100 if rawTrainingProgress > 100 else (0 if rawTrainingProgress < 0 else rawTrainingProgress) %}
 {% set hasUserProfile = handler.user.hasPriv(PRIV.PRIV_USER_PROFILE) %}
-{% set continueNodeId = tdoc['dag'][0]['_id'] if tdoc['dag']|length else '' %}
+{% set continueNodeId = trainingNextNid|default(tdoc['dag'][0]['_id'] if tdoc['dag']|length else '') %}
 
 <div class="ui-v2-training-detail">
   <section class="ui-v2-training-detail__hero{% if tsdoc['enroll'] and tsdoc['done'] %} is-done{% elif tsdoc['enroll'] %} is-progress{% endif %}">

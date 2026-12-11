@@ -23,8 +23,7 @@
           <div class="row"><div class="columns">
             <section class="training-edit-settings" aria-labelledby="training-access-title">
               <div class="training-edit-settings__heading">
-                <h2 id="training-access-title">{{ _('Enrollment Settings') }}</h2>
-                <p>{{ _('Control how learners discover this plan and how its participant count is presented.') }}</p>
+                <h2 id="training-access-title">{{ _('Training Settings') }}</h2>
               </div>
               <div class="training-edit-settings__grid">
                 <label class="training-edit-setting training-edit-setting--toggle">
@@ -43,6 +42,16 @@
                     <small>{{ _('This number is shown immediately; each new participant is added on top of it.') }}</small>
                   </span>
                   <input type="number" name="initialAttendCount" min="0" max="1000000" step="1" value="{{ initialAttendCount|default(0) }}" class="textbox" inputmode="numeric">
+                </label>
+                <label class="training-edit-setting training-edit-setting--toggle" style="grid-column: 1 / -1">
+                  <span class="training-edit-setting__control">
+                    <input type="checkbox" name="requireSequentialChapters" value="on"{% if tdoc.requireSequentialChapters %} checked{% endif %}>
+                    <span class="training-edit-setting__switch" aria-hidden="true"></span>
+                  </span>
+                  <span class="training-edit-setting__copy">
+                    <strong>{{ _('Unlock sections in order') }}</strong>
+                    <small>{{ _('Learners must pass every problem in a section before the next section opens.') }}</small>
+                  </span>
                 </label>
               </div>
             </section>

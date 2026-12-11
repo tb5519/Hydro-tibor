@@ -141,47 +141,38 @@ class TrainingDetailHandler extends Handler {
         ]);
         const missing = pids.filter((pid) => !pdict[pid]?.docId);
         const exist = pids.filter((pid) => pdict[pid]?.docId);
-        const [psdict, selfPsdict] = await Promise.all([
-            problem.getListStatus(domainId, uid, exist),
+        const sequential = tdoc.requireSequentialChapters === true;
+        const [problemStatuses, selfPsdict] = await Promise.all([
+            problem.getListStatus(domainId, uid, sequential ? pids : exist),
             shouldCompare ? problem.getListStatus(domainId, this.user._id, exist) : {},
         ]);
+        const psdict = sequential ? pick(problemStatuses, exist) : problemStatuses;
         const donePids = new Set<number>();
         const progPids = new Set<number>();
-        for (const pid in psdict) {
+        for (const pid in problemStatuses) {
             if (!+pid) continue;
-            const psdoc = psdict[pid];
+            const psdoc = problemStatuses[pid];
             if (psdoc.status) {
                 if (psdoc.status === STATUS.STATUS_ACCEPTED) donePids.add(+pid);
                 else progPids.add(+pid);
             }
         }
-        const nsdict = {};
-        const ndict = {};
-        const doneNids = new Set<number>();
-        for (const node of tdoc.dag) {
-            ndict[node._id] = node;
-            const totalCount = node.pids.length;
-            const doneCount = new Set(node.pids).intersection(new Set(donePids)).size;
-            const nsdoc = {
-                progress: totalCount ? Math.floor(100 * (doneCount / totalCount)) : 100,
-                isDone: training.isDone(node, doneNids, donePids),
-                isProgress: training.isProgress(node, doneNids, donePids, progPids),
-                isOpen: training.isOpen(node, doneNids, donePids, progPids),
-                isInvalid: training.isInvalid(node, doneNids),
-            };
-            if (nsdoc.isDone) doneNids.add(node._id);
-            nsdict[node._id] = nsdoc;
-        }
+        const progress = training.getChapterProgress(tdoc, donePids, progPids);
+        const ndict = Object.fromEntries(progress.dag.map((node) => [node._id, node]));
         const tsdoc = await training.setStatus(domainId, tdoc.docId, uid, {
-            doneNids: Array.from(doneNids),
+            doneNids: Array.from(progress.doneNids),
             donePids: Array.from(donePids),
-            done: doneNids.size === tdoc.dag.length,
+            done: progress.done,
         });
         const groups = canManageTraining && this.user.hasPerm(PERM.PERM_EDIT_DOMAIN)
             ? await user.listGroup(domainId) : [];
         const trainingDirectProblemLinks = canEditTraining;
+        const firstNid = progress.dag[0]?._id;
         this.response.body = {
-            tdoc, tsdoc, pids, pdict, psdict, ndict, nsdict, udoc, udict, selfPsdict, groups, missing,
+            tdoc, tsdoc, pids, pdict, psdict, ndict, nsdict: progress.nsdict, udoc, udict, selfPsdict, groups, missing,
+            effectiveDag: progress.dag,
+            trainingNextNid: sequential && !progress.done ? progress.nextNid : firstNid,
+            trainingVisibleDoneCount: tsdoc?.enroll ? (sequential ? progress.visibleDonePids.size : donePids.size) : 0,
             trainingDirectProblemLinks, canManageTraining, canEditTraining,
             viewingUid: uid, isComparingUser: shouldCompare,
         };
@@ -282,27 +273,34 @@ class TrainingEditHandler extends Handler {
     @param('description', Types.Content)
     @param('allowSelfEnroll', Types.Boolean)
     @param('initialAttendCount', Types.UnsignedInt)
+    @param('requireSequentialChapters', Types.Boolean)
     async post(
         domainId: string, tid: ObjectId,
         title: string, content: string,
         _dag: string, pin = 0, description: string,
-        allowSelfEnroll = false, initialAttendCount = 0,
+        allowSelfEnroll = false, initialAttendCount = 0, requireSequentialChapters = false,
     ) {
         if ((!!this.tdoc?.pin) !== (!!pin)) this.checkPerm(PERM.PERM_PIN_TRAINING);
         if (initialAttendCount > 1000000) throw new ValidationError('initialAttendCount');
         const dag = await _parseDagJson(domainId, _dag);
+        if (requireSequentialChapters) {
+            const ids = dag.map((chapter) => chapter._id);
+            if (ids.some((id) => !Number.isSafeInteger(id) || id < 1) || new Set(ids).size !== ids.length) {
+                throw new ValidationError('dag', null, 'Chapter IDs must be unique positive integers');
+            }
+        }
         const pids = training.getPids(dag);
         assert(pids.length, new ValidationError('dag', null, 'Please specify at least one problem'));
         if (!tid) {
             tid = await training.add(
                 domainId, title, content, this.user._id, dag, description, pin,
-                allowSelfEnroll, initialAttendCount,
+                allowSelfEnroll, initialAttendCount, requireSequentialChapters,
             );
         } else {
             const initialAttendChanged = this.tdoc.initialAttendCount === undefined
                 || this.tdoc.initialAttendCount !== initialAttendCount;
             await training.edit(domainId, tid, {
-                title, content, dag, description, pin, allowSelfEnroll, initialAttendCount,
+                title, content, dag, description, pin, allowSelfEnroll, initialAttendCount, requireSequentialChapters,
                 ...(initialAttendChanged ? { initialAttendActualCount: this.tdoc.attend || 0 } : {}),
             });
         }

@@ -15,7 +15,7 @@
     </div>
   {% endif %}
 
-  {%- for node in tdoc['dag'] -%}
+  {%- for node in effectiveDag|default(tdoc.dag) -%}
     {% set sectionExpanded = expanded < 5 and (nsdict[node['_id']]['isProgress'] or nsdict[node['_id']]['isOpen']) %}
     {% if sectionExpanded %}{% set expanded = expanded + 1 %}{% endif %}
     <section class="training__section{% if sectionExpanded %} expanded{% else %} collapsed{% endif %}{% if nsdict[node['_id']]['isInvalid'] %} invalid{% endif %}" data-training-section data-training-section-state="{% if nsdict[node['_id']]['isDone'] %}done{% elif nsdict[node['_id']]['isProgress'] %}progress{% elif nsdict[node['_id']]['isOpen'] %}open{% else %}invalid{% endif %}">
@@ -130,7 +130,8 @@
                         {{ problem.render_problem_title(
                           pdoc,
                           invalid=not trainingDirectProblemLinks and (not tsdoc['enroll'] or nsdict[node['_id']]['isInvalid']),
-                          show_tags=false
+                          show_tags=false,
+                          problemQuery={trainingId:tdoc.docId, chapterId:node._id} if tdoc.requireSequentialChapters and not trainingDirectProblemLinks else none
                         ) }}
                       </td>
                       <td class="col--tried" data-label="{{ _('Tried') }}">{{ activity.nSubmit }}</td>

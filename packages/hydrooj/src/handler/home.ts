@@ -277,6 +277,13 @@ export class HomeHandler extends Handler {
             domainId,
             statusDocs.map((status: any) => status.docId),
         );
+        const sequentialPids = statusDocs.flatMap((status: any) => {
+            const plan = tdict[status.docId];
+            return plan?.requireSequentialChapters === true ? training.getPids(plan.dag).map(Number) : [];
+        });
+        const liveStatus = sequentialPids.length ? await ProblemModel.getListStatus(domainId, this.user._id, sequentialPids) : {};
+        const liveAccepted = new Set(Object.entries(liveStatus)
+            .filter(([, status]) => status.status === STATUS.STATUS_ACCEPTED).map(([pid]) => +pid));
         const plans = statusDocs.map((status: any) => {
             const tdoc = tdict[status.docId];
             if (!tdoc) return null;
@@ -284,12 +291,14 @@ export class HomeHandler extends Handler {
             const totalProblems = training.getPids(dag).length;
             const donePids = new Set<number>((status.donePids || []) as number[]);
             const doneNids = new Set<number>();
+            const sequential = tdoc.requireSequentialChapters === true ? training.getChapterProgress(tdoc, liveAccepted) : null;
             const chapters = dag.map((chapter, index) => {
-                const unlocked = new Set(doneNids).isSupersetOf(new Set(chapter.requireNids));
-                const doneChapter = training.isDone(chapter, doneNids, donePids);
+                const chapterStatus = sequential?.nsdict[chapter._id];
+                const unlocked = chapterStatus ? !chapterStatus.isInvalid : doneNids.isSupersetOf(new Set(chapter.requireNids));
+                const doneChapter = chapterStatus?.isDone ?? training.isDone(chapter, doneNids, donePids);
                 if (doneChapter) doneNids.add(chapter._id);
                 const chapterPids = Array.from(new Set<number>((chapter.pids || []) as number[]));
-                const acceptedProblems = chapterPids.filter((pid) => donePids.has(pid)).length;
+                const acceptedProblems = chapterStatus?.doneCount ?? chapterPids.filter((pid) => donePids.has(pid)).length;
                 // A later chapter stays locked until every prerequisite chapter
                 // is complete. Its earlier AC records become visible only then.
                 const doneChapterProblems = unlocked ? acceptedProblems : 0;
@@ -305,9 +314,9 @@ export class HomeHandler extends Handler {
             });
             // Keep the overall plan progress consistent with the locked chapter
             // segments: accepted problems in a locked later chapter do not count yet.
-            const doneProblems = chapters.reduce((sum, chapter) => sum + chapter.doneProblems, 0);
+            const doneProblems = sequential?.visibleDonePids.size ?? chapters.reduce((sum, chapter) => sum + chapter.doneProblems, 0);
             const doneChapters = chapters.filter((chapter) => chapter.done).length;
-            const done = !!status.done || (totalProblems > 0 && doneProblems >= totalProblems);
+            const done = sequential?.done ?? (!!status.done || (totalProblems > 0 && doneProblems >= totalProblems));
             const percent = totalProblems
                 ? Math.max(0, Math.min(100, Math.round(100 * doneProblems / totalProblems)))
                 : done ? 100 : 0;

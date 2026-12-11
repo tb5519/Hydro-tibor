@@ -374,6 +374,8 @@ export interface TrainingDoc extends Omit<Tdoc, 'docType'> {
     pin?: number;
     /** Whether a learner may discover and enroll in this training without an assignment. */
     allowSelfEnroll?: boolean;
+    /** Unlock each chapter after the preceding chapter in the saved plan is complete. */
+    requireSequentialChapters?: boolean;
     /** Configured participant count shown when the display baseline was last saved. */
     initialAttendCount?: number;
     /** Real participant count captured when initialAttendCount was last saved. */

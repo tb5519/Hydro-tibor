@@ -826,6 +826,9 @@ You've already voted.: 이미 투표함
 Your permission: 당신의 권한
 Your role: 당신의 역할
 Enrollment Settings: 참가 설정
+Training Settings: 훈련 설정
+Unlock sections in order: 순서대로 단계 열기
+Learners must pass every problem in a section before the next section opens.: 현재 단계의 모든 문제를 통과하면 다음 단계가 열립니다.
 Control how learners discover this plan and how its participant count is presented.: 학습자가 훈련을 찾는 방법과 참가 인원 표시 방식을 설정합니다.
 Allow learners to join: 학습자의 자율 참가 허용
 When enabled, learners can find this plan in Training and enroll themselves.: 켜면 학습자가 훈련 메뉴에서 이 계획을 찾아 직접 참가할 수 있습니다.
@@ -846,5 +849,6 @@ Join this plan to start practicing.: 훈련 계획에 참가하여 연습을 시
 Ask your teacher to add you to this plan.: 교사에게 이 훈련 계획에 추가해 달라고 요청하세요.
 Expand all sections: 모두 펼치기
 Collapse all sections: 모두 접기
+Return to training plan: 훈련 계획으로 돌아가기
 Show more: 더 보기
 Show less: 접기

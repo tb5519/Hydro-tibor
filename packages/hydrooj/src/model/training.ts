@@ -71,7 +71,7 @@ export function setStatus(domainId: string, tid: ObjectId, uid: number, $set: an
 export function add(
     domainId: string, title: string, content: string,
     owner: number, dag: TrainingNode[] = [], description = '', pin = 0,
-    allowSelfEnroll = true, initialAttendCount = 0,
+    allowSelfEnroll = true, initialAttendCount = 0, requireSequentialChapters = false,
 ) {
     return document.add(domainId, content, owner, document.TYPE_TRAINING, null, null, null, {
         dag,
@@ -80,6 +80,7 @@ export function add(
         attend: 0,
         pin,
         allowSelfEnroll,
+        requireSequentialChapters,
         initialAttendCount,
         initialAttendActualCount: 0,
     });
@@ -134,6 +135,72 @@ export function isOpen(node: TrainingNode, doneNids: Set<number> | number[], don
 export const isInvalid = (node: TrainingNode, doneNids: Set<number> | number[]) =>
     !new Set(doneNids).isSupersetOf(new Set(node.requireNids));
 
+export function getChapterProgress(
+    tdoc: Pick<TrainingDoc, 'dag' | 'requireSequentialChapters'>,
+    donePids: Iterable<number>,
+    progPids: Iterable<number> = [],
+) {
+    const savedDag = tdoc.dag || [];
+    const sequential = tdoc.requireSequentialChapters === true;
+    const dag = sequential ? savedDag.map((node, index) => ({
+        ...node, requireNids: index ? [savedDag[index - 1]._id] : [],
+    })) : savedDag;
+    const accepted = new Set([...donePids].map(Number));
+    const attempted = new Set([...progPids].map(Number));
+    const prerequisitesLeft = new Map<number, number>();
+    const dependents = new Map<number, number[]>();
+    const chapterProblems = new Map<number, { pids: number[], solved: number[] }>();
+    const ready: number[] = [];
+    for (const node of dag) {
+        const nid = Number(node._id);
+        const pids = [...new Set(node.pids.map(Number))];
+        chapterProblems.set(nid, { pids, solved: pids.filter((pid) => accepted.has(pid)) });
+        const prerequisites = new Set((node.requireNids || []).map(Number));
+        prerequisitesLeft.set(nid, prerequisites.size);
+        for (const prerequisite of prerequisites) {
+            if (!dependents.has(prerequisite)) dependents.set(prerequisite, []);
+            dependents.get(prerequisite).push(nid);
+        }
+        if (!prerequisites.size) ready.push(nid);
+    }
+    const doneNids = new Set<number>();
+    // Only an unlocked, completed chapter releases its dependents. A cycle has no ready member.
+    for (let index = 0; index < ready.length; index++) {
+        const nid = ready[index];
+        const { pids, solved } = chapterProblems.get(nid);
+        if (solved.length !== pids.length) continue;
+        doneNids.add(nid);
+        for (const dependent of dependents.get(nid) || []) {
+            const remaining = prerequisitesLeft.get(dependent) - 1;
+            prerequisitesLeft.set(dependent, remaining);
+            if (!remaining) ready.push(dependent);
+        }
+    }
+    const visibleDonePids = new Set<number>();
+    let nextNid: number | undefined;
+    const nsdict = Object.fromEntries(dag.map((node) => {
+        const nid = Number(node._id);
+        const { pids, solved } = chapterProblems.get(nid);
+        const locked = prerequisitesLeft.get(nid) !== 0;
+        if (!locked) for (const pid of solved) visibleDonePids.add(pid);
+        const complete = doneNids.has(nid);
+        const active = !locked && !complete;
+        const inProgress = active && (solved.length > 0 || pids.some((pid) => attempted.has(pid)));
+        const doneCount = sequential && locked ? 0 : solved.length;
+        if (active && nextNid === undefined) nextNid = nid;
+        return [nid, {
+            progress: pids.length ? Math.floor(100 * (doneCount / pids.length)) : 100,
+            doneCount,
+            totalCount: pids.length,
+            isDone: complete,
+            isInvalid: locked,
+            isProgress: inProgress,
+            isOpen: active && !inProgress,
+        }];
+    }));
+    return { dag, doneNids, nsdict, visibleDonePids, done: doneNids.size === dag.length, nextNid };
+}
+
 export async function count(domainId: string, query: Filter<TrainingDoc>) {
     return await document.count(domainId, document.TYPE_TRAINING, query);
 }
@@ -167,6 +234,7 @@ global.Hydro.model.training = {
     getPids,
     canSelfEnroll,
     getDisplayAttend,
+    getChapterProgress,
     isDone,
     isProgress,
     isOpen,

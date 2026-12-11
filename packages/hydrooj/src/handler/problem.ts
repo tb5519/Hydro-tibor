@@ -16,10 +16,10 @@ import {
 import type { Context } from '../context';
 import {
     BadRequestError, ContestNotAttendedError, ContestNotEndedError, ContestNotFoundError, ContestNotLiveError,
-    FileLimitExceededError, FileTooLargeError, HackFailedError, NoProblemError, NotFoundError,
+    FileLimitExceededError, FileTooLargeError, ForbiddenError, HackFailedError, NoProblemError, NotFoundError,
     PermissionError, ProblemAlreadyExistError, ProblemAlreadyUsedByContestError, ProblemConfigError,
     ProblemIsReferencedError, ProblemNotAllowCopyError, ProblemNotAllowLanguageError, ProblemNotAllowPretestError,
-    ProblemNotFoundError, RecordNotFoundError, SolutionNotFoundError, UserNotFoundError, ValidationError,
+    ProblemNotFoundError, RecordNotFoundError, SolutionNotFoundError, TrainingNotFoundError, UserNotFoundError, ValidationError,
 } from '../error';
 import {
     DomainDoc, ProblemDoc, ProblemSearchOptions, ProblemStatusDoc, RecordDoc, User,
@@ -52,6 +52,7 @@ import {
 } from '../lib/problem_record_replay';
 import { canManageRecordList } from '../lib/record_list_scope';
 import { getStudentSubmissionLanguages } from '../lib/student_submission_language';
+import { canManageTrainingPlans } from '../lib/training_access';
 import {
     appendHiddenSuperAdminFilter, canViewRecordOwner, getHiddenSuperAdminUids,
 } from '../lib/record_visibility';
@@ -70,6 +71,7 @@ import * as setting from '../model/setting';
 import solution from '../model/solution';
 import storage from '../model/storage';
 import system from '../model/system';
+import * as training from '../model/training';
 import user from '../model/user';
 import workspace from '../model/workspace';
 import {
@@ -697,6 +699,7 @@ export class ProblemDetailHandler extends ContestDetailBaseHandler {
     mistakePromptState: Awaited<ReturnType<typeof getMistakePromptState>>;
     reviewMistakeStudent?: User;
     studentSubmissionLanguageDomains: string[] = [];
+    trainingChapter?: { trainingId: ObjectId; chapterId: number };
     practiceEntryDomain = '';
     homeworkCodeDomain?: DomainDoc;
     protected readonly isHomeworkReferenceStatement = this.constructor === ProblemDetailHandler;
@@ -719,15 +722,34 @@ export class ProblemDetailHandler extends ContestDetailBaseHandler {
         return limits.length ? intersection(...limits) : null;
     }
 
+    private async checkTrainingChapter(domainId: string, trainingId: ObjectId, chapterId: number) {
+        this.checkPerm(PERM.PERM_VIEW_TRAINING);
+        this.checkPriv(PRIV.PRIV_USER_PROFILE);
+        const plan = await training.get(domainId, trainingId);
+        if (!plan.dag?.some((node) => Number(node._id) === chapterId && node.pids.includes(this.pdoc.docId))) {
+            throw new TrainingNotFoundError(domainId, trainingId);
+        }
+        if (canManageTrainingPlans(this.user)) return;
+        const enrollment = await training.getStatus(domainId, trainingId, this.user._id);
+        if (enrollment?.enroll !== 1) throw new TrainingNotFoundError(domainId, trainingId);
+        const statuses = await problem.getListStatus(domainId, this.user._id, training.getPids(plan.dag));
+        const accepted = Object.values(statuses).filter((status) => status.status === STATUS.STATUS_ACCEPTED).map((status) => +status.docId);
+        if (training.getChapterProgress(plan, accepted).nsdict[chapterId].isInvalid) {
+            throw new ForbiddenError('请先完成前面的章节，再进入本章。');
+        }
+    }
+
     @route('pid', Types.ProblemId, true)
     @query('tid', Types.ObjectId, true)
     @query('reviewUid', Types.PositiveInt, true)
     @query('fromRecord', Types.ObjectId, true)
     @query('mergedUid', Types.PositiveInt, true)
     @query('answerSheet', Types.Boolean)
+    @query('trainingId', Types.ObjectId, true)
+    @query('chapterId', Types.PositiveInt, true)
     async _prepare(
         domainId: string, pid: number | string, tid?: ObjectId, reviewUid?: number,
-        fromRecord?: ObjectId, mergedUid?: number, answerSheet = false,
+        fromRecord?: ObjectId, mergedUid?: number, answerSheet = false, trainingId?: ObjectId, chapterId?: number,
     ) {
         const isReadRequest = ['GET', 'HEAD'].includes((this.request.method || 'GET').toUpperCase());
         const isReviewMistakeAction = !isReadRequest && this.constructor === ProblemDetailHandler
@@ -743,6 +765,13 @@ export class ProblemDetailHandler extends ContestDetailBaseHandler {
         this.pdoc = await problem.get(domainId, pid);
         if (!this.pdoc) throw new ProblemNotFoundError(domainId, pid);
         tid ||= this.tdoc?.docId;
+        if (trainingId || chapterId !== undefined) {
+            if (!trainingId || chapterId === undefined || tid || reviewUid || fromRecord || mergedUid) {
+                throw new ValidationError('trainingId');
+            }
+            await this.checkTrainingChapter(domainId, trainingId, chapterId);
+            this.trainingChapter = { trainingId, chapterId };
+        }
         const isReferenceStatement = this.pdoc.homeworkReference && isReadRequest && this.isHomeworkReferenceStatement;
         const scopedHomeworkPreview = isReferenceStatement && this.tdoc?.rule === 'homework' && reviewUid === undefined
             && (this.user.own(this.tdoc) || this.user.hasPerm(PERM.PERM_EDIT_HOMEWORK)
@@ -863,6 +892,7 @@ export class ProblemDetailHandler extends ContestDetailBaseHandler {
             udoc: this.udoc,
             psdoc: tid || homeworkReferenceReadOnly ? null : this.psdoc,
             homeworkReferenceReadOnly,
+            trainingChapter: this.trainingChapter,
             badgeAcTheme: await getActiveBadgeAcTheme(this.ctx, this.user, this.url.bind(this), this.domain),
             badgeAcFirstEligible: this.psdoc?.status !== STATUS.STATUS_ACCEPTED,
             mistakeDoc,
@@ -976,6 +1006,10 @@ export class ProblemDetailHandler extends ContestDetailBaseHandler {
                     if (tid) scope.set('tid', tid.toString());
                     if (reviewUid) scope.set('reviewUid', reviewUid.toString());
                     if (replay) scope.set('fromRecord', replay.rid);
+                    if (this.trainingChapter) {
+                        scope.set('trainingId', this.trainingChapter.trainingId.toHexString());
+                        scope.set('chapterId', String(this.trainingChapter.chapterId));
+                    }
                     return scope.size ? `${target}${fileinfo.includes('?') ? '&' : '?'}${scope}` : target;
                 });
         }
