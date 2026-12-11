@@ -86,6 +86,47 @@ async function run() {
     denied(await persist(createUrl, [p(foreign, foreignPid)]));
     console.log('PASS owned source and destination banks, search, shortcut prefill, foreign bank and learner restrictions');
 
+    // The original Python bank is the bootstrap system domain, created by Hydro's UID 1.
+    // The platform owner teaching in C0001 did not create that domain.
+    const legacyCpp = 'C0001';
+    const tenant = 'tenantbank';
+    assert.equal((await domains.get('system')).owner, 1);
+    assert.equal(foreignOwner, 2);
+    await users.setSuperAdmin(foreignOwner);
+    await domains.add(legacyCpp, foreignOwner, 'C++训练', '');
+    await domains.coll.updateMany({ _id: { $in: ['system', legacyCpp] } }, { $unset: { createdBy: '', workspaceId: '' } });
+    await domains.edit('system', { name: 'Python训练', langs: 'py.py3' });
+    await domains.add(tenant, teacherId, 'Independent workspace', '', 'another-workspace');
+    await domains.setUserRole(legacyCpp, studentId, 'default', true);
+    const legacyPid = await problem('system', 'Legacy Python addition', foreignOwner);
+    const tenantPid = await problem(tenant, 'Separate tenant addition', teacherId);
+    const owner = await login('cross_owner');
+    const ownerCreate = `/d/${legacyCpp}/homework/create`;
+    const ownerSources = response(await get(owner, ownerCreate));
+    assert.equal(ownerSources.homeworkSourceDomains[0].id, legacyCpp);
+    assert(ownerSources.homeworkSourceDomains.some((bank) => bank.id === 'system' && bank.name === 'Python训练'),
+        'The legacy Python bank must be available from the platform owner’s C++ homework');
+    assert(!ownerSources.homeworkSourceDomains.some((bank) => [tenant, cpp].includes(bank.id)));
+    const browseFromCpp = (agent, sourceDomain) => get(agent, ownerSources.homeworkSourceSearchUrl).query({ sourceDomain, q: 'addition' });
+    const legacyChoice = { domainId: 'system', docId: legacyPid, pid: 'P1001', title: 'Legacy Python addition' };
+    assert.deepEqual(response(await browseFromCpp(owner, 'system')).pdocs, [legacyChoice]);
+    const sourceBank = response(await get(owner, '/d/system/p'));
+    const destination = sourceBank.homeworkDestinations.find((bank) => bank.id === legacyCpp);
+    assert(destination, 'The original system bank can send selected problems to the owner’s C++ classroom');
+    assert(!sourceBank.homeworkDestinations.some((bank) => bank.id === tenant));
+    const prefilled = response(await get(owner, destination.url).query({ sourceDomain: 'system', sourcePids: String(legacyPid) }));
+    assert.deepEqual(prefilled.homeworkProblems, [legacyChoice]);
+    const saved = response(await persist(destination.url, [p('system', legacyPid)], owner));
+    const legacyHomework = response(await get(owner, `/d/${legacyCpp}/homework/${saved.tid}/edit`));
+    assert.deepEqual(legacyHomework.homeworkProblems, [legacyChoice]);
+    denied(await browseFromCpp(owner, tenant));
+    denied(await browseFromCpp(owner, cpp));
+    denied(await persist(ownerCreate, [p(tenant, tenantPid)], owner));
+    denied(await search(teacher, tenant)); // This teacher owns the bank, but it belongs to another workspace.
+    denied(await search(teacher, 'system'));
+    denied(await persist(createUrl, [p('system', legacyPid)]));
+    console.log('PASS original system Python bank, C++ owner shortcut and assignment, isolated tenants and ordinary teacher restrictions');
+
     const created = response(await persist(createUrl, [...choices, choices[0]]));
     assert(ObjectId.isValid(created.tid));
     const tid = new ObjectId(created.tid);

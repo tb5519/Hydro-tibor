@@ -9,6 +9,7 @@ import user from '../model/user';
 import workspace from '../model/workspace';
 import type { Handler } from '../service/server';
 import { getOjDomainQuery, isScratchDomain } from './domain_type';
+import { isPlatformOwnerAccount } from './platform_owner';
 import { canOpenNativeDomainTools, canUseDomainSettings } from './teacher_domains';
 
 interface Choice { domainId: string; docId: number }
@@ -17,17 +18,20 @@ const identity = (choice: Choice) => JSON.stringify([choice.domainId, choice.doc
 const choiceError = () => new ValidationError('problemSources', null, '有题目已删除或你没有权限使用，请重新选择。');
 const selectionFields = ['domainId', 'docId', 'pid', 'title', 'owner', 'maintainer', 'hidden', 'reference', 'homeworkReference'] as const;
 
-function ownsBank(handler: Handler, bank: DomainDoc) {
-    return bank.owner === handler.user._id || bank.createdBy === handler.user._id;
+function bankOwnership(handler: Handler) {
+    const uid = handler.user._id;
+    const filters: Filter<DomainDoc>[] = [{ owner: uid }, { createdBy: uid }];
+    // Hydro registers the built-in bank under the system user at installation.
+    if (isPlatformOwnerAccount(handler.user)) filters.push({ _id: 'system' });
+    return filters;
 }
 
 async function homeworkBanks(handler: Handler) {
     const current = handler.domain;
     if (!canUseDomainSettings(handler)) return [current];
-    const uid = handler.user._id;
     const owned = await domain.getMulti({
         $and: [workspace.getDomainQuery(workspace.resolveDomainWorkspaceId(current)), getOjDomainQuery(), {
-            _id: { $ne: current._id }, $or: [{ owner: uid }, { createdBy: uid }],
+            _id: { $ne: current._id }, $or: bankOwnership(handler),
         }],
     }).sort({ name: 1, _id: 1 }).toArray();
     const editable = await Promise.all(owned.map(async (bank) => await canOpenNativeDomainTools(handler, bank) ? bank : null));
@@ -36,7 +40,10 @@ async function homeworkBanks(handler: Handler) {
 
 export async function homeworkDestinations(handler: Handler) {
     if (!handler.user.hasPerm(PERM.PERM_CREATE_HOMEWORK) && !canUseDomainSettings(handler)) return [];
-    const banks = ownsBank(handler, handler.domain) && !isScratchDomain(handler.domain)
+    const current = handler.domain;
+    const ownsSource = current.owner === handler.user._id || current.createdBy === handler.user._id
+        || (current._id === 'system' && isPlatformOwnerAccount(handler.user));
+    const banks = ownsSource && !isScratchDomain(current)
         ? await homeworkBanks(handler) : [handler.domain];
     const destinations = await Promise.all(banks.map(async (bank) => {
         const teacher = bank._id === handler.domain._id ? handler.user : await user.getById(bank._id, handler.user._id, handler.user.scope);
