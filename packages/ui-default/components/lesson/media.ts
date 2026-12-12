@@ -277,6 +277,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
   let fallbackEvidence: DirectQualityEvidence | undefined;
   let diagnosticsEnabled = false;
   let pathDiagnostics = false;
+  let setupCheckDiagnostics = false;
   let audioDiagnostics = false;
   let videoDiagnostics = false;
   let cameraReliefDiagnostics = false;
@@ -691,10 +692,10 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
       ...(diagnosticsEnabled && fallbackEvidence && { evidence: fallbackEvidence, ...incidentMessage(fallbackContext) }) });
     fallbackTimer = win.setTimeout(requestCloud, 2500);
   }
-  function startDirect(iceServers: RTCIceServer[], voiceProtection: boolean, cameraLossRelief: boolean) {
+  function startDirect(iceServers: RTCIceServer[], voiceProtection: boolean, cameraLossRelief: boolean, checkVoiceUplink: boolean) {
     if (!current || direct) return;
     const owner = (options.directFactory || createLessonDirect)({
-      teacher: config.uid === current.teacherUid, iceServers, diagnostics: diagnosticsEnabled, pathDiagnostics, voiceProtection, cameraLossRelief, isCameraVisible: visibleCamera,
+      teacher: config.uid === current.teacherUid, iceServers, diagnostics: diagnosticsEnabled, pathDiagnostics, setupCheckDiagnostics, voiceProtection, cameraLossRelief, checkVoiceUplink, isCameraVisible: visibleCamera,
       send: signal => !!current && connected && options.send({ ...signal, type: 'av-signal', lessonId: current._id }),
       onRemoteTrack(kind, track) {
         if (direct !== owner) return;
@@ -841,7 +842,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     ensureCloud(); render();
   }
   function configureTransport(next: 'legacy' | 'trtc', ticket?: TrtcTicket,
-    routing?: { avTransport: 'direct' | 'trtc'; ownStreamId?: string; iceServers?: RTCIceServer[]; avDiagnostics?: boolean; audioDiagnostics?: boolean; videoDiagnostics?: boolean; cameraReliefDiagnostics?: boolean; pathDiagnostics?: boolean; voiceProtection?: boolean; cameraLossRelief?: boolean; screenDirect?: boolean; screenPreviewDirect?: boolean }) {
+    routing?: { avTransport: 'direct' | 'trtc'; ownStreamId?: string; iceServers?: RTCIceServer[]; avDiagnostics?: boolean; audioDiagnostics?: boolean; videoDiagnostics?: boolean; cameraReliefDiagnostics?: boolean; pathDiagnostics?: boolean; setupCheckDiagnostics?: boolean; voiceProtection?: boolean; cameraLossRelief?: boolean; checkVoiceUplink?: boolean; screenDirect?: boolean; screenPreviewDirect?: boolean }) {
     if (!current || disposed) return;
     win.clearTimeout(rtcGrace); rtcGrace = 0;
     const changed = provider !== next;
@@ -858,14 +859,15 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
       videoDiagnostics = audioDiagnostics && routing.videoDiagnostics === true;
       cameraReliefDiagnostics = videoDiagnostics && routing.cameraReliefDiagnostics === true;
       pathDiagnostics = routing.pathDiagnostics === true;
+      setupCheckDiagnostics = pathDiagnostics && routing.setupCheckDiagnostics === true;
       screenRoutesEnabled = routing.screenDirect === true;
       screenPreviewEnabled = screenRoutesEnabled && routing.screenPreviewDirect === true;
-      screenRoutes.configure(screenRoutesEnabled, routing.ownStreamId || '', routing.iceServers || [], pathDiagnostics);
+      screenRoutes.configure(screenRoutesEnabled, routing.ownStreamId || '', routing.iceServers || [], pathDiagnostics, setupCheckDiagnostics);
     }
     if (routing?.avTransport === 'direct' && !cloudLocked) {
       avTransport = 'direct';
       if (directLease !== routing.ownStreamId) { closeDirect(); directLease = routing.ownStreamId || ''; }
-      startDirect(routing.iceServers || [], routing.voiceProtection === true, routing.cameraLossRelief === true);
+      startDirect(routing.iceServers || [], routing.voiceProtection === true, routing.cameraLossRelief === true, routing.checkVoiceUplink === true);
     } else if (routing || changed) switchToCloud();
     screen?.setTrtc(screenTransport);
     if (avTransport === 'trtc' || needsCloudScreen()) ensureCloud(!!existing);

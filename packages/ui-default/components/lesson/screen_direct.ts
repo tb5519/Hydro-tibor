@@ -1,5 +1,5 @@
-import { candidateKey, createDirectPeer, directCandidate, replayDirectCandidates } from './direct';
-import { createRtpBitrateMeter, directSetupSnapshot } from './rtc_telemetry';
+import { candidateKey, createDirectCandidateQueue, createDirectPeer, directCandidate, gatheredDirectSdp } from './direct';
+import { createRtpBitrateMeter, directSetupSnapshot, sampleSetupChecks } from './rtc_telemetry';
 
 interface ScreenSourceStats {
   width?: number;
@@ -23,6 +23,7 @@ export type ScreenProfile = 'detail' | 'preview';
 interface ScreenOptions {
   publisher: boolean;
   pathDiagnostics?: boolean;
+  setupCheckDiagnostics?: boolean;
   profile?: ScreenProfile;
   iceServers: RTCIceServer[];
   send: (signal: ScreenDirectSignal) => boolean;
@@ -147,7 +148,7 @@ export function createDirectScreen(options: ScreenOptions) {
   let attempt = '';
   let haveRemote = false;
   let description: { kind: 'offer' | 'answer', sdp: string } | null = null;
-  let candidates: RTCIceCandidateInit[] = [];
+  const candidates = createDirectCandidateQueue(candidate => send({ kind: 'ice', candidate }));
   let waiting: ScreenDirectSignal[] = [];
   const seen = new Set<string>();
   let jobs: Promise<void> = Promise.resolve();
@@ -155,7 +156,6 @@ export function createDirectScreen(options: ScreenOptions) {
   let started = 0;
   let connectedAt = 0;
   let lastOffer = 0;
-  let candidateReplays = 0;
   let nextSample = 0;
   let disconnectedAt: number | null = null;
   let localPressure = false;
@@ -200,12 +200,11 @@ export function createDirectScreen(options: ScreenOptions) {
     options.onReady?.();
   }
   function send(payload: ScreenPayload) {
-    if (peerId && attempt) options.send({ ...payload, attempt, targetStreamId: peerId });
+    return !!peerId && !!attempt && options.send({ ...payload, attempt, targetStreamId: peerId });
   }
   function announce() {
     if (!description) return;
-    send(description);
-    candidates.forEach((candidate) => send({ kind: 'ice', candidate }));
+    if (send({ ...description, sdp: gatheredDirectSdp(pc, description.sdp) })) candidates.afterDescription();
     if (!options.publisher && localPressure) send({ kind: 'pressure', stressed: true });
     lastOffer = performance.now();
   }
@@ -446,6 +445,7 @@ export function createDirectScreen(options: ScreenOptions) {
     const now = performance.now();
     const state = connection.connectionState;
     const ice = connection.iceConnectionState;
+    if (options.setupCheckDiagnostics && !connected) void sampleSetupChecks(connection, now - started);
     if (state === 'failed' || ice === 'failed') {
       fail('transport-failed');
       return;
@@ -472,11 +472,9 @@ export function createDirectScreen(options: ScreenOptions) {
     } else if (connected || down) {
       if (disconnectedAt === null) disconnectedAt = now;
       if (now - disconnectedAt >= DISCONNECT_MS) fail('disconnected', { badMs: Math.round(now - disconnectedAt) });
-    } else if (options.publisher && description && !haveRemote && now - lastOffer >= 1500) {
-      announce();
-    } else if (haveRemote && description && candidates.length && candidateReplays < 2
-      && now - lastOffer >= 3000 * (candidateReplays + 1)) {
-      replayDirectCandidates(candidates, candidateReplays++, candidate => send({ kind: 'ice', candidate }));
+    } else {
+      if (options.publisher && description && !haveRemote && now - lastOffer >= 1500) announce();
+      candidates.retry(now);
     }
   }
   function close() {
@@ -502,8 +500,7 @@ export function createDirectScreen(options: ScreenOptions) {
     haveRemote = false;
     attempt = '';
     seen.clear();
-    candidates = [];
-    candidateReplays = 0;
+    candidates.reset();
     waiting = [];
     jobs = Promise.resolve();
     switching = false;
@@ -547,11 +544,7 @@ export function createDirectScreen(options: ScreenOptions) {
         remote = incoming; options.onRemoteTrack(incoming);
       };
       connection.onicecandidate = ({ candidate }) => {
-        if (pc !== connection || !candidate || candidates.length >= CANDIDATE_LIMIT) return;
-        const plain = candidate.toJSON();
-        if (!directCandidate(plain)) return;
-        candidates.push(plain);
-        if (description) send({ kind: 'ice', candidate: plain });
+        if (pc === connection && candidate) candidates.add(candidate.toJSON());
       };
       connection.oniceconnectionstatechange = connection.onconnectionstatechange = () => check(connection);
       timer = setInterval(() => check(connection), 1000);

@@ -781,12 +781,15 @@ describe('direct classroom audio and video', () => {
         await teacher.instance.message({ ...base, kind: 'ice', candidate: { candidate: 'candidate:testing', sdpMid: '0' } });
         await teacher.instance.message({ ...base, kind: 'media', audio: true, video: false });
         await student.instance.message({ ...offer(room, teacher), kind: 'answer' });
+        await student.instance.message({ ...base, targetStreamId: ready(teacher).ownStreamId, kind: 'media',
+            audio: false, video: false, checkVoiceUplink: true });
         await student.instance.message(offer(room, teacher));
         await teacher.instance.message({ ...sdp, targetStreamId: 'other-connection' });
         await teacher.instance.message({ ...sdp, lessonId: 'other-lesson' });
         await settle();
         assert.deepEqual(signals(student).map(m => m.kind), ['offer', 'ice', 'media']);
-        assert.deepEqual(signals(teacher).map(m => m.kind), ['answer']);
+        assert.deepEqual(signals(teacher).map(m => m.kind), ['answer', 'media']);
+        assert.equal(signals(teacher)[1].checkVoiceUplink, true);
         assert.equal(signals(student)[0].streamId, ready(teacher).ownStreamId);
         const replacement = connection(10); await connect(replacement, 10, room._id, tab(10), 'hybrid');
         assert.equal(ready(replacement).avTransport, 'direct');
@@ -1125,6 +1128,7 @@ describe('direct classroom audio and video', () => {
         const { room, teacher, student } = await activePair('hybrid');
         assert.equal(ready(teacher).videoDiagnostics, true);
         assert.equal(ready(student).cameraReliefDiagnostics, true);
+        assert.equal(ready(student).checkVoiceUplink, true);
         const tId = ready(teacher).ownStreamId, sId = ready(student).ownStreamId;
         await student.instance.message({ type: 'pulse', endpoint: { ageMs: 0, targetStreamId: tId, cameraSendKbps: 182, cameraReliefKbps: 220, rttMs: 51 } });
         await student.instance.message({ type: 'pulse', endpoint: { ageMs: 0, targetStreamId: 'retired-teacher', cameraSendKbps: 999 } });

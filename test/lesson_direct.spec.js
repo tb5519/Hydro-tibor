@@ -72,7 +72,9 @@ function endpoint(teacher = true, supported = true, options = {}) {
         RTCPeerConnection: supported ? Peer : undefined, crypto: webcrypto, document,
         setInterval(callback) { timers.add(callback); return callback; }, clearInterval: (callback) => timers.delete(callback) });
     const endpoint = module.exports.createLessonDirect({ ...options, teacher, iceServers: [{ urls: ['stun:direct.test', 'turn:relay.test'],
-        username: 'private' }, { urls: 'turns:relay.test' }], send: (message) => { messages.push(message); return true; },
+        username: 'private' }, { urls: 'turns:relay.test' }], send: (message) => {
+        messages.push(message); return options.send ? options.send(message) : true;
+    },
     onFallback: (why, details) => { fallback.push(why); evidence.push(details); },
     onQuality: sample => quality.push(sample), onConnection: (state) => states.push(state),
     onRemoteTrack: (kind, track) => tracks.push([kind, track]) });
@@ -175,6 +177,69 @@ test('an ICE disconnect near the initial join timeout cannot open a fresh grace 
     await h.tick(11000); h.peers[0].state('disconnected');
     await h.tick(1000);
     assert.deepEqual(h.fallback, ['timeout']); assert.equal(h.evidence[0].trigger, 'connect-timeout');
+    h.endpoint.dispose();
+});
+
+test('late public paths get a retry after early hosts, even with many interfaces and lost offers', async () => {
+    const h = endpoint();
+    h.endpoint.setPeer('p1'); await turn();
+    const p = h.peers[0];
+    const candidate = (n, type) => ({ candidate: `candidate:${n} 1 udp 1 192.0.2.1 ${3000 + n} typ ${type}`, sdpMid: '0' });
+    const gather = (item) => p.onicecandidate({ candidate: { toJSON: () => item } });
+    for (let i = 0; i < 70; i++) { gather(candidate(i, 'host')); gather(candidate(i, 'host')); }
+    const initialHosts = h.messages.filter(m => m.kind === 'ice');
+    assert.equal(initialHosts.length, 60, 'reserve space for public candidates and ignore duplicate browser callbacks');
+    p.localDescription.sdp += '\r\na=' + initialHosts[0].candidate.candidate;
+    for (let i = 0; i < 7; i++) await h.tick(1000);
+    assert.ok(h.messages.filter(m => m.kind === 'offer').at(-1).sdp.includes(initialHosts[0].candidate.candidate));
+    h.receive({ kind: 'answer', sdp: 'answer' }); await turn();
+    const mapped = candidate(71, 'srflx');
+    gather(mapped); // Its first separate signaling message is lost.
+    const count = () => h.messages.filter(m => m.candidate?.candidate === mapped.candidate).length;
+    assert.equal(count(), 1);
+    await h.tick(1000); await h.tick(1000);
+    assert.equal(count(), 2, 'a late route is retried before the original timeout');
+    assert.ok(h.messages.length < 96, 'SDP retries leave space in the ten-second signaling budget');
+    p.state('connected');
+    await h.tick(20000);
+    assert.equal(count(), 2); assert.deepEqual(h.fallback, []); h.endpoint.dispose();
+});
+
+test('local ICE waits for an accepted SDP send and recovers from a temporary signaling failure', async () => {
+    let writeable = false;
+    const h = endpoint(true, true, { send: () => writeable });
+    h.endpoint.setPeer('p1'); await turn();
+    const p = h.peers[0];
+    const addr = { candidate: 'candidate:1 1 udp 1 192.0.2.1 3100 typ srflx', sdpMid: '0' };
+    p.onicecandidate({ candidate: { toJSON: () => addr } });
+    await h.tick(2000);
+    assert.equal(h.messages.filter(m => m.kind === 'ice').length, 0);
+    writeable = true; await h.tick(2000);
+    assert.equal(h.messages.filter(m => m.kind === 'ice').length, 1);
+    h.receive({ kind: 'answer', sdp: 'answer' }); await turn();
+    writeable = false; await h.tick(2000); await h.tick(2000);
+    writeable = true; await h.tick(2000);
+    assert.equal(h.messages.filter(m => m.kind === 'ice').length, 4, 'failed local sends do not consume retransmissions');
+    h.endpoint.dispose();
+});
+
+test('a new public interface receives a timely retry among older public paths; repeated SDP respects the size limit', async () => {
+    const h = endpoint();
+    h.endpoint.setPeer('p1'); await turn();
+    const p = h.peers[0];
+    const first = h.messages[0].sdp;
+    p.localDescription.sdp = first + 'x'.repeat(65536);
+    const gather = n => {
+        const candidate = { candidate: `candidate:${n} 1 udp 1 192.0.2.1 ${3000 + n} typ srflx`, sdpMid: '0' };
+        p.onicecandidate({ candidate: { toJSON: () => candidate } });
+        return candidate.candidate;
+    };
+    for (let i = 0; i < 25; i++) gather(i);
+    for (let i = 0; i < 7; i++) await h.tick(1000);
+    assert.ok(h.messages.filter(m => m.kind === 'offer').every(m => m.sdp === first));
+    const last = gather(25);
+    await h.tick(1000); await h.tick(1000);
+    assert.equal(h.messages.filter(m => m.candidate?.candidate === last).length, 2);
     h.endpoint.dispose();
 });
 
@@ -450,6 +515,34 @@ test('captures the endpoint audio payload rate and selected-path RTT from the sa
     h.endpoint.dispose();
 });
 
+test('a slow handshake saves only measured pair counts and never waits for the browser before switching', async () => {
+    for (const mode of ['answered', 'no-replies', 'unreported', 'pending', 'older-server']) {
+        const h = endpoint(true, true, { pathDiagnostics: true, setupCheckDiagnostics: mode !== 'older-server' });
+        h.endpoint.setPeer('p1'); await turn();
+        h.receive({ kind: 'answer', sdp: 'answer-sdp' }); await turn();
+        const pc = h.peers[0];
+        let reads = 0;
+        pc.getStats = async () => {
+            reads++;
+            if (mode === 'pending') return new Promise(() => {});
+            return new Map([
+                ['private-pair-id', { type: 'candidate-pair', requestsSent: 6, responsesReceived: mode === 'unreported'
+                    ? undefined : Number(mode === 'answered') }],
+                ['private-local-ip', { type: 'local-candidate', address: 'private' }],
+                ['incomplete', { type: 'candidate-pair', requestsSent: 2 }],
+            ]);
+        };
+        await h.tick(8000); await h.tick(2000); await h.tick(2000);
+        assert.equal(reads, Number(mode !== 'older-server'));
+        assert.deepEqual(h.fallback, ['timeout']);
+        const setup = JSON.parse(JSON.stringify(h.evidence[0].setup));
+        assert.deepEqual(setup.checks, ['answered', 'no-replies'].includes(mode)
+            ? { atMs: 8000, measured: 1, sent: 1, answered: Number(mode === 'answered') } : undefined);
+        assert.ok(!JSON.stringify(setup).includes('private'));
+        h.endpoint.dispose();
+    }
+});
+
 test('the initial timeout records signaling progress and candidate types without transmitting SDP', async () => {
     const h = endpoint(true, true, { pathDiagnostics: true });
     h.endpoint.setPeer('p1'); await turn();
@@ -457,6 +550,69 @@ test('the initial timeout records signaling progress and candidate types without
     await h.tick(12000);
     assert.equal(JSON.stringify(h.evidence[0].setup), JSON.stringify({ stage: 'waiting-answer', localCandidates: 'mapped', remoteCandidates: 'none', elapsedMs: 12000 }));
     h.endpoint.dispose();
+});
+
+test('one mild audible interval asks only the speaker to check its uplink, without delaying stronger relief', async () => {
+    for (const mode of ['audible', 'silent', 'unknown', 'hidden', 'no-camera', 'old-server', 'short-window', 'healthy-mic']) {
+        const h = endpoint(false, true, { diagnostics: true, voiceProtection: true, checkVoiceUplink: mode !== 'old-server' });
+        const pc = await h.connected(true, mode !== 'no-camera');
+        if (mode === 'hidden') h.document.visibilityState = 'hidden';
+        const sample = async i => {
+            pc.rows = [row('audio', { packetsLost: 0, packetsReceived: i * 100,
+                timestamp: i * (mode === 'short-window' ? 300 : 2000), totalSamplesReceived: i * 96000, concealedSamples: i * 8640,
+                ...(mode !== 'unknown' && { silentConcealedSamples: mode === 'silent' ? i * 8640 : 0 }) }),
+            row('video', { packetsReceived: i * 160, framesDecoded: i * 50 })];
+            if (mode === 'healthy-mic') pc.rows.push(row('audio', { id: 'active-mic', packetsLost: 0, packetsReceived: i * 100 }));
+            await h.tick(2000);
+        };
+        await sample(0); await sample(1);
+        assert.equal(h.messages.some(m => m.checkVoiceUplink), mode === 'audible', mode);
+        assert.ok(!h.messages.some(m => m.protectVoice), mode);
+        if (mode === 'audible') {
+            await sample(2);
+            assert.equal(h.messages.filter(m => m.checkVoiceUplink).length, 1);
+            assert.equal(h.messages.filter(m => m.protectVoice).length, 1, 'subsequent strong feedback is sent immediately');
+        }
+        assert.deepEqual(h.fallback, []); h.endpoint.dispose();
+    }
+});
+
+test('mild speech feedback caps a busy sender camera only during a fresh RTT spike on the same route', async () => {
+    for (const mode of ['incident', 'below-floor', 'little-rise', 'little-ratio', 'low-camera', 'new-path', 'no-RTT',
+        'no-camera-reading', 'stale', 'muted', 'camera-off', 'old-client', 'old-peer']) {
+        const h = endpoint(true, true, { diagnostics: true, voiceProtection: true, checkVoiceUplink: mode !== 'old-client' });
+        const pc = await h.connected(false, false);
+        const mic = microphone();
+        await h.endpoint.setAudio(mic); await h.endpoint.setCamera(microphone('video'));
+        const sender = pc.transceivers[1].sender;
+        let encoding = { maxBitrate: 2000000, maxFramerate: 30 };
+        let writes = 0;
+        sender.getParameters = () => ({ encodings: [{ ...encoding }] });
+        sender.setParameters = async p => { ++writes; encoding = { ...p.encodings[0] }; };
+        for (let i = 0; i < 2; i++) {
+            const baseline = mode === 'little-rise' ? 0.061 : mode === 'little-ratio' ? 0.11 : 0.024;
+            const rtt = mode === 'below-floor' ? 0.115 : mode === 'little-rise' ? 0.135 : 0.198;
+            pc.rows = [{ id: 'camera', type: 'outbound-rtp', kind: 'video', ssrc: 1, bytesSent: i * (mode === 'low-camera' ? 120000 : 427500), timestamp: i * 2000 },
+                { id: mode === 'new-path' ? 'pair' + i : 'pair', type: 'candidate-pair', selected: true, currentRoundTripTime: i ? rtt : baseline }];
+            if (mode === 'no-RTT') pc.rows.pop();
+            if (mode === 'no-camera-reading') pc.rows.shift();
+            await h.tick(2000);
+        }
+        if (mode === 'muted') mic.pause(true);
+        if (mode === 'camera-off') await h.endpoint.setCamera(null);
+        if (mode === 'stale') {
+            pc.getStats = () => new Promise(() => {});
+            await h.tick(5500);
+        }
+        h.receive({ kind: 'media', video: false, audio: false, checkVoiceUplink: true }, mode === 'old-peer' ? 'retired' : 'p1'); await turn();
+        assert.equal(writes, mode === 'incident' ? 1 : 0, mode);
+        if (mode === 'incident') {
+            assert.deepEqual(encoding, { maxBitrate: 220000, maxFramerate: 30 });
+            await h.tick(12000);
+            assert.deepEqual(encoding, { maxBitrate: 2000000, maxFramerate: 30 });
+        }
+        assert.deepEqual(h.fallback, []); h.endpoint.dispose();
+    }
 });
 
 test('congested one-way speech temporarily releases camera bandwidth on the speaker only', async () => {

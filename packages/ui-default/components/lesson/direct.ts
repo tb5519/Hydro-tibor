@@ -1,4 +1,4 @@
-import { createDirectPathMeter, createRtpBitrateMeter, directSetupSnapshot } from './rtc_telemetry';
+import { createDirectPathMeter, createRtpBitrateMeter, directSetupSnapshot, sampleSetupChecks } from './rtc_telemetry';
 
 type Kind = 'audio' | 'video';
 type Connection = 'connecting' | 'connected' | 'disconnected';
@@ -18,7 +18,7 @@ export interface DirectQualityEvidence {
 
 type SignalData = { kind: 'offer' | 'answer', sdp: string }
   | { kind: 'ice', candidate: RTCIceCandidateInit }
-  | { kind: 'media', audio: boolean, video: boolean, speaking?: boolean, speechCheck?: true, protectVoice?: true, cameraLossRelief?: true };
+  | { kind: 'media', audio: boolean, video: boolean, speaking?: boolean, speechCheck?: true, protectVoice?: true, checkVoiceUplink?: true, cameraLossRelief?: true };
 
 export type DirectSignal = SignalData & { attempt: string, targetStreamId: string, streamId?: string };
 
@@ -30,8 +30,10 @@ interface DirectOptions {
   isCameraVisible?: () => boolean;
   diagnostics?: boolean;
   voiceProtection?: boolean;
+  checkVoiceUplink?: boolean;
   cameraLossRelief?: boolean;
   pathDiagnostics?: boolean;
+  setupCheckDiagnostics?: boolean;
   onAudioPressure?: () => void;
   onQuality?: (sample: DirectQualityEvidence) => void;
   onConnection?: (state: Connection) => void;
@@ -76,14 +78,51 @@ export function createDirectPeer(servers: RTCIceServer[], awaitingOffer: boolean
   return new RTCPeerConnection(config);
 }
 
-// The signaling service may drop a trickled candidate even when SDP was delivered.
-// Recover inside the original join deadline, with a small budget on multi-interface devices.
-export function replayDirectCandidates(candidates: RTCIceCandidateInit[], round: number, send: (value: RTCIceCandidateInit) => void) {
-  const mapped = candidates.filter(c => /\btyp\s+srflx\b/i.test(c.candidate));
-  const others = candidates.filter(c => !/\btyp\s+srflx\b/i.test(c.candidate));
-  const ordered = [...mapped, ...others];
-  const count = Math.min(8, ordered.length);
-  for (let i = 0; i < count; i++) send(ordered[(round * count + i) % ordered.length]);
+export function gatheredDirectSdp(connection: RTCPeerConnection | null, initial: string) {
+  const gathered = connection?.localDescription?.sdp;
+  // Trickle messages still carry the candidates if the updated SDP exceeds the signaling limit.
+  return gathered && gathered.length <= 65536 ? gathered : initial;
+}
+
+// A mapped candidate can arrive several seconds after local interfaces. Give
+// each one its own retry window while leaving signaling capacity for SDP.
+export function createDirectCandidateQueue(send: (candidate: RTCIceCandidateInit) => boolean) {
+  type Entry = { candidate: RTCIceCandidateInit, mapped: boolean, sends: number, attemptedAt: number };
+  const entries = new Map<string, Entry>();
+  let announced = false;
+  let nextBatch = 0;
+  function transmit(entry: Entry, now: number) {
+    entry.attemptedAt = now;
+    if (send(entry.candidate)) entry.sends++;
+  }
+  return {
+    add(candidate: RTCIceCandidateInit) {
+      if (!directCandidate(candidate)) return;
+      const key = candidateKey(candidate);
+      const mapped = /\btyp\s+(?:srflx|prflx)\b/i.test(candidate.candidate);
+      // Leave room for public mappings even if many host interfaces report first.
+      if (entries.has(key) || entries.size >= (mapped ? CANDIDATE_LIMIT : CANDIDATE_LIMIT - 4)) return;
+      const entry = { candidate, mapped, sends: 0, attemptedAt: -Infinity };
+      entries.set(key, entry);
+      if (announced) transmit(entry, performance.now());
+    },
+    afterDescription() {
+      if (announced) return;
+      announced = true;
+      const now = performance.now();
+      for (const entry of entries.values()) transmit(entry, now);
+    },
+    retry(now: number) {
+      if (!announced || now < nextBatch) return;
+      const due = [...entries.values()].filter(e => e.sends < 3 && now - e.attemptedAt >= 2000);
+      // Cover a newly discovered interface before repeating older paths from the same class.
+      due.sort((a, b) => Number(b.mapped) - Number(a.mapped) || a.sends - b.sends || b.attemptedAt - a.attemptedAt);
+      if (!due.length) return;
+      nextBatch = now + 1000;
+      for (const entry of due.slice(0, 2)) transmit(entry, now);
+    },
+    reset() { entries.clear(); announced = false; nextBatch = 0; },
+  };
 }
 
 type InboundStats = RTCInboundRtpStreamStats & { mediaType?: string };
@@ -132,9 +171,10 @@ function measure(current: InboundStats, previous: InboundStats, seconds: number)
     severe ||= conceal > 0.18 || (received > 8 && jitter > 0.15 && loss > 0.04);
     const impaired = severe || (lost >= 3 && loss >= 0.06) || conceal >= 0.08;
     // A receiver can be playing concealed speech out of a long queue even after its network RTT recovers.
-    const queuedSpeech = received > 0 && validWindow && silent !== undefined && conceal >= 0.08 && delay >= 0.25;
-    const lostSpeech = received > 0 && validWindow && silent !== undefined && conceal >= 0.08 && lost >= 3 && loss >= 0.06;
-    return { severe, impaired, metrics, queuedSpeech, lostSpeech };
+    const concealedSpeech = received > 0 && validWindow && silent !== undefined && conceal >= 0.08;
+    const queuedSpeech = concealedSpeech && delay >= 0.25;
+    const lostSpeech = concealedSpeech && lost >= 3 && loss >= 0.06;
+    return { severe, impaired, metrics, concealedSpeech, queuedSpeech, lostSpeech };
   }
   const decoded = elapsedCounter(current, previous, 'framesDecoded');
   const frames = decoded ?? elapsedCounter(current, previous, 'framesReceived');
@@ -147,7 +187,7 @@ function measure(current: InboundStats, previous: InboundStats, seconds: number)
     if (highLoss) cameraLoss = 'high';
     else if (lost > 0 && decoded === 0) cameraLoss = 'stalled';
   }
-  return { severe, impaired: severe, metrics, cameraLoss, queuedSpeech: false, lostSpeech: false };
+  return { severe, impaired: severe, metrics, cameraLoss, concealedSpeech: false, queuedSpeech: false, lostSpeech: false };
 }
 
 function mergePeaks(peaks: QualityMetrics, sample: QualityMetrics) {
@@ -174,7 +214,6 @@ export function createLessonDirect(options: DirectOptions) {
   let connectedEver = false;
   let disconnectedAt: number | null = null;
   let lastOffer = 0;
-  let candidateReplays = 0;
   let lastState: Connection | null = null;
   let nextSample = 0;
   let sampling = false;
@@ -198,12 +237,13 @@ export function createLessonDirect(options: DirectOptions) {
   let previousSource: { id: string, energy: number, duration: number, packets: number } | null = null;
   let nextQualityReport = 0;
   let nextVoiceFeedback = 0;
+  let nextUplinkCheck = 0;
   let cameraReliefUntil = 0;
   let nextCameraBudgetCheck = 0;
   let cameraBudgetBeforeRelief: { maxBitrate?: number } | null = null;
   let remote = emptyTracks();
   let advertised = { audio: false, video: false };
-  let candidates: RTCIceCandidateInit[] = [];
+  const candidates = createDirectCandidateQueue(candidate => send({ kind: 'ice', candidate }));
   let received = new Set<string>();
   let waiting: DirectSignal[] = [];
 
@@ -223,15 +263,14 @@ export function createLessonDirect(options: DirectOptions) {
   }
 
   function send(data: SignalData) {
-    if (disposed || !peerId || !attempt) return;
-    options.send({ ...data, attempt, targetStreamId: peerId });
+    return !disposed && !!peerId && !!attempt && options.send({ ...data, attempt, targetStreamId: peerId });
   }
 
   function active(track: MediaStreamTrack | null) {
     return !!track && track.enabled && !track.muted && track.readyState === 'live';
   }
 
-  function signalMedia(flags: { speaking?: boolean, speechCheck?: true, protectVoice?: true, cameraLossRelief?: true } = {}) {
+  function signalMedia(flags: { speaking?: boolean, speechCheck?: true, protectVoice?: true, checkVoiceUplink?: true, cameraLossRelief?: true } = {}) {
     if (localDescription) send({ kind: 'media', audio: active(local.audio), video: active(local.video), ...flags });
   }
 
@@ -241,8 +280,8 @@ export function createLessonDirect(options: DirectOptions) {
 
   function publishDescription() {
     if (!localDescription) return;
-    send(localDescription);
-    candidates.forEach((candidate) => send({ kind: 'ice', candidate }));
+    // A late peer can recover already-gathered candidates in its first delivered SDP.
+    if (send({ ...localDescription, sdp: gatheredDirectSdp(pc, localDescription.sdp) })) candidates.afterDescription();
     publishStatus();
     lastOffer = performance.now();
   }
@@ -262,6 +301,7 @@ export function createLessonDirect(options: DirectOptions) {
     remoteSpeechUntil = -Infinity;
     nextQualityReport = 0;
     nextVoiceFeedback = 0;
+    nextUplinkCheck = 0;
   }
 
   function clearHistory() {
@@ -303,8 +343,7 @@ export function createLessonDirect(options: DirectOptions) {
     localDescription = null;
     remoteDescription = false;
     pending = Promise.resolve();
-    candidates = [];
-    candidateReplays = 0;
+    candidates.reset();
     received = new Set();
     waiting = [];
     lastState = null;
@@ -412,6 +451,16 @@ export function createLessonDirect(options: DirectOptions) {
     } catch { /* A later replay may succeed. */ }
   }
 
+  // The receiver can hear concealment before it observes a long playout queue.
+  // Only the speaker can corroborate that report with their own outbound camera and ICE path.
+  function congestedCameraUplink() {
+    if (!active(local.audio) || !active(local.video) || lastState !== 'connected' || sampleAt === null
+      || performance.now() - sampleAt > 5000 || !latestDiagnostic) return false;
+    const { rttMs, recentMinRttMs, cameraSendKbps } = latestDiagnostic;
+    return cameraSendKbps >= 700 && recentMinRttMs > 0 && rttMs >= 120
+      && rttMs - recentMinRttMs >= 80 && rttMs >= 2 * recentMinRttMs;
+  }
+
   async function applySignal(connection: RTCPeerConnection, msg: DirectSignal) {
     if (msg.attempt !== attempt) return;
     if (msg.kind === 'ice') {
@@ -441,6 +490,7 @@ export function createLessonDirect(options: DirectOptions) {
         remoteSpeechUntil = performance.now() + 3000;
       }
       if ((options.voiceProtection && msg.protectVoice && active(local.audio))
+        || (options.checkVoiceUplink && msg.checkVoiceUplink && congestedCameraUplink())
         || (options.cameraLossRelief && msg.cameraLossRelief && active(local.video))) {
         cameraReliefUntil = performance.now() + CAMERA_RELIEF_MS;
         await updateCameraBudget(connection);
@@ -549,6 +599,7 @@ export function createLessonDirect(options: DirectOptions) {
       const healthy = { audio: false, video: false };
       const lossyCameras = new Map<string, CameraLoss>();
       let audioImpaired = false;
+      let concealedSpeech = false;
       let queuedSpeech = false;
       let lostSpeech = false;
       let audioArrived = false;
@@ -574,6 +625,7 @@ export function createLessonDirect(options: DirectOptions) {
           if (!measured.impaired && row.packetsReceived > past.packetsReceived) healthy[kind] = true;
           if (kind === 'audio') {
             audioImpaired ||= measured.impaired;
+            concealedSpeech ||= measured.concealedSpeech;
             queuedSpeech ||= measured.queuedSpeech;
             lostSpeech ||= measured.lostSpeech;
             const packets = elapsedCounter(row, past, 'packetsReceived');
@@ -622,9 +674,16 @@ export function createLessonDirect(options: DirectOptions) {
         // Corroborated speech damage can precede the camera's first publication at lesson start.
         const cameraCompeting = advertised.video && (bad.audio || stalled || evidence.badMs >= 4000
           || (visible && queuedSpeech) || (latestDiagnostic?.rttMs ?? 0) >= 350);
-        if (options.voiceProtection && impaired && now >= nextVoiceFeedback && (lostSpeech || cameraCompeting)) {
-          nextVoiceFeedback = now + VOICE_FEEDBACK_INTERVAL;
-          signalMedia({ protectVoice: true });
+        if (options.voiceProtection && impaired) {
+          if (lostSpeech || cameraCompeting) {
+            if (now >= nextVoiceFeedback) {
+              nextVoiceFeedback = now + VOICE_FEEDBACK_INTERVAL;
+              signalMedia({ protectVoice: true });
+            }
+          } else if (options.checkVoiceUplink && concealedSpeech && visible && advertised.video && now >= nextUplinkCheck) {
+            nextUplinkCheck = now + VOICE_FEEDBACK_INTERVAL;
+            signalMedia({ checkVoiceUplink: true });
+          }
         }
         if (options.diagnostics && impaired && now >= nextQualityReport) {
           nextQualityReport = now + 10000;
@@ -649,6 +708,7 @@ export function createLessonDirect(options: DirectOptions) {
     if (connection !== pc || fallbackRequested) return;
     const now = performance.now();
     const ice = connection.iceConnectionState;
+    if (options.setupCheckDiagnostics && !connectedEver) void sampleSetupChecks(connection, now - started);
     const transport = connection.connectionState;
     if (ice === 'failed' || transport === 'failed') {
       fallback('failed', { trigger: 'transport-failed' });
@@ -677,11 +737,9 @@ export function createLessonDirect(options: DirectOptions) {
         state('disconnected');
       }
       if (now - disconnectedAt >= DISCONNECTED_GRACE) fallback('timeout', { trigger: 'disconnected' });
-    } else if (options.teacher && localDescription && !remoteDescription && now - lastOffer >= 2000) {
-      publishDescription();
-    } else if (remoteDescription && localDescription && candidates.length && candidateReplays < 2
-      && now - lastOffer >= 3000 * (candidateReplays + 1)) {
-      replayDirectCandidates(candidates, candidateReplays++, candidate => send({ kind: 'ice', candidate }));
+    } else {
+      if (options.teacher && localDescription && !remoteDescription && now - lastOffer >= 2000) publishDescription();
+      candidates.retry(now);
     }
   }
 
@@ -708,11 +766,7 @@ export function createLessonDirect(options: DirectOptions) {
         reflect(kind);
       };
       connection.onicecandidate = ({ candidate }) => {
-        if (connection !== pc || !candidate || candidates.length >= CANDIDATE_LIMIT) return;
-        const plain = candidate.toJSON();
-        if (!directCandidate(plain)) return;
-        candidates.push(plain);
-        if (localDescription) send({ kind: 'ice', candidate: plain });
+        if (connection === pc && candidate) candidates.add(candidate.toJSON());
       };
       connection.onconnectionstatechange = connection.oniceconnectionstatechange = () => check(connection);
       timer = setInterval(() => check(connection), 1000);

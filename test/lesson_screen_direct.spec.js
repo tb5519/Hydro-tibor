@@ -142,6 +142,29 @@ test('both desktop peers replay lost ICE during startup and retain their origina
     }
 });
 
+test('a late screen path gets a fresh retry for both the publisher and viewer', async () => {
+    for (const publisher of [true, false]) {
+        const h = setup(publisher);
+        h.link.setPeer('peer-a'); await turn();
+        const p = h.peers[0];
+        const gather = type => p.onicecandidate({ candidate: { toJSON: () => ({
+            candidate: 'candidate:1 1 UDP 1 192.0.2.1 3000 typ ' + type, sdpMid: '0',
+        }) } });
+        gather('host');
+        if (!publisher) assert.equal(h.signals.length, 0, 'pooled candidate waits for the viewer answer');
+        h.receive({ kind: publisher ? 'answer' : 'offer', sdp }); await turn();
+        await h.tick(3000); await h.tick(3000); await h.tick(1500);
+        gather('srflx');
+        const count = () => h.signals.filter(m => m.candidate?.candidate.endsWith('srflx')).length;
+        assert.equal(count(), 1);
+        await h.tick(2000);
+        assert.equal(count(), 2);
+        p.state('connected');
+        await h.tick(2000);
+        assert.equal(count(), 2); assert.deepEqual(h.failures, []); h.link.dispose();
+    }
+});
+
 test('confirms incoming decoded picture then tolerates an indefinitely unchanged code page', async () => {
     const h = setup(false); const p = await h.start();
     assert.equal(h.ready, 0);

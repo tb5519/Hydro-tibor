@@ -39,8 +39,13 @@ function setupDetails(setup?: DirectSetupEvidence) {
     const stages = { 'making-offer': '准备直连请求', 'waiting-offer': '等对方的直连请求', 'making-answer': '准备直连应答',
         'waiting-answer': '等对方应答', 'checking-path': '双方已交换连接信息，正在检查网络路径', 'securing-path': '网络路径已连通，正在建立加密传输' };
     const candidates = { none: '未见候选地址', host: '仅见本机候选地址', mapped: '已发现映射地址' };
-    return [`建连经过 ${(setup.elapsedMs / 1000).toFixed(1)} 秒 · ${stages[setup.stage]}`,
+    const details = [`建连经过 ${(setup.elapsedMs / 1000).toFixed(1)} 秒 · ${stages[setup.stage]}`,
         `本端${candidates[setup.localCandidates]} · 对端${candidates[setup.remoteCandidates]}`];
+    if (setup.checks) {
+        const { atMs, measured, sent, answered } = setup.checks;
+        details.push(`第 ${(atMs / 1000).toFixed(1)} 秒，本端有统计的 ${measured} 条候选路径中，${sent} 条发过探测，${answered} 条收到过应答`);
+    }
+    return details;
 }
 
 function endpointDetails(diagnostics?: LessonAudioDiagnostics) {

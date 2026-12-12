@@ -56,7 +56,8 @@ async function startPeer(teacher) {
     window.cameraBudget = () => classPeer.getSenders().find(s => s.track?.kind === 'video')
         .getParameters().encodings[0].maxBitrate ?? null;
     window.engine = Direct.createLessonDirect({
-        teacher, iceServers: [], diagnostics: true, pathDiagnostics: true, voiceProtection: true, cameraLossRelief: true,
+        teacher, iceServers: [], diagnostics: true, pathDiagnostics: true, setupCheckDiagnostics: true,
+        voiceProtection: true, cameraLossRelief: true, checkVoiceUplink: true,
         send(signal) {
             window.attempt = signal.attempt; window.remoteId = signal.targetStreamId;
             if (diagnostics.cameraLoss && signal.cameraLossRelief) diagnostics.cameraLoss.push('requested-camera-relief');
