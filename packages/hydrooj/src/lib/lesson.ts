@@ -152,7 +152,7 @@ export interface DirectSetupEvidence {
     localCandidates: typeof candidateScopes[number];
     remoteCandidates: typeof candidateScopes[number];
     elapsedMs: number;
-    checks?: { atMs: number; measured: number; sent: number; answered: number };
+    checks?: { atMs: number; measured: number; sent: number; answered: number; received?: number };
 }
 function validSetup(v: any) {
     const checks = v?.checks;
@@ -160,9 +160,11 @@ function validSetup(v: any) {
         && Object.keys(v).every(key => ['stage', 'localCandidates', 'remoteCandidates', 'elapsedMs', 'checks'].includes(key))
         && setupStages.includes(v.stage) && candidateScopes.includes(v.localCandidates) && candidateScopes.includes(v.remoteCandidates)
         && boundedInteger(v.elapsedMs, 86400000)
-        && (checks === undefined || (checks && typeof checks === 'object' && !Array.isArray(checks) && Object.keys(checks).length === 4
+        && (checks === undefined || (checks && typeof checks === 'object' && !Array.isArray(checks)
+            && Object.keys(checks).every(key => ['atMs', 'measured', 'sent', 'answered', 'received'].includes(key))
             && boundedInteger(checks.atMs, v.elapsedMs) && boundedInteger(checks.measured, 65535) && checks.measured > 0
-            && boundedInteger(checks.sent, checks.measured) && boundedInteger(checks.answered, checks.measured)));
+            && boundedInteger(checks.sent, checks.measured) && boundedInteger(checks.answered, checks.measured)
+            && (checks.received === undefined || boundedInteger(checks.received, checks.measured))));
 }
 export type ScreenDiagnostics = Partial<Record<keyof typeof screenMetricBounds, number>> & {
     limitation?: typeof screenLimitReasons[number]; setup?: DirectSetupEvidence;

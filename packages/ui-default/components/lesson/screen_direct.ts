@@ -24,6 +24,7 @@ interface ScreenOptions {
   publisher: boolean;
   pathDiagnostics?: boolean;
   setupCheckDiagnostics?: boolean;
+  setupCheckIncoming?: boolean;
   profile?: ScreenProfile;
   iceServers: RTCIceServer[];
   send: (signal: ScreenDirectSignal) => boolean;
@@ -445,7 +446,7 @@ export function createDirectScreen(options: ScreenOptions) {
     const now = performance.now();
     const state = connection.connectionState;
     const ice = connection.iceConnectionState;
-    if (options.setupCheckDiagnostics && !connected) void sampleSetupChecks(connection, now - started);
+    if (options.setupCheckDiagnostics && !connected) void sampleSetupChecks(connection, now - started, options.setupCheckIncoming);
     if (state === 'failed' || ice === 'failed') {
       fail('transport-failed');
       return;

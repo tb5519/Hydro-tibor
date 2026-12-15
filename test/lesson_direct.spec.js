@@ -47,7 +47,7 @@ function endpoint(teacher = true, supported = true, options = {}) {
             return transceiver;
         }
         getTransceivers() { return this.transceivers; }
-        async createOffer() { return { type: 'offer', sdp: 'offer-sdp' }; }
+        async createOffer() { return { type: 'offer', sdp: options.offerSdp || 'offer-sdp' }; }
         async createAnswer() { return { type: 'answer', sdp: 'answer-sdp' }; }
         async setLocalDescription(description) { this.localDescription = description; }
         async setRemoteDescription(description) {
@@ -318,6 +318,35 @@ test('voice-only lesson ignores quiet Opus but switches after sustained conceale
     }
 });
 
+test('isolated loss on negotiated RED only stays direct with fresh, clean, low-delay playout', async () => {
+    const red = 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 63 111\r\na=rtpmap:63 red/48000/2\r\na=fmtp:63 111/111\r\na=rtpmap:111 opus/48000/2\r\n';
+    const plain = red.replace('SAVPF 63 111', 'SAVPF 111 63');
+    for (const mode of ['recovered', 'no-red', 'long-buffer', 'audible-damage', 'missing-silence', 'missing-delay', 'severe-loss']) {
+        const h = endpoint(true, true, { offerSdp: red });
+        h.endpoint.setPeer('p1'); await turn();
+        h.receive({ kind: 'answer', sdp: mode === 'no-red' ? plain : red });
+        h.receive({ kind: 'media', audio: true, video: false }); await turn();
+        const p = h.peers[0];
+        p.state('connected'); await turn();
+        for (let i = 1; i <= 5; i++) {
+            p.rows = [row('audio', { timestamp: 2000 * i, packetsLost: i * (mode === 'severe-loss' ? 36 : 17), packetsReceived: i * 83,
+                totalSamplesReceived: i * 96000, concealedSamples: mode === 'audible-damage' ? i * 9600 : 0,
+                ...(mode !== 'missing-silence' && { silentConcealedSamples: 0 }),
+                jitter: 0.02, jitterBufferEmittedCount: i * 96000,
+                ...(mode !== 'missing-delay' && { jitterBufferDelay: i * 96000 * (mode === 'long-buffer' ? 0.32 : 0.04) }) })];
+            await h.tick(2000);
+        }
+        if (mode === 'recovered') {
+            assert.deepEqual(h.fallback, []);
+            assert.deepEqual(h.quality, []);
+        } else {
+            assert.deepEqual(h.fallback, ['quality'], mode);
+            assert.equal(h.evidence[0].trigger, 'audio-continuous', mode);
+        }
+        h.endpoint.dispose();
+    }
+});
+
 test('a replaced camera SSRC does not switch a healthy call; a sustained 1.5 fps visible camera does', async () => {
     const h = endpoint(); const p = await h.connected(false, true);
     let frames = 0;
@@ -468,6 +497,31 @@ test('microphone gets browser voice priority, unsupported setters leave publicat
     }
 });
 
+test('an early microphone gets priority when its encoding becomes writable, including after reconnect', async () => {
+    const h = endpoint();
+    h.endpoint.setPeer('p1'); await turn();
+    const p = h.peers[0];
+    const audio = p.transceivers[0].sender;
+    let writable = false;
+    let networkPriority = 'medium';
+    const applied = [];
+    audio.getParameters = () => ({ encodings: writable ? [{ priority: 'high', networkPriority }] : [] });
+    audio.setParameters = async ({ encodings: [encoding] }) => { applied.push(encoding); networkPriority = encoding.networkPriority; };
+    await h.endpoint.setAudio(microphone());
+    h.receive({ kind: 'answer', sdp: 'answer' }); await turn();
+    assert.deepEqual(applied, []);
+    writable = true;
+    p.state('connected'); await turn();
+    await h.tick(1000);
+    assert.deepEqual(applied, [{ priority: 'high', networkPriority: 'high' }]);
+    p.state('disconnected'); await turn();
+    networkPriority = 'medium';
+    p.state('connected'); await turn();
+    assert.deepEqual(applied, Array(2).fill({ priority: 'high', networkPriority: 'high' }));
+    assert.deepEqual(h.fallback, []);
+    h.endpoint.dispose();
+});
+
 test('captures the endpoint audio payload rate and selected-path RTT from the same sample, dropping missing or stale metrics', async () => {
     const h = endpoint(true, true, { diagnostics: true });
     const pc = await h.connected(true, false);
@@ -538,6 +592,56 @@ test('a slow handshake saves only measured pair counts and never waits for the b
         const setup = JSON.parse(JSON.stringify(h.evidence[0].setup));
         assert.deepEqual(setup.checks, ['answered', 'no-replies'].includes(mode)
             ? { atMs: 8000, measured: 1, sent: 1, answered: Number(mode === 'answered') } : undefined);
+        assert.ok(!JSON.stringify(setup).includes('private'));
+        h.endpoint.dispose();
+    }
+});
+
+test('slow ICE checks keep the freshest result available when the original deadline expires', async () => {
+    for (const mode of ['late-answers', 'late-pending', 'out-of-order', 'unsupported-late']) {
+        const h = endpoint(true, true, { pathDiagnostics: true, setupCheckDiagnostics: true });
+        h.endpoint.setPeer('p1'); await turn();
+        h.receive({ kind: 'answer', sdp: 'answer-sdp' }); await turn();
+        let reads = 0;
+        const pair = answered => new Map([['private-pair-id', { type: 'candidate-pair', requestsSent: 6, responsesReceived: answered }]]);
+        let giveEarlyReading;
+        h.peers[0].getStats = async () => {
+            if (++reads === 1) return mode === 'out-of-order' ? new Promise(resolve => { giveEarlyReading = resolve; }) : pair(0);
+            if (mode === 'late-pending') return new Promise(() => {});
+            if (mode === 'unsupported-late') return new Map();
+            return pair(1);
+        };
+        await h.tick(8000); await h.tick(1000); await h.tick(2000);
+        giveEarlyReading?.(pair(0)); await turn();
+        await h.tick(500);
+        assert.deepEqual(h.fallback, []);
+        await h.tick(500);
+        assert.equal(reads, 2, mode);
+        assert.deepEqual(h.fallback, ['timeout']);
+        const setup = JSON.parse(JSON.stringify(h.evidence[0].setup));
+        const lateAvailable = mode === 'late-answers' || mode === 'out-of-order';
+        assert.deepEqual(setup.checks, { atMs: lateAvailable ? 11000 : 8000, measured: 1, sent: 1, answered: Number(lateAvailable) });
+        assert.equal(setup.elapsedMs, 12000);
+        h.endpoint.dispose();
+    }
+});
+
+test('incoming ICE counts require negotiated support and distinguish zero from unavailable', async () => {
+    for (const mode of ['incoming', 'none', 'partial-stats', 'older-server']) {
+        const h = endpoint(true, true, { pathDiagnostics: true, setupCheckDiagnostics: true, setupCheckIncoming: mode !== 'older-server' });
+        h.endpoint.setPeer('p1'); await turn();
+        h.receive({ kind: 'answer', sdp: 'answer-sdp' }); await turn();
+        const candidate = { type: 'candidate-pair', requestsSent: 6, responsesReceived: 0 };
+        h.peers[0].rows = [
+            { ...candidate, id: 'pair-one', requestsReceived: mode === 'none' ? 0 : 4 },
+            { ...candidate, id: 'pair-two', ...(mode !== 'partial-stats' && { requestsReceived: 0 }) },
+            { id: 'private-local-ip', type: 'local-candidate', address: 'private' },
+        ];
+        await h.tick(8000); await h.tick(3000); await h.tick(1000);
+        assert.deepEqual(h.fallback, ['timeout']);
+        const setup = JSON.parse(JSON.stringify(h.evidence[0].setup));
+        assert.deepEqual(setup.checks, { atMs: 11000, measured: 2, sent: 2, answered: 0,
+            ...(['incoming', 'none'].includes(mode) && { received: Number(mode === 'incoming') }) });
         assert.ok(!JSON.stringify(setup).includes('private'));
         h.endpoint.dispose();
     }

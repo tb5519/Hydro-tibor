@@ -106,6 +106,9 @@ async function lossyPath(t, mode) {
     let dropped = 0;
     let firstCameraTimestamp;
     let teacherAudioPackets = 0;
+    let redPackets = 0;
+    let audioBurst = false;
+    let redPayloadType;
     let audioTypes = new Set();
     let videoTypes = new Set();
     let retransmissionTypes = new Set();
@@ -124,7 +127,9 @@ async function lossyPath(t, mode) {
             const inCameraBurst = video && ((bytes.readUInt32BE(4) - firstCameraTimestamp) >>> 0) % 45000 < 13500;
             const teacherAudio = role === 0 && bytes[0] >> 6 === 2 && !(bytes[1] >= 192 && bytes[1] <= 223)
                 && audioTypes.has(payloadType);
+            if (teacherAudio && payloadType === redPayloadType) redPackets++;
             const drop = mode === 'audio-only' ? teacherAudio && (++teacherAudioPackets % 10 < 2)
+                : mode === 'recoverable-audio' ? teacherAudio && (++teacherAudioPackets % (audioBurst ? 18 : 6) < (audioBurst ? 3 : 1))
                 : mode === 'camera-only' ? video && (retransmissionTypes.has(payloadType) || inCameraBurst)
                 : mode === 'one-way' ? role === 0 && congested && (received * 73) % 100 < 35
                 : (received * 73) % 100 < 72;
@@ -135,9 +140,12 @@ async function lossyPath(t, mode) {
     return {
         rewrite(role, message) {
             if (message.kind === 'offer' || message.kind === 'answer') {
-                if (mode === 'audio-only' && role === 0) {
+                if (['audio-only', 'recoverable-audio'].includes(mode) && role === 0) {
                     const audio = message.sdp.split(/(?=^m=)/m).find(section => section.startsWith('m=audio '));
-                    if (audio) audioTypes = new Set(audio.split(/\r?\n/, 1)[0].split(/\s+/).slice(3).map(Number));
+                    if (audio) {
+                        audioTypes = new Set(audio.split(/\r?\n/, 1)[0].split(/\s+/).slice(3).map(Number));
+                        redPayloadType = Number(/^a=rtpmap:(\d+) red\/48000\/2/im.exec(audio)?.[1]);
+                    }
                 }
                 if (mode === 'camera-only' && role === 0) {
                     const media = message.sdp.split(/(?=^m=)/m).find(section => section.startsWith('m=video '));
@@ -161,8 +169,43 @@ async function lossyPath(t, mode) {
         },
         impair() { assert(received > 0, 'the test link must actually carry media'); impairedSince = Date.now(); },
         restore() { impairedSince = undefined; },
+        impairInBursts() { teacherAudioPackets = 0; audioBurst = true; },
         get dropped() { return dropped; },
+        get redPackets() { return redPackets; },
     };
+}
+
+async function verifyRedundantVoice(t, link, pages) {
+    const [teacher, student] = pages;
+    await teacher.evaluate(() => engine.setCamera(null));
+    await student.waitForFunction(() => !document.querySelector('video').srcObject);
+    const stats = () => student.evaluate(async () => {
+        const report = await classPeer.getStats();
+        const inbound = [...report.values()].find(row => row.type === 'inbound-rtp' && row.kind === 'audio');
+        return { sampled: inbound.totalSamplesReceived, received: inbound.packetsReceived,
+            audibleConcealment: inbound.concealedSamples - inbound.silentConcealedSamples };
+    });
+    const initial = await stats();
+    link.impair();
+    // Leave enough real media time to cross the usual six-second fallback deadline.
+    await new Promise(resolve => setTimeout(resolve, 10500));
+    const recovered = await stats();
+    assert(link.dropped >= 60, 'synthetic packet loss actually exercised the media path');
+    assert(link.redPackets >= 400, 'the teacher sent the negotiated RED RTP payload');
+    assert(recovered.received > initial.received + 400);
+    assert((recovered.audibleConcealment - initial.audibleConcealment) / (recovered.sampled - initial.sampled) <= 0.02);
+    assert.deepEqual(await student.evaluate(() => diagnostics.fallback), [], 'recovered RTP loss did not interrupt the call');
+    t.diagnostic('Single dropped packets at 16.7% RTP loss were recovered by RED without triggering a fallback.');
+
+    link.impairInBursts();
+    await student.waitForFunction(() => diagnostics.fallback.length, null, { timeout: 16000 }).catch(async error => {
+        t.diagnostic(JSON.stringify({ recovered, burst: await stats(), dropped: link.dropped }));
+        throw error;
+    });
+    const [failure] = await student.evaluate(() => diagnostics.fallback);
+    assert.match(failure.trigger, /^audio-/);
+    assert.deepEqual(await teacher.evaluate(() => diagnostics.fallback), []);
+    t.diagnostic('The same loss rate in three-packet bursts caused audible damage and still triggered fallback.');
 }
 
 async function verifyVoiceBeforeCamera(t, link, pages) {
@@ -282,7 +325,7 @@ async function paired(t, withWebKit, lossMode) {
         });
         await page.goto(url);
         if (lossMode === 'camera-only') await page.evaluate(() => { window.exerciseCameraLoss = true; });
-        if (lossMode === 'audio-only') await page.evaluate(() => { window.exerciseVoiceBeforeCamera = true; });
+        if (['audio-only', 'recoverable-audio'].includes(lossMode)) await page.evaluate(() => { window.exerciseVoiceBeforeCamera = true; });
         await page.evaluate(teacher => {
             document.querySelector('button').onclick = () => { window.started = window.startTestPeer(teacher); };
         }, i === 0);
@@ -319,8 +362,9 @@ async function paired(t, withWebKit, lossMode) {
         + endpointSamples.map(s => s.audioSendKbps + '/' + s.rttMs).join(', '));
     if (link) {
         await Promise.all(pages.map(page => page.waitForFunction(() => diagnostics.states.includes('connected'))));
-        if (lossMode === 'camera-only' || lossMode === 'audio-only') {
+        if (['camera-only', 'audio-only', 'recoverable-audio'].includes(lossMode)) {
             if (lossMode === 'audio-only') await verifyVoiceBeforeCamera(t, link, pages);
+            else if (lossMode === 'recoverable-audio') await verifyRedundantVoice(t, link, pages);
             else await verifyCameraLoss(t, link, pages);
             assert.deepEqual(errors, []);
             await Promise.all(pages.map(page => page.evaluate(() => engine.dispose())));
@@ -387,6 +431,8 @@ if (process.env.LESSON_MAC_BROWSERS === '1') {
 }
 
 if (process.env.LESSON_RTC_PACKET_LOSS === '1') {
+    it('recovers isolated speech packets using native RED and still backs up audio impaired by loss bursts',
+        t => paired(t, false, 'recoverable-audio'));
     it('one-way voice damage protects the teacher camera when it opens after receiver feedback',
         t => paired(t, false, 'audio-only'));
     it('one-way camera packet loss reduces only its sender budget, restores it, and preserves the severe fallback',
