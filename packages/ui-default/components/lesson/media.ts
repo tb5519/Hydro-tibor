@@ -278,7 +278,6 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
   let diagnosticsEnabled = false;
   let pathDiagnostics = false;
   let setupCheckDiagnostics = false;
-  let setupCheckIncoming = false;
   let audioDiagnostics = false;
   let videoDiagnostics = false;
   let cameraReliefDiagnostics = false;
@@ -696,7 +695,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
   function startDirect(iceServers: RTCIceServer[], voiceProtection: boolean, cameraLossRelief: boolean, checkVoiceUplink: boolean) {
     if (!current || direct) return;
     const owner = (options.directFactory || createLessonDirect)({
-      teacher: config.uid === current.teacherUid, iceServers, diagnostics: diagnosticsEnabled, pathDiagnostics, setupCheckDiagnostics, setupCheckIncoming, voiceProtection, cameraLossRelief, checkVoiceUplink, isCameraVisible: visibleCamera,
+      teacher: config.uid === current.teacherUid, iceServers, diagnostics: diagnosticsEnabled, pathDiagnostics, setupCheckDiagnostics, voiceProtection, cameraLossRelief, checkVoiceUplink, isCameraVisible: visibleCamera,
       send: signal => !!current && connected && options.send({ ...signal, type: 'av-signal', lessonId: current._id }),
       onRemoteTrack(kind, track) {
         if (direct !== owner) return;
@@ -843,7 +842,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     ensureCloud(); render();
   }
   function configureTransport(next: 'legacy' | 'trtc', ticket?: TrtcTicket,
-    routing?: { avTransport: 'direct' | 'trtc'; ownStreamId?: string; iceServers?: RTCIceServer[]; avDiagnostics?: boolean; audioDiagnostics?: boolean; videoDiagnostics?: boolean; cameraReliefDiagnostics?: boolean; pathDiagnostics?: boolean; setupCheckDiagnostics?: boolean; setupCheckIncoming?: boolean; voiceProtection?: boolean; cameraLossRelief?: boolean; checkVoiceUplink?: boolean; screenDirect?: boolean; screenPreviewDirect?: boolean }) {
+    routing?: { avTransport: 'direct' | 'trtc'; ownStreamId?: string; iceServers?: RTCIceServer[]; avDiagnostics?: boolean; audioDiagnostics?: boolean; videoDiagnostics?: boolean; cameraReliefDiagnostics?: boolean; pathDiagnostics?: boolean; setupCheckDiagnostics?: boolean; voiceProtection?: boolean; cameraLossRelief?: boolean; checkVoiceUplink?: boolean; screenDirect?: boolean; screenPreviewDirect?: boolean }) {
     if (!current || disposed) return;
     win.clearTimeout(rtcGrace); rtcGrace = 0;
     const changed = provider !== next;
@@ -861,10 +860,9 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
       cameraReliefDiagnostics = videoDiagnostics && routing.cameraReliefDiagnostics === true;
       pathDiagnostics = routing.pathDiagnostics === true;
       setupCheckDiagnostics = pathDiagnostics && routing.setupCheckDiagnostics === true;
-      setupCheckIncoming = setupCheckDiagnostics && routing.setupCheckIncoming === true;
       screenRoutesEnabled = routing.screenDirect === true;
       screenPreviewEnabled = screenRoutesEnabled && routing.screenPreviewDirect === true;
-      screenRoutes.configure(screenRoutesEnabled, routing.ownStreamId || '', routing.iceServers || [], pathDiagnostics, setupCheckDiagnostics, setupCheckIncoming);
+      screenRoutes.configure(screenRoutesEnabled, routing.ownStreamId || '', routing.iceServers || [], pathDiagnostics, setupCheckDiagnostics);
     }
     if (routing?.avTransport === 'direct' && !cloudLocked) {
       avTransport = 'direct';

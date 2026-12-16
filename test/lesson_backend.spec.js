@@ -1033,12 +1033,12 @@ describe('direct classroom audio and video', () => {
         assert.equal((await model.rooms.findOne({ _id: next._id })).avTransport, 'direct');
     });
     it('records only authenticated receiver quality and keeps the worst sample in a bounded interval', async t => {
+        const { room, teacher, student } = await activePair('hybrid');
+        assert(ready(student).avDiagnostics);
         const realNow = Date.now;
         let now = Math.ceil(realNow() / 30000) * 30000;
         Date.now = () => now;
         t.after(() => { Date.now = realNow; });
-        const { room, teacher, student } = await activePair('hybrid');
-        assert(ready(student).avDiagnostics);
         const coll = database.collection('lesson.media.quality');
         const targetStreamId = ready(teacher).ownStreamId;
         const beat = async (source, percentage, target = targetStreamId) => {
@@ -1046,20 +1046,11 @@ describe('direct classroom audio and video', () => {
                 evidence: { trigger: 'sample', lossPct: percentage, windowMs: 2000 } } });
             await settle();
         };
-        const waitForAcceptedQuality = async (lossPct) => {
-            // A quality write is asynchronous so it cannot block media or presence.
-            const deadline = realNow() + 2000;
-            do {
-                if (!student.instance.qualityPending && await coll.countDocuments({ lessonId: room._id, 'evidence.lossPct': lossPct })) return;
-                await settle();
-            } while (realNow() < deadline);
-            assert.fail(`Expected the ${lossPct}% receiver quality sample to be persisted`);
-        };
         await beat(connection(11), 91);
         await beat(student, 55, 'retired-lease');
         assert.equal(await coll.countDocuments({ lessonId: room._id }), 0);
-        await beat(student, 2); await waitForAcceptedQuality(2);
-        now += 5000; await beat(student, 24); await waitForAcceptedQuality(24);
+        await beat(student, 2);
+        now += 5000; await beat(student, 24);
         now += 5000; await beat(student, 0);
         const rows = await coll.find({ lessonId: room._id }).toArray();
         assert.equal(rows.length, 1);

@@ -34,7 +34,6 @@ interface DirectOptions {
   cameraLossRelief?: boolean;
   pathDiagnostics?: boolean;
   setupCheckDiagnostics?: boolean;
-  setupCheckIncoming?: boolean;
   onAudioPressure?: () => void;
   onQuality?: (sample: DirectQualityEvidence) => void;
   onConnection?: (state: Connection) => void;
@@ -83,31 +82,6 @@ export function gatheredDirectSdp(connection: RTCPeerConnection | null, initial:
   const gathered = connection?.localDescription?.sdp;
   // Trickle messages still carry the candidates if the updated SDP exceeds the signaling limit.
   return gathered && gathered.length <= 65536 ? gathered : initial;
-}
-
-function preferRedundantOpus(connection: RTCPeerConnection) {
-  const audio = connection.getTransceivers().find(item => item.receiver.track.kind === 'audio');
-  if (!audio?.setCodecPreferences) return;
-  try {
-    const codecs = RTCRtpReceiver.getCapabilities('audio')?.codecs;
-    const isRed = (codec: RTCRtpCodec) => codec.mimeType.toLowerCase() === 'audio/red'
-      && codec.clockRate === 48000 && codec.channels === 2;
-    const red = codecs?.find(isRed);
-    if (red && RTCRtpSender.getCapabilities('audio')?.codecs.some(isRed)) {
-      audio.setCodecPreferences([red, ...codecs.filter(codec => codec !== red)]);
-    }
-  } catch { /* Older browsers keep their native audio preferences. */ }
-}
-
-function prefersRedundantOpus(sdp?: string) {
-  const audio = sdp?.split(/(?=^m=)/m).find(section => section.startsWith('m=audio '));
-  if (!audio) return false;
-  const formats = audio.split(/\r?\n/, 1)[0].trim().split(/\s+/).slice(3);
-  const red = /^\d+$/.test(formats[0]) ? formats[0] : undefined;
-  if (!red || !new RegExp(`^a=rtpmap:${red} red/48000/2\\r?$`, 'im').test(audio)) return false;
-  const fmtp = new RegExp(`^a=fmtp:${red} (\\d+)/(\\d+)(?:/\\d+)*\\r?$`, 'm').exec(audio);
-  return !!fmtp && fmtp[1] === fmtp[2] && formats.includes(fmtp[1])
-    && new RegExp(`^a=rtpmap:${fmtp[1]} opus/48000/2\\r?$`, 'im').test(audio);
 }
 
 // A mapped candidate can arrive several seconds after local interfaces. Give
@@ -170,18 +144,18 @@ function bounded(value: number, maximum: number) {
 }
 
 // Compare counters from the same SSRC, never totals since the start of class.
-function measure(current: InboundStats, previous: InboundStats, seconds: number, redundantVoice: boolean) {
+function measure(current: InboundStats, previous: InboundStats, seconds: number) {
   const lost = elapsedCounter(current, previous, 'packetsLost') || 0;
   const received = elapsedCounter(current, previous, 'packetsReceived') || 0;
   const loss = lost / Math.max(1, lost + received);
   const jitter = Number(current.jitter) || 0;
-  const buffered = elapsedCounter(current, previous, 'jitterBufferDelay');
+  const buffered = elapsedCounter(current, previous, 'jitterBufferDelay') || 0;
   const emitted = elapsedCounter(current, previous, 'jitterBufferEmittedCount') || 0;
-  const delay = emitted && buffered !== undefined ? buffered / emitted : 0;
+  const delay = emitted ? buffered / emitted : 0;
   const metrics: QualityMetrics = {};
   if (typeof current.packetsLost === 'number' && received + lost > 0) metrics.lossPct = bounded(loss * 100, 100);
   if (Number.isFinite(current.jitter)) metrics.jitterMs = bounded(jitter * 1000, 60000);
-  if (emitted && buffered !== undefined) metrics.bufferMs = bounded(delay * 1000, 60000);
+  if (emitted) metrics.bufferMs = bounded(delay * 1000, 60000);
   const highLoss = lost >= 3 && loss >= 0.12;
   let severe = highLoss || (delay > 0.35 && jitter > 0.12);
   const rtcSeconds = Number.isFinite(current.timestamp) && Number.isFinite(previous.timestamp)
@@ -189,19 +163,13 @@ function measure(current: InboundStats, previous: InboundStats, seconds: number,
   const validWindow = rtcSeconds >= 1.5 && rtcSeconds <= 5;
   if ((current.kind || current.mediaType) === 'audio') {
     const samples = elapsedCounter(current, previous, 'totalSamplesReceived') || 0;
-    const concealed = elapsedCounter(current, previous, 'concealedSamples');
+    const concealed = elapsedCounter(current, previous, 'concealedSamples') || 0;
     const silent = elapsedCounter(current, previous, 'silentConcealedSamples');
     // Silence with Opus DTX can legitimately produce almost no packets.
-    const conceal = samples ? Math.max(0, (concealed ?? 0) - (silent ?? 0)) / samples : 0;
+    const conceal = samples ? Math.max(0, concealed - (silent ?? 0)) / samples : 0;
     if (samples && typeof current.concealedSamples === 'number') metrics.concealPct = bounded(conceal * 100, 100);
-    // RED can reconstruct missing RTP payloads while packetsLost continues to increase.
-    // A long queue, missing counters, audible damage or heavier loss still take the ordinary recovery path.
-    const playableAfterRepair = redundantVoice && validWindow && received > 8 && samples > 0
-      && concealed !== undefined && silent !== undefined && conceal <= 0.02
-      && buffered !== undefined && emitted > 0 && delay < 0.18 && Number.isFinite(current.jitter) && jitter < 0.09 && loss < 0.25;
-    severe = (!playableAfterRepair && highLoss) || (delay > 0.35 && jitter > 0.12)
-      || conceal > 0.18 || (received > 8 && jitter > 0.15 && loss > 0.04);
-    const impaired = severe || (!playableAfterRepair && lost >= 3 && loss >= 0.06) || conceal >= 0.08;
+    severe ||= conceal > 0.18 || (received > 8 && jitter > 0.15 && loss > 0.04);
+    const impaired = severe || (lost >= 3 && loss >= 0.06) || conceal >= 0.08;
     // A receiver can be playing concealed speech out of a long queue even after its network RTT recovers.
     const concealedSpeech = received > 0 && validWindow && silent !== undefined && conceal >= 0.08;
     const queuedSpeech = concealedSpeech && delay >= 0.25;
@@ -240,7 +208,6 @@ export function createLessonDirect(options: DirectOptions) {
   let attempt = '';
   let localDescription: { kind: 'offer' | 'answer', sdp: string } | null = null;
   let remoteDescription = false;
-  let redundantVoice = false;
   let pending: Promise<void> = Promise.resolve();
   let timer: ReturnType<typeof setInterval> | undefined;
   let started = 0;
@@ -375,7 +342,6 @@ export function createLessonDirect(options: DirectOptions) {
     attempt = '';
     localDescription = null;
     remoteDescription = false;
-    redundantVoice = false;
     pending = Promise.resolve();
     candidates.reset();
     received = new Set();
@@ -399,28 +365,24 @@ export function createLessonDirect(options: DirectOptions) {
     return connection.getTransceivers().find((t) => t.receiver.track.kind === kind)?.sender;
   }
 
-  async function prioritizeMicrophone(output: RTCRtpSender | undefined) {
-    if (!output?.track || output.track !== local.audio) return;
-    try {
-      const parameters = output.getParameters();
-      const encoding = parameters.encodings?.[0];
-      if (!encoding) return;
-      const priority = 'priority' in encoding && encoding.priority !== 'high';
-      const network = 'networkPriority' in encoding && encoding.networkPriority !== 'high';
-      if (!priority && !network) return;
-      if (priority) encoding.priority = 'high';
-      if (network) encoding.networkPriority = 'high';
-      await output.setParameters(parameters);
-    } catch { /* An optional browser setting must not block microphone publication. */ }
-  }
-
   async function applyTrack(connection: RTCPeerConnection, kind: Kind) {
     const output = sender(connection, kind);
     if (!output || output.track === local[kind]) return;
     await output.replaceTrack(local[kind]);
     if (connection !== pc) return;
     if (kind === 'video') await updateCameraBudget(connection, true);
-    else await prioritizeMicrophone(output);
+    if (kind === 'audio' && local.audio) {
+      // Some WebKit versions reject encoding priorities; ordinary audio publication still succeeds.
+      try {
+        const parameters = output.getParameters();
+        const encoding = parameters.encodings?.[0];
+        if (encoding && 'priority' in encoding && encoding.priority !== 'high') {
+          encoding.priority = 'high';
+          if ('networkPriority' in encoding) encoding.networkPriority = 'high';
+          await output.setParameters(parameters);
+        }
+      } catch { /* Browser uses its default voice priority. */ }
+    }
   }
 
   // Feedback from the viewer applies only to the camera sent to that viewer.
@@ -470,13 +432,11 @@ export function createLessonDirect(options: DirectOptions) {
   async function initDescription(connection: RTCPeerConnection, kind: 'offer' | 'answer') {
     await Promise.all(kinds.map((key) => applyTrack(connection, key)));
     if (pc !== connection) return;
-    preferRedundantOpus(connection);
     const description = kind === 'offer' ? await connection.createOffer() : await connection.createAnswer();
     if (pc !== connection) return;
     await connection.setLocalDescription(description);
     if (pc !== connection) return;
     localDescription = { kind, sdp: connection.localDescription!.sdp };
-    redundantVoice = prefersRedundantOpus(localDescription.sdp) && prefersRedundantOpus(connection.remoteDescription?.sdp);
     publishDescription();
   }
 
@@ -562,7 +522,7 @@ export function createLessonDirect(options: DirectOptions) {
       if (msg.kind === 'offer') {
         for (const transceiver of connection.getTransceivers()) transceiver.direction = 'sendrecv';
         await initDescription(connection, 'answer');
-      } else redundantVoice = prefersRedundantOpus(localDescription?.sdp) && prefersRedundantOpus(sdp);
+      }
       if (connection !== pc) return;
       const queued = waiting;
       waiting = [];
@@ -656,7 +616,7 @@ export function createLessonDirect(options: DirectOptions) {
         seen[kind] = true;
         const past = previousRows.get(row.id);
         if (past && past.ssrc === row.ssrc && interval) {
-          const measured = measure(row, past, interval / 1000, redundantVoice);
+          const measured = measure(row, past, interval / 1000);
           if (measured.cameraLoss) {
             lossyCameras.set(`${row.id}:${row.ssrc ?? ''}`, measured.cameraLoss);
           }
@@ -748,7 +708,7 @@ export function createLessonDirect(options: DirectOptions) {
     if (connection !== pc || fallbackRequested) return;
     const now = performance.now();
     const ice = connection.iceConnectionState;
-    if (options.setupCheckDiagnostics && !connectedEver) void sampleSetupChecks(connection, now - started, options.setupCheckIncoming);
+    if (options.setupCheckDiagnostics && !connectedEver) void sampleSetupChecks(connection, now - started);
     const transport = connection.connectionState;
     if (ice === 'failed' || transport === 'failed') {
       fallback('failed', { trigger: 'transport-failed' });
@@ -756,8 +716,6 @@ export function createLessonDirect(options: DirectOptions) {
     }
     const down = ice === 'disconnected' || transport === 'disconnected';
     if (!down && (transport === 'connected' || ((!transport || transport === 'new') && (ice === 'connected' || ice === 'completed')))) {
-      // Before negotiating, some senders have no writable encoding yet.
-      if (lastState !== 'connected') enqueue(connection, () => prioritizeMicrophone(sender(connection, 'audio')));
       state('connected');
       disconnectedAt = null;
       connectedEver = true;

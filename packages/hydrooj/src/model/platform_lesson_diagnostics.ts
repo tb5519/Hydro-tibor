@@ -42,9 +42,8 @@ function setupDetails(setup?: DirectSetupEvidence) {
     const details = [`建连经过 ${(setup.elapsedMs / 1000).toFixed(1)} 秒 · ${stages[setup.stage]}`,
         `本端${candidates[setup.localCandidates]} · 对端${candidates[setup.remoteCandidates]}`];
     if (setup.checks) {
-        const { atMs, measured, sent, answered, received } = setup.checks;
-        const incoming = received === undefined ? '' : `，${received} 条收到过对端发来的探测`;
-        details.push(`第 ${(atMs / 1000).toFixed(1)} 秒，本端有统计的 ${measured} 条候选路径中，${sent} 条发过探测，${answered} 条收到过应答${incoming}`);
+        const { atMs, measured, sent, answered } = setup.checks;
+        details.push(`第 ${(atMs / 1000).toFixed(1)} 秒，本端有统计的 ${measured} 条候选路径中，${sent} 条发过探测，${answered} 条收到过应答`);
     }
     return details;
 }
