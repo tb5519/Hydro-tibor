@@ -99,6 +99,9 @@
     {% if created %}
       <div class="domain-add-student__feedback" role="status"><span class="icon icon-check"></span>学员账号已创建并加入本课堂（UID {{ created }}）。</div>
     {% endif %}
+    {% if renamed %}
+      <div class="domain-add-student__feedback" role="status"><span class="icon icon-check" aria-hidden="true"></span>用户名已更新（UID {{ renamed }}）。</div>
+    {% endif %}
 
     {% if canCreateStudent %}
     {% if verifyBeforeCreate %}
@@ -133,6 +136,27 @@
         {{ _('Only existing normal student accounts can be added. This action does not change the student\'s default login domain.') }}
       {% endif %}
     </p>
+    {% if renameStudents.length %}
+    <form method="post" class="domain-add-student__form domain-add-student__create">
+      <h2>修改学员用户名</h2>
+      <input type="hidden" name="operation" value="rename_student">
+      <label class="domain-add-student__field">
+        <span>选择学员</span>
+        <select class="textbox" name="uid" required>
+          <option value="">请选择学员</option>
+          {% for student in renameStudents %}
+          <option value="{{ student.uid }}">{{ student.displayName }} · @{{ student.uname }} · UID {{ student.uid }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label class="domain-add-student__field">
+        <span>新用户名（登录账号）</span>
+        <input class="textbox" name="uname" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="domain-student-rename-note" required>
+      </label>
+      <button class="rounded primary button" type="submit">保存用户名</button>
+    </form>
+    <p class="domain-add-student__hint" id="domain-student-rename-note">保存后，学员用新用户名和原密码登录。</p>
+    {% endif %}
   </div>
 </div>
 {% endblock %}

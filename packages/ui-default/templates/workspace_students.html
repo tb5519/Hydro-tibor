@@ -31,6 +31,13 @@
   .workspace-students__level-form select { min-width: 4.6rem; border: 1px solid #dbe5f2; border-radius: 7px; padding: .35rem .5rem; color: #334155; background: #fff; font-size: .76rem; }
   .workspace-students__level-form button { margin: 0; padding: .4rem .6rem; border-color: #dbeafe; color: #2563eb; background: #eff6ff; font-size: .72rem; }
   .workspace-students__meta { margin: .2rem 0 0; color: #64748b; font-size: .77rem; }
+  .workspace-students__rename { margin: .5rem 0 0; color: #1d4ed8; font-size: .77rem; }
+  .workspace-students__rename summary { cursor: pointer; width: fit-content; font-weight: 700; }
+  .workspace-students__rename-form { display: flex; align-items: end; flex-wrap: wrap; gap: .4rem; margin: .45rem 0 .55rem; }
+  .workspace-students__rename-form label { flex: 1 1 10rem; min-width: 0; max-width: 17rem; color: #334155; }
+  .workspace-students__rename-form .textbox { margin: 0; }
+  .workspace-students__rename-form .button { margin: 0; white-space: nowrap; }
+  .workspace-students__rename-note { flex-basis: 100%; margin: 0; color: #64748b; }
   .workspace-students__domains { display: flex; flex-wrap: wrap; gap: .3rem; margin-top: .48rem; }
   .workspace-students__domain { padding: .18rem .43rem; border: 1px solid #dbe5f2; border-radius: 999px; color: #475569; background: #fff; font-size: .69rem; }
   .workspace-students__metrics { display: flex; gap: .45rem; }
@@ -77,6 +84,7 @@
     {% if created %}<div class="workspace-students__notice"><span class="icon icon-check"></span>{{ _('Student account created') }} · UID {{ created }}</div>{% endif %}
     {% if removed %}<div class="workspace-students__notice"><span class="icon icon-check"></span>{{ _('Student removed from workspace') }} · UID {{ removed }}</div>{% endif %}
     {% if updated %}<div class="workspace-students__notice"><span class="icon icon-check"></span>{{ _('学员等级已更新') }}</div>{% endif %}
+    {% if renamed %}<div class="workspace-students__notice" role="status"><span class="icon icon-check" aria-hidden="true"></span>{{ _('用户名已更新') }} · UID {{ renamed }}</div>{% endif %}
 
     <div class="workspace-students__layout">
       <section class="workspace-students__panel">
@@ -94,6 +102,22 @@
                 <div>
                   <p class="workspace-students__name">{{ item.displayName|default(item.account.uname)|default('UID ' + item.uid) }}<span class="workspace-students__level{% if item.studentLevel == 9 %} workspace-students__level--max{% endif %}">{% if item.studentLevel == 9 %}MAX{% else %}{{ item.studentLevel }} 级{% endif %}</span></p>
                   <p class="workspace-students__meta">@{{ item.account.uname|default(item.uid) }} · UID {{ item.uid }}{% if item.account.mail %} · {{ item.account.mail }}{% endif %}</p>
+                  {% if canManageStudents and item.canRename %}
+                    <details class="workspace-students__rename">
+                      <summary>{{ _('修改用户名') }}</summary>
+                      <form method="post" class="workspace-students__rename-form">
+                        <input type="hidden" name="operation" value="rename_student">
+                        <input type="hidden" name="uid" value="{{ item.uid }}">
+                        <input type="hidden" name="q" value="{{ q }}">
+                        <label class="workspace-students__field">
+                          <span>{{ _('用户名（登录账号）') }}</span>
+                          <input class="textbox" name="uname" value="{{ item.account.uname }}" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="workspace-student-rename-note-{{ item.uid }}" required>
+                        </label>
+                        <button class="rounded button" type="submit">{{ _('保存用户名') }}</button>
+                        <p class="workspace-students__rename-note" id="workspace-student-rename-note-{{ item.uid }}">{{ _('保存后，学员用新用户名和原密码登录。') }}</p>
+                      </form>
+                    </details>
+                  {% endif %}
                   <div class="workspace-students__domains">{% for name in item.domainNames %}<span class="workspace-students__domain">{{ name }}</span>{% endfor %}</div>
                   {% if canManageStudents %}
                     <form method="post" class="workspace-students__level-form">

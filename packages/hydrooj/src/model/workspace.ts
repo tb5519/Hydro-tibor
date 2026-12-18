@@ -302,6 +302,50 @@ class WorkspaceModel {
         return !!await WorkspaceModel.getStudentAdministrationDomain(actorUid, uid, { _id: 'system' }, true);
     }
 
+    /** Scope an account-level rename to ordinary students from the actor's roster. */
+    static async renameableStudents(workspaceId: string, uids: number[], classroomId?: string, includeSystem = false) {
+        const candidates = [...new Set(uids)].filter(uid => uid > 1 && !WorkspaceModel.isPlatformAdmin(uid));
+        if (!candidates.length) return new Set<number>();
+        const uid = { $in: candidates };
+        const [accounts, staff, registrations, ownedDomains, memberships] = await Promise.all([
+            collUser.find({ _id: uid }).project<{ _id: number; priv: number }>({ priv: 1 }).toArray(),
+            collMember.distinct('uid', { uid }),
+            collStudent.distinct('uid', { uid, $or: [
+                { workspaceId, status: 'disabled' },
+                { workspaceId: { $nin: [workspaceId, LEGACY_WORKSPACE_ID] }, status: 'active' },
+            ] }),
+            domain.coll.distinct('owner', { owner: uid }),
+            domain.collUser.find({ uid, join: true }).project<{
+                uid: number; domainId: string; role?: string; blockedByStudentManagement?: boolean;
+            }>({ uid: 1, domainId: 1, role: 1, blockedByStudentManagement: 1 }).toArray(),
+        ]);
+        const allowed = new Set(accounts
+            .filter(account => (account.priv & PRIV.PRIV_USER_PROFILE) && !(account.priv & ~PRIV.PRIV_DEFAULT))
+            .map(account => account._id));
+        for (const excludedUid of [...staff, ...registrations, ...ownedDomains]) allowed.delete(excludedUid);
+        if (!allowed.size) return allowed;
+        const classrooms = await domain.coll.find({ _id: { $in: [...new Set(memberships.map(item => item.domainId))] } })
+            .project<Pick<DomainDoc, '_id' | 'workspaceId' | 'roles'>>({ workspaceId: 1, roles: 1 }).toArray();
+        const classroomsById = new Map(classrooms.map(classroom => [classroom._id, classroom]));
+        const permitted = new Set<number>();
+        const legacyRoleFormBit = 1n << BigInt(DOMAIN_PERMISSION_PLACEHOLDER_INDEX);
+        for (const membership of memberships) {
+            const classroom = classroomsById.get(membership.domainId);
+            if (!classroom || !allowed.has(membership.uid)) continue;
+            const role = membership.role || 'default';
+            const permissions = BigInt(classroom.roles?.[role] ?? BUILTIN_ROLES[role] ?? 0);
+            const inWorkspace = WorkspaceModel.resolveDomainWorkspaceId(classroom) === workspaceId;
+            // Every account joins "system" when created. That technical membership alone grants no scoped rename access.
+            if ((permissions & ~(PERM.PERM_DEFAULT | legacyRoleFormBit)) || (!inWorkspace && classroom._id !== 'system')) {
+                allowed.delete(membership.uid);
+            } else if (inWorkspace && !membership.blockedByStudentManagement && (permissions & PERM.PERM_VIEW)
+                && (classroomId ? classroom._id === classroomId : includeSystem || classroom._id !== 'system')) {
+                permitted.add(membership.uid);
+            }
+        }
+        return new Set([...permitted].filter(uid => allowed.has(uid)));
+    }
+
     /** Both actions affect the whole account, including its permissions in other classrooms. */
     private static async getStudentAdministrationDomain(
         actorUid: number, uid: number, currentDomain: Pick<DomainDoc, '_id' | 'workspaceId'>, includeSystemRoster: boolean,

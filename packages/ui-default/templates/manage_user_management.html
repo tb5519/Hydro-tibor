@@ -27,7 +27,7 @@
         <div class="student-note-row" data-student-note-row>
           <a class="student-note{% if selectedStudent and selectedStudent.uid == student.uid %} is-selected{% endif %}" href="{{ url('manage_user_management', query={uid: student.uid, sort: sort, order: order}) }}" data-student-note data-student-uid="{{ student.uid }}" data-student-search-text="{{ student.searchText }}" data-student-domains="{{ student.domainIds|default([])|json }}" data-student-domain-names="{{ student.domainNames|json }}" data-student-quiz-enabled="{{ 'true' if student.dailyQuizEnabled else 'false' }}" aria-controls="student-detail-host" aria-expanded="{{ 'true' if selectedStudent and selectedStudent.uid == student.uid else 'false' }}">
             <img data-badge-avatar-uid="{{ student.uid }}" class="student-note__avatar" loading="lazy" src="{{ student.avatarUrl or avatarUrl(student.avatar|default('')) }}" alt="">
-            <div class="student-note__identity"><strong data-student-display-name>{{ student.displayName }}</strong><span>@{{ student.uname }} · UID {{ student.uid }}</span></div>
+            <div class="student-note__identity"><strong data-student-display-name>{{ student.displayName }}</strong><span data-student-roster-account>@{{ student.uname }} · UID {{ student.uid }}</span></div>
             <span class="student-note__level{% if student.studentLevel == 9 %} student-note__level--max{% endif %}">{% if student.studentLevel == 9 %}MAX{% else %}{{ student.studentLevel }} 级{% endif %}</span>
             <div class="student-note__summary"><span>{{ student.submitCount }} 次提交 <i>·</i> AC {{ student.acceptedCount }}</span><span class="student-note__quiz{% if student.dailyQuizEnabled %} is-enabled{% endif %}" data-student-quiz-badge>{{ '每日问答已开启' if student.dailyQuizEnabled else '每日问答未开启' }}</span><span class="student-account-badge" data-student-account-badge{% if not student.accountDisabled %} hidden{% endif %}>{% if student.accountDisabled %}账号已停用{% endif %}</span></div>
           </a>
@@ -42,7 +42,7 @@
                 <div class="student-management__editor-heading">
                   <div>
                     <h2>{{ selectedStudent.displayName }}</h2>
-                    <p>UID {{ selectedStudent.uid }} · @{{ selectedStudent.uname }}</p>
+                    <p data-student-editor-account data-student-username="{{ selectedStudent.uname }}">UID {{ selectedStudent.uid }} · @{{ selectedStudent.uname }}</p>
                   </div>
                   <img data-badge-avatar-uid="{{ selectedStudent.uid }}" class="student-management__editor-avatar" src="{{ avatarUrl(selectedStudent.avatar|default('')) }}" alt="{{ selectedStudent.displayName }}">
                 </div>
@@ -88,10 +88,13 @@
                       </button>
                     </div>
                   </div>
-                  <label>
-                    <span>{{ _('用户名') }}</span>
-                    <input class="textbox" name="uname" value="{{ selectedStudent.uname }}" autocomplete="username" required>
-                  </label>
+                  <div>
+                    <label>
+                      <span>{{ _('用户名（登录账号）') }}</span>
+                      <input class="textbox" name="uname" value="{{ selectedStudent.uname }}" autocomplete="off" autocapitalize="none" spellcheck="false"{% if canRenameSelectedUsername %} aria-describedby="student-username-hint" required{% else %} readonly{% endif %}>
+                    </label>
+                    {% if canRenameSelectedUsername %}<p class="student-management__level-hint" id="student-username-hint">{{ _('保存后，学员用新用户名和原密码登录。') }}</p>{% endif %}
+                  </div>
                   <label>
                     <span>{{ _('显示姓名') }}</span>
                     <input class="textbox" name="displayName" value="{{ selectedStudent.displayName }}" autocomplete="name" required>
@@ -173,7 +176,7 @@
                   <div class="student-management__wide student-management__form-actions">
                     <button class="rounded primary button" type="submit"><span class="icon icon-save"></span>{{ _('保存学员信息') }}</button>
                     <a class="rounded button" href="{{ url('manage_user_management', query={sort: sort, order: order}) }}" data-student-editor-cancel>{{ _('取消') }}</a>
-                    <span class="student-management__hint">{{ _('用户名必须保持唯一；邮箱如填写也必须唯一。显示姓名保存在选定的默认域中。') }}</span>
+                    <span class="student-management__hint">{{ _('邮箱如填写须保持唯一。显示姓名保存在选定的默认域中。') }}</span>
                   </div>
                 </form>
                 <div class="student-domain-dialog" data-student-domain-dialog data-student-name="{{ selectedStudent.displayName }}" data-student-joined-count="{{ selectedStudentJoinedDomainCount }}" role="dialog" aria-modal="true" aria-labelledby="student-domain-dialog-title" hidden>

@@ -374,7 +374,7 @@ export function bindStudentManagement(doc: Document) {
     const body = new win.FormData(form);
     if (isProfile && !languageChanged) body.delete('submissionLanguagePolicy');
     const savingLanguagePolicy = body.get('submissionLanguagePolicy');
-    const saving = snapshot(form);
+    const saving = [...new win.FormData(form).entries()];
     const buttons = all<HTMLButtonElement>('button[type="submit"]', form);
     const savedLabels = buttons.map((button) => button.textContent);
     pending.add(form);
@@ -385,7 +385,16 @@ export function bindStudentManagement(doc: Document) {
     feedback(errorSelector, '');
     try {
       const result = await post(body, isAdd);
-      baselines.set(form, saving);
+      const uname = isProfile && typeof result.uname === 'string' ? result.uname : undefined;
+      const rename = uname !== undefined && uname !== query<HTMLElement>('[data-student-editor-account]').dataset.studentUsername;
+      if (uname !== undefined) {
+        const input = query<HTMLInputElement>('[name="uname"]', form);
+        // Keep later edits if the teacher continued typing while this save was in flight.
+        if (input.value === body.get('uname')) input.value = uname;
+        const entry = saving.find(([key]) => key === 'uname');
+        if (entry) entry[1] = uname;
+      }
+      baselines.set(form, JSON.stringify(saving));
       if (typeof savingLanguagePolicy === 'string') submissionLanguage?.markSaved(savingLanguagePolicy);
       if (isAdd) {
         const destination = withViewState(result.url || result.redirect || win.location.href);
@@ -403,10 +412,24 @@ export function bindStudentManagement(doc: Document) {
           const uid = query<HTMLInputElement>('[name="uid"]', form).value;
           const note = all<HTMLElement>('[data-student-note]').find((item) => item.dataset.studentUid === uid);
           const name = `${body.get('displayName')}`;
-          if (note) query<HTMLElement>('[data-student-display-name]', note).textContent = name;
+          if (note) {
+            query<HTMLElement>('[data-student-display-name]', note).textContent = name;
+            if (uname !== undefined) {
+              query<HTMLElement>('[data-student-roster-account]', note).textContent = `@${uname} · UID ${uid}`;
+              note.dataset.studentSearchText = [
+                uid, name, uname, body.get('mail'), body.get('school'), body.get('studentId'), ...parseList(note.dataset.studentDomainNames),
+              ].filter(Boolean).join(' ').toLocaleLowerCase();
+              filterRoster(true);
+            }
+          }
           query<HTMLElement>('.student-management__editor-heading h2').textContent = name;
+          if (uname !== undefined) {
+            const identity = query<HTMLElement>('[data-student-editor-account]');
+            identity.textContent = `UID ${uid} · @${uname}`;
+            identity.dataset.studentUsername = uname;
+          }
         }
-        feedback(errorSelector, password ? '登录密码已重置。' : '学员信息已保存。');
+        feedback(errorSelector, password ? '登录密码已重置。' : rename ? '用户名已更新。学员可以用新用户名登录。' : '学员信息已保存。');
       }
     } catch (error) {
       feedback(errorSelector, typeof (error as Error)?.message === 'string' ? (error as Error).message : '保存失败，请重试。', true);

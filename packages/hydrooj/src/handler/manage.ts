@@ -15,6 +15,7 @@ import {
 import type { CppEditorMode } from '../interface';
 import { tryRedirectAsset } from '../lib/asset_delivery';
 import avatar from '../lib/avatar';
+import { checkStudentUsernameRequest } from '../lib/classroom_student';
 import { beijingDay, defaultPolicy, parsePolicy } from '../lib/daily_quiz';
 import { withDomainMembershipRemoval } from '../lib/domain_membership';
 import { isScratchDomain } from '../lib/domain_type';
@@ -889,6 +890,11 @@ class SystemUserManagementHandler extends SystemHandler {
         return workspace.canManageLegacyStudentAccount(this.user._id, uid);
     }
 
+    private async canRenameUsername(uid: number) {
+        return await this.canManageAccount(uid)
+            && (await workspace.renameableStudents(workspace.LEGACY_WORKSPACE_ID, [uid], undefined, true)).has(uid);
+    }
+
     async prepare() {
         this.checkPriv(PRIV.PRIV_ALL);
         this.response.addHeader('Cache-Control', 'private, no-store');
@@ -952,6 +958,7 @@ class SystemUserManagementHandler extends SystemHandler {
             : { domains: [], selectedDefaultDomain: '', joinedDomainCount: 0 };
         const selectedLanguageDoc = selectedStudent
             ? await user.coll.findOne({ _id: uid }, { projection: { submissionLanguagePolicy: 1 } }) : null;
+        const canManageSelectedAccount = !!selectedStudent && await this.canManageAccount(uid);
         this.response.template = 'manage_user_management.html';
         this.response.body = {
             verifyBeforeDetails,
@@ -964,7 +971,9 @@ class SystemUserManagementHandler extends SystemHandler {
             })) : roster,
             studentLevels: STUDENT_LEVELS,
             selectedStudent,
-            canManageSelectedAccount: !!selectedStudent && await this.canManageAccount(uid),
+            canManageSelectedAccount,
+            canRenameSelectedUsername: canManageSelectedAccount
+                && (await workspace.renameableStudents(workspace.LEGACY_WORKSPACE_ID, [uid], undefined, true)).has(uid),
             selectedStudentDomains: selectedStudentDomainState.domains,
             selectedStudentDefaultDomain: selectedStudentDomainState.selectedDefaultDomain,
             selectedStudentJoinedDomainCount: selectedStudentDomainState.joinedDomainCount,
@@ -1195,12 +1204,17 @@ class SystemUserManagementHandler extends SystemHandler {
         const normalizedStudentId = normalizeManagedStudentText(studentId, 'studentId');
         const effectiveMail = mail?.trim() || target.mail;
         const requestedDefaultDomain = normalizeManagedStudentText(defaultDomain, 'defaultDomain');
+        const renaming = uname !== target.uname;
+        if (renaming) {
+            checkStudentUsernameRequest(this);
+            if (!await this.canRenameUsername(uid)) throw new AccessDeniedError();
+        }
         // Validate before the membership lock or any account mutation. Recheck
         // membership under that lock in case a classroom was removed meanwhile.
         const languagePolicy = submissionLanguagePolicy === undefined ? undefined : parseStudentSubmissionLanguagePolicy(
             submissionLanguagePolicy, (await getManagedStudentDomains(uid, await getManagedDomains())).domains.map((item) => item.id), setting.langs,
         );
-        await withDomainMembershipRemoval([uid], [], async () => {
+        const savedUsername = await withDomainMembershipRemoval([uid], [], async () => {
             const domainState = await getManagedStudentDomains(uid, await getManagedDomains());
             if (languagePolicy) parseStudentSubmissionLanguagePolicy(languagePolicy, domainState.domains.map((item) => item.id), setting.langs);
             let savedLanguagePolicy = languagePolicy;
@@ -1218,15 +1232,9 @@ class SystemUserManagementHandler extends SystemHandler {
                 (item) => item.id.toLowerCase() === (requestedDefaultDomain || domainState.selectedDefaultDomain).toLowerCase(),
             )?.id;
             if (!selectedDefaultDomain) throw new ValidationError('defaultDomain');
-            const [sameNameUser, sameMailUser] = await Promise.all([
-                uname === target.uname ? null : user.getByUname(domainId, uname),
-                effectiveMail === target.mail ? null : user.getByEmail(domainId, effectiveMail),
-            ]);
-            if (sameNameUser && sameNameUser._id !== uid) throw new UserAlreadyExistError(uname);
+            const sameMailUser = effectiveMail === target.mail ? null : await user.getByEmail(domainId, effectiveMail);
             if (sameMailUser && sameMailUser._id !== uid) throw new UserAlreadyExistError(effectiveMail);
-            await user.setById(uid, {
-                uname,
-                unameLower: uname.toLowerCase(),
+            const fields = {
                 mail: effectiveMail,
                 mailLower: handleMailLower(effectiveMail),
                 school: normalizedSchool,
@@ -1235,12 +1243,26 @@ class SystemUserManagementHandler extends SystemHandler {
                 cppEditorMode,
                 studentLevel: studentLevel ?? target.studentLevel,
                 ...(savedLanguagePolicy ? { submissionLanguagePolicy: savedLanguagePolicy } : {}),
-            });
+            };
+            let updated;
+            if (renaming) {
+                if (!await this.canRenameUsername(uid)) throw new AccessDeniedError();
+                const current = await user.coll.findOne({ _id: uid }, { projection: { uname: 1 } });
+                if (!current) throw new UserNotFoundError(uid);
+                updated = await user.renameStudent(uid, uname, fields);
+                if (current.uname !== uname) await oplog.log(this, 'student.renameUsername', {
+                    workspaceId: workspace.LEGACY_WORKSPACE_ID, uid, previousUname: current.uname, uname,
+                });
+            } else {
+                updated = await user.setById(uid, fields);
+                if (!updated) throw new UserNotFoundError(uid);
+            }
             await domain.updateUserInDomain(selectedDefaultDomain, uid, {
                 $set: { displayName: normalizedDisplayName },
             });
+            return updated.uname;
         }, 'defaultDomain');
-        this.response.body = { saved: true, uid };
+        this.response.body = { saved: true, uid, uname: savedUsername };
         this.response.redirect = this.url('manage_user_management', { query: { uid, saved: 1, sort, order } });
     }
 }

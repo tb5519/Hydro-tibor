@@ -17,7 +17,7 @@ import avatar from '../lib/avatar';
 import {
     BACKGROUND_VIDEO_MAX_SIZE, deleteBackgroundVideo, isBackgroundVideoPath, storeBackgroundVideo,
 } from '../lib/background_video';
-import { createClassroomStudent } from '../lib/classroom_student';
+import { createClassroomStudent, hasStudentUsernameSession, renameClassroomStudent } from '../lib/classroom_student';
 import {
     createDomainAvatarTarget, DOMAIN_AVATAR_MAX_SIZE, domainAvatarPath, isOwnedDomainAvatarPath, normalizeDomainAvatar,
 } from '../lib/domain_avatar';
@@ -897,17 +897,39 @@ class DomainAddStudentHandler extends ManageHandler {
     @param('added', Types.Int, true)
     @param('created', Types.Int, true)
     @param('create', Types.Boolean, true)
-    async get(domainId: string, added = 0, created = 0, create = false) {
+    @param('renamed', Types.Int, true)
+    async get(domainId: string, added = 0, created = 0, create = false, renamed = 0) {
         const verifyBeforeCreate = this.needsCreateVerification();
         if (create && verifyBeforeCreate && this.verifiedCreateForm() !== true) {
             this.session.sudoArgs.redirect = this.url('domain_add_student', { query: { create: 1 } });
             return;
         }
+        const canCreateStudent = await workspace.canCreateStudentInDomain(this.user._id, this.domain);
+        const renameStudents = [];
+        if (canCreateStudent && hasStudentUsernameSession(this)) {
+            const joined = await domain.collUser.find({
+                domainId, join: true, uid: { $gt: 1, $ne: this.user._id }, blockedByStudentManagement: { $ne: true },
+            }).project<{ uid: number; displayName?: string }>({ uid: 1, displayName: 1 }).toArray();
+            const names = new Map(joined.map(item => [item.uid, item.displayName]));
+            const eligible = await workspace.renameableStudents(workspace.resolveDomainWorkspaceId(this.domain), [...names.keys()], domainId);
+            if (eligible.size) {
+                const accounts = await user.getMulti({ _id: { $in: [...eligible] } }, ['_id', 'uname']).sort({ unameLower: 1 }).toArray();
+                renameStudents.push(...accounts.map(({ _id: uid, uname }) => ({ uid, uname, displayName: names.get(uid) || uname })));
+            }
+        }
         this.response.template = 'domain_add_student.html';
         this.response.body = {
-            domain: this.domain, added, created, verifyBeforeCreate,
-            canCreateStudent: await workspace.canCreateStudentInDomain(this.user._id, this.domain),
+            domain: this.domain, added, created, renamed, verifyBeforeCreate, canCreateStudent, renameStudents,
         };
+    }
+
+    @param('uid', Types.PositiveInt)
+    @param('uname', Types.Username)
+    async postRenameStudent(domainId: string, uid: number, uname: string) {
+        if (!await workspace.canCreateStudentInDomain(this.user._id, this.domain)) throw new ForbiddenError();
+        await renameClassroomStudent(this, workspace.resolveDomainWorkspaceId(this.domain), uid, uname, domainId);
+        this.response.body = { saved: true, uid, uname };
+        this.response.redirect = this.url('domain_add_student', { query: { renamed: uid } });
     }
 
     @param('uname', Types.Username)

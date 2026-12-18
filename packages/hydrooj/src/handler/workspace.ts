@@ -3,7 +3,7 @@ import {
     DomainAlreadyExistsError, ForbiddenError, NotFoundError, UserNotFoundError, ValidationError,
 } from '../error';
 import type { WorkspaceDoc, WorkspaceMemberDoc, WorkspaceRole } from '../interface';
-import { createClassroomStudent } from '../lib/classroom_student';
+import { createClassroomStudent, hasStudentUsernameSession, renameClassroomStudent } from '../lib/classroom_student';
 import { teacherManagedDomains } from '../lib/teacher_domains';
 import { withDomainMembershipRemoval } from '../lib/domain_membership';
 import { DOMAIN_TYPES, DomainType } from '../lib/domain_type';
@@ -495,7 +495,8 @@ class WorkspaceStudentsHandler extends WorkspaceScopedHandler {
     @param('created', Types.Int, true)
     @param('removed', Types.Int, true)
     @param('updated', Types.Int, true)
-    async get(domainId: string, q = '', added = 0, created = 0, removed = 0, updated = 0) {
+    @param('renamed', Types.Int, true)
+    async get(domainId: string, q = '', added = 0, created = 0, removed = 0, updated = 0, renamed = 0) {
         const domains = await workspace.getDomains(this.workspaceDoc._id);
         const domainIds = domains.map((item) => item._id);
         const memberships = domainIds.length
@@ -539,13 +540,17 @@ class WorkspaceStudentsHandler extends WorkspaceScopedHandler {
         ].some((value) => `${value || ''}`.toLocaleLowerCase().includes(query)))
             .sort((a, b) => b.submitCount - a.submitCount || a.uid - b.uid)
             .slice(0, 300);
+        const canManageStudents = this.canManageStudents();
+        const renameable = canManageStudents && hasStudentUsernameSession(this)
+            ? await workspace.renameableStudents(this.workspaceDoc._id, students.map(item => item.uid).filter(uid => uid !== this.user._id))
+            : new Set<number>();
         this.response.template = 'workspace_students.html';
         this.response.body = {
             workspace: this.workspaceDoc,
             domains,
-            students,
+            students: students.map(item => ({ ...item, canRename: renameable.has(item.uid) })),
             studentLevels: STUDENT_LEVELS,
-            canManageStudents: this.canManageStudents(),
+            canManageStudents,
             canManageMembers: this.canManageMembers(),
             platformAdminMode: workspace.isPlatformAdmin(this.user._id),
             q,
@@ -553,7 +558,20 @@ class WorkspaceStudentsHandler extends WorkspaceScopedHandler {
             created,
             removed,
             updated,
+            renamed,
         };
+    }
+
+    @post('uid', Types.PositiveInt)
+    @post('uname', Types.Username)
+    @post('q', Types.Content, true)
+    async postRenameStudent(domainId: string, uid: number, uname: string, q = '') {
+        if (!this.canManageStudents()) throw new ForbiddenError();
+        const previousUname = await renameClassroomStudent(this, this.workspaceDoc._id, uid, uname);
+        const filter = q.trim().toLocaleLowerCase();
+        const nextQuery = filter && previousUname.toLocaleLowerCase().includes(filter) && !uname.toLocaleLowerCase().includes(filter) ? String(uid) : q;
+        this.response.body = { saved: true, uid, uname };
+        this.response.redirect = this.url('workspace_students', { workspaceCode: this.workspaceDoc.code, query: { q: nextQuery, renamed: uid } });
     }
 
     @post('uid', Types.Int)

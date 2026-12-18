@@ -71,11 +71,52 @@ describe('student management workspace', () => {
 
     it('renders a previously disabled learner and omits controls for protected accounts', (t) => {
         const disabled = { ...students[0], accountDisabled: true };
-        const { $ } = harness(t, { students: [disabled], selectedStudent: disabled, canManageSelectedAccount: false });
+        const { $ } = harness(t, { students: [disabled], selectedStudent: disabled, canManageSelectedAccount: false, canRenameSelectedUsername: false });
         assert.match($('[data-student-account-status]').textContent, /已停用/);
         assert.equal($('[data-student-account-badge]').hidden, false);
         assert.equal($('[data-student-account-toggle]'), null);
+        assert.equal($('[data-student-profile-form] [name="uname"]').readOnly, true);
         assert.match($('.student-account').textContent, /当前身份只能查看此账号的登录状态/);
+    });
+
+    it('shows a rejected username and refreshes only the saved identity when the rename succeeds', async (t) => {
+        const student = { ...students[0], displayName: '小李', searchText: '44 小李 leo' };
+        const { dom, $, change, submit } = harness(t, { students: [student, students[1]], selectedStudent: student });
+        const form = '[data-student-profile-form]';
+        const username = `${form} [name="uname"]`;
+        const feedback = $('[data-student-feedback]');
+        const row = $('[data-student-note][data-student-uid="44"]');
+        assert.equal($(username).readOnly, false);
+        let finish;
+        dom.window.fetch = (url, options) => {
+            assert.equal(options.body.get('operation'), 'edit_student');
+            assert.equal(options.body.get('uid'), '44');
+            return new Promise((resolve) => { finish = resolve; });
+        };
+        change(username, 'amy');
+        submit(form);
+        finish({ ok: false, json: async () => ({ message: '用户名已存在' }) });
+        await settle();
+        assert.equal($(username).value, 'amy');
+        assert.match(feedback.textContent, /用户名已存在/);
+        assert.match(row.textContent, /@leo/);
+
+        change(username, 'ＬｅｏＮｅｗ');
+        submit(form);
+        change(username, 'later-edit');
+        finish({ ok: true, json: async () => ({ saved: true, uid: 44, uname: 'LeoNew' }) });
+        await settle();
+        assert.equal($(username).value, 'later-edit');
+        assert.equal($('[data-student-editor-account]').textContent, 'UID 44 · @LeoNew');
+        assert.equal(row.querySelector('[data-student-roster-account]').textContent, '@LeoNew · UID 44');
+        assert.equal(row.querySelector('[data-student-display-name]').textContent, '小李');
+        assert.match(feedback.textContent, /用户名已更新/);
+        change('[data-student-search]', 'leonew');
+        assert.equal(row.parentElement.hidden, false);
+        assert.equal($('[data-student-note][data-student-uid="45"]').parentElement.hidden, true);
+        const event = new dom.window.Event('beforeunload', { cancelable: true });
+        dom.window.dispatchEvent(event);
+        assert.equal(event.defaultPrevented, true);
     });
 
     it('renders inert account controls before the page binds', () => {

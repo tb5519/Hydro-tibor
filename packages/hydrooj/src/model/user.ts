@@ -47,8 +47,8 @@ export function deleteUserCache(udoc: { _id: number, uname: string, mail: string
         for (const key of [...cache.keys()].filter((i) => i.endsWith(`/${udoc}`))) cache.delete(key);
         return true;
     }
-    const id = [`id/${udoc._id.toString()}`, `name/${udoc.uname.toLowerCase()}`, `mail/${udoc.mail.toLowerCase()}`];
-    for (const key of [...cache.keys()].filter((k) => id.includes(`${k.split('/')[0]}/${k.split('/')[1]}`))) {
+    const id = [`id/${udoc._id.toString()}`, `name/${udoc.uname.trim().toLowerCase()}`, `mail/${udoc.mail.toLowerCase()}`];
+    for (const key of [...cache.keys()].filter((k) => id.includes(k.slice(0, k.lastIndexOf('/'))))) {
         cache.delete(key);
     }
     return true;
@@ -341,11 +341,9 @@ class UserModel {
         if ($push && Object.keys($push).length) op.$push = $push;
         if (op.$set?.loginip) op.$addToSet = { ip: op.$set.loginip };
         const keys = new Set(Object.values(op).flatMap((i) => Object.keys(i)));
-        if (keys.has('mailLower') || keys.has('unameLower')) {
-            const udoc = await coll.findOne({ _id: uid });
-            deleteUserCache(udoc);
-        }
+        const previous = keys.has('mailLower') || keys.has('unameLower') ? await coll.findOne({ _id: uid }) : null;
         const res = await coll.findOneAndUpdate({ _id: uid }, op, { returnDocument: 'after' });
+        if (previous?.uname !== res?.uname || previous?.mail !== res?.mail) deleteUserCache(previous);
         deleteUserCache(res);
         return res;
     }
@@ -353,6 +351,25 @@ class UserModel {
     @ArgMethod
     static setUname(uid: number, uname: string) {
         return UserModel.setById(uid, { uname, unameLower: uname.trim().toLowerCase() });
+    }
+
+    static async renameStudent(uid: number, uname: string, fields?: Partial<Udoc>) {
+        const unameLower = uname.trim().toLowerCase();
+        const [account, virtual, email] = await Promise.all([
+            coll.findOne({ unameLower, _id: { $ne: uid } }, { projection: { _id: 1 } }),
+            collV.findOne({ unameLower }, { projection: { _id: 1 } }),
+            uname.includes('@') ? coll.findOne({ mailLower: handleMailLower(uname), _id: { $ne: uid } }, { projection: { _id: 1 } }) : null,
+        ]);
+        if (account || virtual || email) throw new UserAlreadyExistError(uname);
+        try {
+            const updated = await UserModel.setById(uid, { ...fields, uname, unameLower });
+            if (!updated) throw new UserNotFoundError(uid);
+            return updated;
+        } catch (error) {
+            if (error?.code === 11000 && error.keyPattern?.unameLower) throw new UserAlreadyExistError(uname);
+            if (error?.code === 11000 && error.keyPattern?.mailLower && fields?.mail) throw new UserAlreadyExistError(fields.mail);
+            throw error;
+        }
     }
 
     @ArgMethod
