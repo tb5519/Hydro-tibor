@@ -2,19 +2,24 @@ const assert = require('node:assert/strict');
 const { once } = require('node:events');
 const { createServer } = require('node:http');
 
-module.exports = async function checkStudentCalendar({ anonymous, pupil, otherStudent, pupilId, otherPupilId, secret }) {
+module.exports = async function checkStudentCalendar({ anonymous, teacher, teacherId, pupil, otherStudent, pupilId, otherPupilId, secret }) {
     const path = '/classflow/my-schedule';
     const month = '2030-01';
     const empty = { available: false, month, timeZone: 'Asia/Shanghai', nextLesson: null, lessons: [] };
     const event = { startAt: '2030-01-09T02:00:00Z', endAt: '2030-01-09T03:00:00Z', title: '小组课' };
     const received = [];
     let unavailable = false;
+    let scheduledDuration = 130;
     const upstream = createServer(async (req, res) => {
         let serialized = '';
         for await (const chunk of req) serialized += chunk;
         const body = JSON.parse(serialized);
         received.push({ method: req.method, path: req.url, body, signed: req.headers.authorization === `Bearer ${secret}` });
         res.writeHead(unavailable ? 503 : 200, { 'Content-Type': 'application/json' });
+        if (req.url === '/onebyone/internal/next-student-lesson-duration') {
+            res.end(JSON.stringify({ durationMinutes: scheduledDuration, privateNote: 'do not return' }));
+            return;
+        }
         const result = body.uid === pupilId ? { ...empty, available: true,
             nextLesson: { ...event, internalMemo: 'private' },
             lessons: [{ ...event, status: 'scheduled', classmates: ['private'] }] } : empty;
@@ -61,6 +66,28 @@ module.exports = async function checkStudentCalendar({ anonymous, pupil, otherSt
         assert.match(offline.headers['cache-control'], /no-store/);
         assert.equal(offline.body.error, 'calendar_unavailable');
         console.log('PASS authenticated learners get only their own calendar, private fields removed, month validation and retryable service outage');
+
+        const durationPath = '/d/class-a/lesson';
+        const query = { studentUid: pupilId };
+        const beforeAuthorization = received.length;
+        assert.equal((await pupil.get(durationPath).query(query)).status, 403);
+        assert.equal((await teacher.get(durationPath).query({ studentUid: otherPupilId })).status, 403);
+        assert.equal((await teacher.get(durationPath).query({ studentUid: 'wrong' })).status, 400);
+        assert.equal(received.length, beforeAuthorization);
+
+        assert.deepEqual((await teacher.get(durationPath).query(query)).body, { durationMinutes: null });
+        unavailable = false;
+        const duration = await teacher.get(durationPath).query(query);
+        assert.equal(duration.status, 200);
+        assert.match(duration.headers['cache-control'], /private, no-store/);
+        assert.deepEqual(duration.body, { durationMinutes: 130 });
+        assert.deepEqual(received.at(-1), { method: 'POST', path: '/onebyone/internal/next-student-lesson-duration',
+            body: { sub: String(teacherId), uid: pupilId }, signed: true });
+        for (const value of [null, '90', 0, 1441]) {
+            scheduledDuration = value;
+            assert.deepEqual((await teacher.get(durationPath).query(query)).body, { durationMinutes: null });
+        }
+        console.log('PASS classroom suggestions use the authorized teacher and learner, return only a valid duration, and fall back when unavailable');
     } finally {
         if (previous === undefined) delete process.env.CLASSFLOW_INTERNAL_ORIGIN;
         else process.env.CLASSFLOW_INTERNAL_ORIGIN = previous;

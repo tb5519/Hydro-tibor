@@ -40,6 +40,8 @@ export function beijingDateTime(timestamp: number) {
   return new Date(timestamp + 8 * 3600000).toISOString().slice(0, 16);
 }
 const overtimeMs = 15 * 60_000;
+const defaultDurationMinutes = 60;
+const maxDurationMinutes = 24 * 60;
 export function lessonIsDue(lesson: Lesson, timestamp: number) {
   return ['scheduled', 'active'].includes(lesson.status) && +new Date(lesson.startAt) <= timestamp
     && +new Date(lesson.endAt) + (lesson.status === 'active' ? overtimeMs : 0) > timestamp;
@@ -111,6 +113,9 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
   let skew = 0;
   let selection = 0;
   let booking = false;
+  let durationLookup: AbortController | undefined;
+  let durationEdited = false;
+  let suggestedDuration = false;
   let reminderLesson: Lesson | null = null;
   let contentDocument = document;
   let contentRelease: (() => void) | undefined;
@@ -164,11 +169,13 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
   const titleLabel = el('label', 'lesson-field'); titleLabel.append(el('span', '', '课程名称'));
   const lessonTitle = el('input'); lessonTitle.type = 'text'; lessonTitle.maxLength = 80; lessonTitle.placeholder = '例如：Python 一对一'; titleLabel.append(lessonTitle);
   const durationLabel = el('label', 'lesson-field'); durationLabel.append(el('span', '', '时长（分钟）'));
-  const duration = el('input'); duration.type = 'number'; duration.min = '15'; duration.max = '240'; duration.step = '15'; duration.value = '60';
+  const duration = el('input'); duration.type = 'number'; duration.min = '1'; duration.max = String(maxDurationMinutes);
+  duration.step = '1'; duration.required = true; duration.value = String(defaultDurationMinutes);
   duration.setAttribute('aria-label', '课程时长（分钟）'); durationLabel.append(duration); fields.append(titleLabel, durationLabel);
   const formError = el('p', 'lesson-error'); formError.hidden = true; formError.setAttribute('role', 'alert');
   const foot = el('footer', 'lesson-picker__footer');
   const hint = el('span', '', '学员点击邀请后进入课堂');
+  hint.setAttribute('role', 'status');
   const submit = button('邀请并开始上课', 'lesson-button is-primary', () => { void create(); }); submit.dataset.lessonCreate = '';
   foot.append(hint, submit); form.append(searchLabel, roster, selectionText, dateLabel, fields, formError, foot);
   const scheduled = el('section', 'lesson-picker__scheduled'); scheduled.append(el('h3', '', '已安排的课程'));
@@ -310,9 +317,9 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
         : navigationReason(form.getAttribute('action') || '', form.ownerDocument.baseURI);
     if (reason && !confirmNavigation(reason, false)) { event.preventDefault(); event.stopImmediatePropagation(); }
   }
-  async function api(body?: any, apiUrl = config.apiUrl, ownerTabId = tabId) {
-    const abort = new AbortController(); fetches.add(abort);
-    const timeout = window.setTimeout(() => abort.abort(), 15000);
+  async function api(body?: any, apiUrl = config.apiUrl, ownerTabId = tabId, { abort = new AbortController(), timeoutMs = 15000 } = {}) {
+    fetches.add(abort);
+    const timeout = window.setTimeout(() => abort.abort(), timeoutMs);
     try {
       const response = await request(apiUrl, { method: body ? 'POST' : 'GET', credentials: 'same-origin',
         headers: { Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}) },
@@ -428,12 +435,56 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
         || (a.status === 'active' ? +new Date(b.startAt) - +new Date(a.startAt) : +new Date(a.startAt) - +new Date(b.startAt)));
   }
   function setBooking(value: boolean) {
+    const modeChanged = booking !== value;
     booking = value;
     immediate.classList.toggle('is-selected', !value); reserve.classList.toggle('is-selected', value);
     immediate.setAttribute('aria-pressed', String(!value)); reserve.setAttribute('aria-pressed', String(value));
     dateLabel.hidden = !value; date.required = value;
     submit.textContent = value ? '确认预约' : '邀请并开始上课';
-    hint.textContent = value ? '到时提醒学员点击上课' : '学员点击邀请后进入课堂';
+    if (modeChanged && !durationEdited) resetDuration();
+    else renderCreateState();
+  }
+  function renderCreateState() {
+    submit.disabled = busy || !selection || !!active || !!durationLookup;
+    hint.textContent = durationLookup ? '正在读取下节课时长，也可直接填写'
+      : suggestedDuration ? '已填入课表中的下节课时长，可修改'
+        : booking ? '到时提醒学员点击上课' : '学员点击邀请后进入课堂';
+  }
+  function cancelDurationLookup() {
+    const pending = durationLookup;
+    durationLookup = undefined;
+    pending?.abort();
+  }
+  function resetDuration() {
+    cancelDurationLookup();
+    duration.value = String(defaultDurationMinutes);
+    durationEdited = false;
+    suggestedDuration = false;
+    if (dialog.open && !booking && selection && !busy && !active) {
+      const path = safeRoute(config.apiUrl, 'lesson');
+      if (path) {
+        durationLookup = new AbortController();
+        void loadDuration(`${path}?studentUid=${selection}`, durationLookup);
+      }
+    }
+    renderCreateState();
+  }
+  async function loadDuration(url: string, abort: AbortController) {
+    try {
+      const result = await api(undefined, url, undefined, { abort, timeoutMs: 3500 });
+      if (durationLookup !== abort || !dialog.open || disposed) return;
+      const minutes = result.durationMinutes;
+      if (Number.isSafeInteger(minutes) && minutes >= 1 && minutes <= maxDurationMinutes) {
+        duration.value = String(minutes);
+        suggestedDuration = true;
+      }
+    } catch { /* Keep the editable default when the calendar is unavailable. */ }
+    finally {
+      if (durationLookup === abort) {
+        durationLookup = undefined;
+        renderCreateState();
+      }
+    }
   }
   function renderRoster() {
     const q = search.value.trim().toLocaleLowerCase();
@@ -442,7 +493,11 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
     roster.replaceChildren();
     for (const student of items) {
       const row = button('', `lesson-student${selection === student.uid ? ' is-selected' : ''}`, () => {
-        if (busy) return; selection = student.uid; renderRoster();
+        if (busy || selection === student.uid) return;
+        const needsDefault = !booking && (selection || !durationEdited);
+        selection = student.uid;
+        if (needsDefault) resetDuration();
+        renderRoster();
       });
       row.setAttribute('aria-pressed', String(selection === student.uid)); row.dataset.lessonStudent = String(student.uid);
       row.disabled = busy;
@@ -452,7 +507,7 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
     }
     if (!items.length) roster.append(el('p', 'lesson-empty', q ? '没有找到这位学员' : '暂无可安排的学员'));
     selectionText.textContent = students.find(student => student.uid === selection)?.name ? `已选择 ${students.find(student => student.uid === selection)!.name}` : '请选择一位学员';
-    submit.disabled = busy || !selection || !!active;
+    renderCreateState();
   }
   function lessonEntry(lesson: Lesson, doc = document) {
     const row = doc.createElement('div'); row.className = 'lesson-schedule-item';
@@ -953,16 +1008,17 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
     }
   }
   async function create() {
-    if (busy || active || !selection || disposed) return;
+    if (busy || active || !selection || disposed || durationLookup) return;
     if (readHint()?.pending) { showMessage('正在同步上次离开课堂的操作，网络恢复后可继续。'); return; }
     formError.hidden = true;
     let startAt: string | undefined;
+    const durationMinutes = duration.valueAsNumber;
     try {
       if (booking) {
         startAt = lessonStartIso(date.value);
         if (+new Date(startAt) <= timestamp()) throw new Error('请选择将来的上课时间。');
       }
-      if (!duration.checkValidity() || !Number.isInteger(Number(duration.value))) throw new Error('请选择 15～240 分钟的课程时长。');
+      if (!duration.checkValidity() || !Number.isInteger(durationMinutes)) throw new Error(`请输入 1～${maxDurationMinutes} 分钟的整数时长。`);
     } catch (cause) { formError.textContent = errorText(cause); formError.hidden = false; return; }
     dataRevision++;
     recoveryPaused = false;
@@ -972,7 +1028,7 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
     let transferred = false;
     try {
       const result = await api({ operation: 'create', studentUid: selection, ...(startAt ? { startAt } : {}),
-        durationMinutes: Number(duration.value), title: lessonTitle.value.trim() || '一对一课堂' });
+        durationMinutes, title: lessonTitle.value.trim() || '一对一课堂' });
       if (disposed || generation !== version || !result.lesson) return;
       replaceLesson(result.lesson);
       if (booking) { dialog.close(); showMessage(`已预约 ${timeText(result.lesson.startAt)}，到时提醒学员上课。`); }
@@ -1054,7 +1110,10 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
     if (reminder.open) reminder.close();
     formError.hidden = true; date.value ||= beijingDateTime(Math.ceil((timestamp() + 30 * 60000) / 900000) * 900000);
     date.min = beijingDateTime(timestamp() + 60000);
-    if (!dialog.open) dialog.showModal();
+    if (!dialog.open) {
+      dialog.showModal();
+      if (!booking) resetDuration();
+    }
     void refresh();
     if (active?.teacherUid === config.uid) (currentMode === 'assist' ? assistMode : broadcastMode).focus();
     else search.focus();
@@ -1085,6 +1144,7 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
     if (disposed || active || busy || joining || (config.apiUrl === pageConfig.apiUrl
       && config.socketUrl === pageConfig.socketUrl && config.canTeach === pageConfig.canTeach)) return;
     config = { ...pageConfig }; scopeGeneration++; selection = 0; lessons = []; history = []; historyHasMore = false; students = []; skew = 0;
+    resetDuration();
     reminderLesson = null;
     if (reminder.open) reminder.close();
     renderRoster(); renderSchedules(); updateReminder(); void refresh();
@@ -1102,9 +1162,13 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
     event.preventDefault(); (event as BeforeUnloadEvent).returnValue = '';
   });
   on(search, 'input', renderRoster);
+  on(duration, 'input', () => {
+    cancelDurationLookup(); durationEdited = true; suggestedDuration = false; formError.hidden = true; renderCreateState();
+  });
   on(form, 'submit', event => { event.preventDefault(); void create(); });
   on(reminder, 'cancel', event => { event.preventDefault(); snooze(); });
   on(dialog, 'cancel', event => { if (busy) event.preventDefault(); });
+  on(dialog, 'close', () => { if (!dialog.open) cancelDurationLookup(); });
   on(window, 'onebyone:page-change', event => {
     const detail = (event as CustomEvent).detail;
     const shell = (window as any).__onebyonePlatformShell;

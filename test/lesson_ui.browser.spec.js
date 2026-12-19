@@ -89,11 +89,22 @@ async function fixture(t, options = {}) {
           window.resumeIntent=${JSON.stringify(options.resumeLessonId || null)};window.failFinish=false;window.failResume=false;
           window.pageDomain=location.pathname.match(/^\\/d\\/([^/]+)/)?.[1]||'C0001';
           window.students=[{uid:5,name:'橙子',online:true},{uid:7,name:'睿睿',online:false}];
+          window.pendingDurations={};
+          window.releaseDuration=async(uid,durationMinutes,status=200)=>{
+            pendingDurations[uid](new Response(JSON.stringify({durationMinutes}),{status}));
+            await new Promise(resolve=>setTimeout(resolve,0));
+          };
           window.media={preparePlayback(){},discardPreparedPlayback(){},prepareDesktop(){const reservation={id:desktopReservations.length+1,cancelled:false};desktopReservations.push(reservation);desktopEvents.push('prepare');return reservation},cancelDesktop(reservation){reservation.cancelled=true;desktopEvents.push('cancel')},start(lesson,reservation){mediaStarts++;window.startedLesson=lesson._id;window.startedReservation=reservation;desktopEvents.push('start');return Promise.resolve()},receive(message){mediaReceives.push(message)},setConnected(value){mediaConnections.push(value)},stop(){mediaStops++},dispose(){mediaStops++}};
           window.dispatchShare=(type,detail)=>window.dispatchEvent(new CustomEvent(type,{detail}));
           for(const type of ['onebyone:lesson-share-start','onebyone:lesson-share-stop'])window.addEventListener(type,event=>shareEvents.push({type,detail:event.detail}));
           window.fakeFetch=async(url,init)=>{
             const body=init.body?JSON.parse(init.body):null;requests.push({url,body});
+            const requestedStudent=new URL(url,location.href).searchParams.get('studentUid');
+            if(!body&&requestedStudent){
+              if(${!!options.holdDuration})return new Promise(resolve=>{pendingDurations[requestedStudent]=resolve});
+              const durations=${JSON.stringify(options.studentDurations || {})};
+              return new Response(JSON.stringify({durationMinutes:durations[requestedStudent]??null}));
+            }
             if(url.endsWith('/lesson/inbox'))return new Response(JSON.stringify({uid,lessons:rows.filter(row=>[row.teacherUid,row.studentUid].includes(uid)&&['scheduled','active'].includes(row.status)).map(row=>({...row,apiUrl:'/d/'+row.domainId+'/lesson',socketUrl:'/d/'+row.domainId+'/lesson/conn',canTeach:row.teacherUid===uid})),serverNow:new Date(fakeNow).toISOString()}));
             if(body){
               if(url.endsWith('/lesson/resume')){
@@ -153,22 +164,94 @@ it('booking an offline learner uses Beijing time on a device in another timezone
     await page.getByRole('button', { name: '预约上课', exact: true }).click();
     await page.getByRole('searchbox', { name: '搜索上课学员' }).fill('7');
     await page.locator('[data-lesson-student="7"]').click();
-    await page.getByLabel('上课时间（北京时间）').fill('2026-11-16T19:30');
+    await page.getByLabel('上课时间（北京时间）').fill('2026-11-16T19:37');
+    await page.getByLabel('课程时长（分钟）').fill('130');
     await page.getByPlaceholder('例如：Python 一对一').fill('C++ 递归课');
     await page.getByRole('button', { name: '确认预约', exact: true }).click();
     await page.waitForFunction(() => requests.some(x => x.body?.operation === 'create'));
     const request = await page.evaluate(() => requests.find(x => x.body?.operation === 'create'));
     assert.equal(request.body.studentUid, 7);
-    assert.equal(request.body.startAt, '2026-11-16T11:30:00.000Z');
-    assert.equal(request.body.durationMinutes, 60);
+    assert.equal(request.body.startAt, '2026-11-16T11:37:00.000Z');
+    assert.equal(request.body.durationMinutes, 130);
+    assert.equal(await page.evaluate(() => requests.some(x => new URL(x.url, location.href).searchParams.has('studentUid'))), false);
     assert.match(request.body.tabId, /^[a-f0-9]{32}$/);
     assert.equal(await page.evaluate(() => mediaStarts), 0);
     assert.equal(await page.evaluate(() => desktopReservations.length), 0);
     await page.waitForSelector('[data-lesson-home]');
-    assert.match(await page.locator('[data-lesson-home]').textContent(), /19:30/);
+    assert.match(await page.locator('[data-lesson-home]').textContent(), /19:37/);
     assert.match(await page.locator('[data-lesson-home]').textContent(), /睿睿/);
     assert.equal(await page.locator('.ui-pinned-contest__action').isVisible(), true);
     await page.screenshot({ path: path.join(os.tmpdir(), 'onebyone-lesson-scheduled.png') });
+    assert.deepEqual(errors, []);
+});
+
+it('inviting a learner immediately uses the next scheduled lesson duration even when it exceeds 240 minutes', async t => {
+    const { page, errors } = await fixture(t, { studentDurations: { 5: 241 } });
+    await page.locator('[data-lesson-open]').click();
+    assert.equal(await page.getByLabel('课程时长（分钟）').inputValue(), '60');
+    await page.locator('[data-lesson-student="5"]').click();
+    await page.waitForFunction(() => document.querySelector('[aria-label="课程时长（分钟）"]').value === '241');
+    await page.locator('[data-lesson-create]').click();
+    await page.waitForFunction(() => requests.some(x => x.body?.operation === 'create'));
+    const request = await page.evaluate(() => requests.find(x => x.body?.operation === 'create'));
+    assert.equal(request.body.studentUid, 5);
+    assert.equal(request.body.durationMinutes, 241);
+    assert.equal(request.body.startAt, undefined);
+    assert.deepEqual(errors, []);
+});
+
+it('ignores a delayed duration from the previous learner and falls back when the selected learner has no lesson', async t => {
+    const { page, errors } = await fixture(t, { holdDuration: true });
+    await page.locator('[data-lesson-open]').click();
+    const duration = page.getByLabel('课程时长（分钟）');
+    const submit = page.locator('[data-lesson-create]');
+    await page.locator('[data-lesson-student="5"]').click();
+    await page.waitForFunction(() => !!pendingDurations[5]);
+    assert.equal(await submit.isDisabled(), true);
+    await page.locator('[data-lesson-student="7"]').click();
+    await page.waitForFunction(() => !!pendingDurations[7]);
+    await page.evaluate(() => releaseDuration(7, null));
+    await page.waitForFunction(() => !document.querySelector('[data-lesson-create]').disabled);
+    await page.evaluate(() => releaseDuration(5, 95));
+    assert.equal(await duration.inputValue(), '60');
+    await submit.click();
+    await page.waitForFunction(() => requests.some(x => x.body?.operation === 'create'));
+    const request = await page.evaluate(() => requests.find(x => x.body?.operation === 'create'));
+    assert.equal(request.body.studentUid, 7);
+    assert.equal(request.body.durationMinutes, 60);
+    assert.deepEqual(errors, []);
+});
+
+it('keeps a manually entered duration when ClassFlow replies after the teacher starts typing', async t => {
+    const { page, errors } = await fixture(t, { holdDuration: true });
+    await page.locator('[data-lesson-open]').click();
+    const duration = page.getByLabel('课程时长（分钟）');
+    const submit = page.locator('[data-lesson-create]');
+    await page.locator('[data-lesson-student="5"]').click();
+    await page.waitForFunction(() => !!pendingDurations[5]);
+    assert.equal(await submit.isDisabled(), true);
+    await duration.fill('130');
+    assert.equal(await submit.isDisabled(), false);
+    await page.evaluate(() => releaseDuration(5, 95));
+    assert.equal(await duration.inputValue(), '130');
+    await page.getByRole('button', { name: '预约上课', exact: true }).click();
+    assert.equal(await duration.inputValue(), '130');
+    await page.getByRole('button', { name: '立即上课', exact: true }).click();
+    assert.equal(await duration.inputValue(), '130');
+    await submit.click();
+    await page.waitForFunction(() => requests.some(x => x.body?.operation === 'create' && x.body.durationMinutes === 130));
+    assert.deepEqual(errors, []);
+});
+
+it('allows the teacher to start with the ordinary duration if ClassFlow cannot be reached', async t => {
+    const { page, errors } = await fixture(t, { holdDuration: true });
+    await page.locator('[data-lesson-open]').click();
+    await page.locator('[data-lesson-student="5"]').click();
+    await page.waitForFunction(() => !!pendingDurations[5]);
+    await page.evaluate(() => releaseDuration(5, null, 503));
+    assert.equal(await page.getByLabel('课程时长（分钟）').inputValue(), '60');
+    await page.locator('[data-lesson-create]').click();
+    await page.waitForFunction(() => requests.some(x => x.body?.operation === 'create' && x.body.durationMinutes === 60));
     assert.deepEqual(errors, []);
 });
 

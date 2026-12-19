@@ -77,6 +77,8 @@ export async function scope(uid: number, domainId: string) {
 }
 
 export const LESSON_OVERTIME_MS = 15 * 60_000;
+// Creating a booking reserves each minute for both accounts. Bound those writes per request.
+export const LESSON_MAX_DURATION_MINUTES = 24 * 60;
 
 export async function authorize(uid: number, domainId: string, id: unknown, now = Date.now()) {
     if (!lessonId(id)) throw new LessonError('INVALID_MESSAGE', '课程编号无效。');
@@ -176,7 +178,9 @@ function normalizedCreate(value: any, now: number) {
         throw new LessonError('INVALID_MESSAGE', '请选择学员后再安排上课。');
     }
     const duration = value.durationMinutes ?? 60;
-    if (!Number.isSafeInteger(duration) || duration < 1 || duration > 240) throw new LessonError('INVALID_MESSAGE', '课程时长须为 1 至 240 分钟。');
+    if (!Number.isSafeInteger(duration) || duration < 1 || duration > LESSON_MAX_DURATION_MINUTES) {
+        throw new LessonError('INVALID_MESSAGE', `课程时长须为 1 至 ${LESSON_MAX_DURATION_MINUTES} 的整数分钟。`);
+    }
     if (value.title !== undefined && (typeof value.title !== 'string' || value.title.length > 100 || /[\u0000-\u001f\u007f]/.test(value.title))) {
         throw new LessonError('INVALID_MESSAGE', '课程标题过长或含有无效字符。');
     }

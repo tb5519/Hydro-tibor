@@ -75,6 +75,7 @@ async function startDatabase() {
     handlers = load('packages/hydrooj/src/handler/lesson.ts', {
         '../lib/lesson_trtc': { ...trtc, readLessonMediaConfig: (_env, _file, pinned) => mediaConfig(pinned) },
         '../lib/lesson': protocol, '../lib/live_share': shareProtocol, '../model/lesson': model,
+        '../model/classflow': {}, '../model/live_share': share,
         '../model/lesson_media_usage': load('packages/hydrooj/src/model/lesson_media_usage.ts', {
             '../service/db': { collection: (name) => database.collection(name) },
         }),
@@ -145,10 +146,18 @@ describe('lesson bookings and consent with real MongoDB', () => {
             { ...scheduled(), startAt: `${year}-02-30T10:00:00Z` },
             { ...scheduled(), startAt: `${year}-01-01T10:00` },
             { ...scheduled(), startAt: '2000-01-01T10:00:00Z' },
-            { ...scheduled(), durationMinutes: 0 }, { ...scheduled(), durationMinutes: 241 },
+            { ...scheduled(), durationMinutes: 0 }, { ...scheduled(), durationMinutes: 130.5 },
+            { ...scheduled(), durationMinutes: 1441 }, { ...scheduled(), durationMinutes: Number.MAX_SAFE_INTEGER },
             { ...scheduled(), studentUid: '10' }, { ...scheduled(), title: 'line\nbreak' },
         ]) await assert.rejects(model.create(2, 'class-a', value, quiet), code('INVALID_MESSAGE'));
         assert.equal(await model.rooms.countDocuments({}), 0); assert.equal(await model.bookingSlots.countDocuments({}), 0);
+    });
+    it('creates a 130-minute immediate lesson with the exact ending time', async () => {
+        const now = Date.now();
+        const room = await model.create(2, 'class-a', { studentUid: 10, tabId: tab(2), durationMinutes: 130 }, quiet, now);
+        assert.equal(room.status, 'active');
+        assert.equal(Date.parse(room.startAt), now);
+        assert.equal(Date.parse(room.endAt), now + 130 * 60_000);
     });
     it('atomically prevents concurrent overlapping bookings of a student across teachers and domains', async () => {
         const value = scheduled();

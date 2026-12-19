@@ -72,6 +72,7 @@ async function startDatabase() {
     handlers = load('packages/hydrooj/src/handler/lesson.ts', {
         '../lib/lesson_trtc': { readLessonMediaConfig: () => ({ provider: 'legacy' }) },
         '../lib/lesson': protocol, '../lib/live_share': shareProtocol, '../model/lesson': model,
+        '../model/classflow': {}, '../model/live_share': share,
         '../model/lesson_media_usage': load('packages/hydrooj/src/model/lesson_media_usage.ts', {
             '../service/db': { collection: (name) => database.collection(name) },
         }),
@@ -181,10 +182,18 @@ describe('lesson bookings and consent with in-memory storage fixture', () => {
             { ...scheduled(), startAt: `${year}-02-30T10:00:00Z` },
             { ...scheduled(), startAt: `${year}-01-01T10:00` },
             { ...scheduled(), startAt: '2000-01-01T10:00:00Z' },
-            { ...scheduled(), durationMinutes: 0 }, { ...scheduled(), durationMinutes: 241 },
+            { ...scheduled(), durationMinutes: 0 }, { ...scheduled(), durationMinutes: 130.5 },
+            { ...scheduled(), durationMinutes: 1441 }, { ...scheduled(), durationMinutes: Number.MAX_SAFE_INTEGER },
             { ...scheduled(), studentUid: '10' }, { ...scheduled(), title: 'line\nbreak' },
         ]) await assert.rejects(model.create(2, 'class-a', value, quiet), code('INVALID_MESSAGE'));
         assert.equal(await model.rooms.countDocuments({}), 0); assert.equal(await model.bookingSlots.countDocuments({}), 0);
+    });
+    it('preserves one-minute and non-quarter-hour bookings, including longer classes', async () => {
+        for (const [index, minutes] of [1, 130, 241, 1440].entries()) {
+            const room = await model.create(2, 'class-a', scheduled(10, 60 + index * 1440, minutes), quiet);
+            assert.equal(Date.parse(room.endAt) - Date.parse(room.startAt), minutes * 60_000);
+            assert.equal(await model.bookingSlots.countDocuments({ lessonId: room._id }), minutes * 2);
+        }
     });
     it('atomically prevents concurrent overlapping bookings of a student across teachers and domains', async () => {
         const value = scheduled();

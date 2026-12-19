@@ -132,8 +132,8 @@ async function run() {
     status(await deniedBrowser.get('/classflow/student-management'), 403);
     const otherStudent = request.agent(httpServer);
     status(await otherStudent.post('/login').send({ uname: 'other_pupil', password }), 302);
-    await require('./helpers/classflow_student_calendar')({ anonymous: server, pupil: deniedBrowser, otherStudent,
-        pupilId: pupil, otherPupilId: otherPupil, secret });
+    await require('./helpers/classflow_student_calendar')({ anonymous: server, teacher: browser, teacherId: teacher,
+        pupil: deniedBrowser, otherStudent, pupilId: pupil, otherPupilId: otherPupil, secret });
 
     const deniedCallback = new URL(status(await deniedBrowser.get('/classflow/authorize').query(params), 302).headers.location);
     assert.equal(deniedCallback.searchParams.get('error'), 'access_denied');

@@ -7,9 +7,11 @@ import { LessonError, lessonId, LESSON_MAX_MESSAGE_BYTES, LESSON_MEDIA_MAX_AGE_M
 import { checkShareOrigin, LiveShareError } from '../lib/live_share';
 import { createLessonTrtcTicket, lessonIceServers, LessonMediaConfig, readLessonMediaConfig } from '../lib/lesson_trtc';
 import { PERM, PRIV } from '../model/builtin';
+import { classFlowConfig, classFlowServiceUrl } from '../model/classflow';
 import * as lesson from '../model/lesson';
 import { LessonEndpointHistory, LessonMediaMeter, recordQuality, recordScreenFallback, screenFallbacks, type DiagnosticRequest,
     type LessonMediaState } from '../model/lesson_media_usage';
+import { authorizePair } from '../model/live_share';
 import token from '../model/token';
 import workspace from '../model/workspace';
 import bus from '../service/bus';
@@ -85,9 +87,38 @@ export class LessonHandler extends Handler {
     }
 
     async get() {
+        const studentUid = this.request.query?.studentUid;
+        if (studentUid !== undefined) {
+            if (typeof studentUid !== 'string' || !/^[1-9]\d*$/.test(studentUid)
+                || !Number.isSafeInteger(+studentUid) || +studentUid <= 1) {
+                throw new LessonError('INVALID_MESSAGE', '学员编号无效。');
+            }
+            await authorizePair(this.user._id, +studentUid, this.domain._id);
+            this.response.body = { durationMinutes: await this.classFlowDuration(+studentUid) };
+            return;
+        }
         const result = await lesson.list(this.user._id, this.domain._id);
         this.response.body = { ...result, history: result.history.map((item) => ({ ...item,
             apiUrl: this.url('lesson', { domainId: item.domainId }) })) };
+    }
+
+    private async classFlowDuration(studentUid: number) {
+        const config = classFlowConfig();
+        if (!config) return null;
+        try {
+            const response = await fetch(classFlowServiceUrl(config.embedOrigin, '/onebyone/internal/next-student-lesson-duration'), {
+                method: 'POST', redirect: 'error', signal: AbortSignal.timeout(2500),
+                headers: { Authorization: `Bearer ${config.secret}`, 'Content-Type': 'application/json' },
+                body: JSON.stringify({ sub: String(this.user._id), uid: studentUid }),
+            });
+            if (!response.ok) return null;
+            const minutes: unknown = (await response.json())?.durationMinutes;
+            return typeof minutes === 'number' && Number.isSafeInteger(minutes)
+                && minutes >= 1 && minutes <= lesson.LESSON_MAX_DURATION_MINUTES ? minutes : null;
+        } catch {
+            // A missing or temporarily unreachable calendar must not prevent a lesson.
+            return null;
+        }
     }
 
     async post() {

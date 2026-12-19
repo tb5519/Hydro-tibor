@@ -522,6 +522,13 @@ async function check() {
     assert(authorizationRequests.length >= 3);
     assert(authorizationRequests.every((r) => !r.referer || new URL(r.referer).origin === hydro));
     console.log('PASS real ClassFlow lesson completion delivers one 60-minute class to the correct learner; its actual dashboard displays 1 小时 (自主训练 0 分钟); strict HTTPS form CSRF works');
+
+    const durations = await existing.evaluate(async ({ domain, pupils }) => Promise.all(pupils.map(async (uid) => {
+        const response = await fetch(`/d/${domain}/lesson?studentUid=${uid}`);
+        return [response.status, await response.json()];
+    })), state.oldTeacher);
+    assert.deepEqual(durations, [[200, { durationMinutes: 60 }], [200, { durationMinutes: null }]]);
+    console.log('PASS the real OneByOne classroom endpoint reads the linked learner’s next ClassFlow lesson duration and skips ignored learners');
 }
 
 check().catch(async (e) => {
