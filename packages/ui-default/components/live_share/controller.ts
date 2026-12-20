@@ -71,6 +71,7 @@ export function installLiveShare(config: LiveShareConfig, options: {
   const resumeKey = `onebyone.live-share.resume:${uid}`;
   const backupKey = `onebyone.live-share.unsynced:${uid}`;
   const closedSessions = new Set<string>();
+  const closedClassConnections = new Set<string>();
   const switchedSessions = new Set<string>();
   const connectionVersions = new Map<string, number>();
   const pendingEdits = new Map<string, number>();
@@ -770,11 +771,17 @@ export function installLiveShare(config: LiveShareConfig, options: {
       return;
     }
     const connectionId = message.connectionId || message.sessionId;
+    if (closedClassConnections.has(connectionId) && ['started', 'broadcast:started'].includes(message.type)) {
+      if (message.type === 'started') closedSessions.add(message.sessionId);
+      send({ type: message.type === 'started' ? 'stop' : 'broadcast:stop', sessionId: message.sessionId });
+      return;
+    }
     if (message.type === 'connection:ended'
       || (['ended', 'broadcast:ended'].includes(message.type) && !message.followed && !message.switched)) {
       whiteboard.end(connectionId);
     }
     if (message.type === 'connection:ended' && connectionId) {
+      closedClassConnections.delete(connectionId);
       connectionVersions.set(connectionId, Infinity);
       const assist = viewing || source;
       if (assist && (assist.connectionId || assist.sessionId) === connectionId) retireAssist();
@@ -1069,18 +1076,36 @@ export function installLiveShare(config: LiveShareConfig, options: {
     }
   });
   on(window, 'onebyone:lesson-share-stop', (event: CustomEvent) => {
-    if (!lessonLink || event.detail?.lessonId !== lessonLink.lessonId) return;
+    const { lessonId, clearAnnotations, confirmedEnd } = event.detail || {};
+    const teacherBroadcast = broadcast?.teacherRoom;
+    const pageBroadcast = teacherBroadcast?.mode === 'desktop' ? null : teacherBroadcast;
+    if (confirmedEnd && config.canTeach && typeof lessonId === 'string') {
+      if (lessonLink?.lessonId === lessonId) lessonLink.cancelled = true;
+      // Old and new directions share this ID, so closing the visible transport
+      // also fences a direction change that the server has already accepted.
+      for (const connectionId of [viewing?.connectionId || viewing?.sessionId, pageBroadcast?.connectionId || pageBroadcast?.sessionId,
+        switching?.connectionId, resume?.connectionId]) {
+        if (connectionId) closedClassConnections.add(connectionId);
+      }
+      clearSwitch();
+      if (viewing || pendingStart || deferredStart || resume) finishEnding();
+      if (pageBroadcast) broadcast?.stopSharing();
+      clearSessionAnnotations(`classroom:${uid}:${lessonId}`);
+      return;
+    }
+    if (!lessonLink || lessonId !== lessonLink.lessonId) return;
     lessonLink.cancelled = true;
     if (!lessonLink.owns) return;
     if (deferredStart?.studentUid === lessonLink.studentUid) deferredStart = null;
     if (pendingStart === lessonLink.studentUid) pendingStart = 0;
     const current = viewing;
     if (current && (current.connectionId || current.sessionId) === lessonLink.connectionId) {
-      if (event.detail.clearAnnotations) endedLessonAnnotations = `classroom:${uid}:${lessonLink.lessonId}`;
+      if (clearAnnotations) endedLessonAnnotations = `classroom:${uid}:${lessonLink.lessonId}`;
       endSharing();
-    } else if (event.detail.clearAnnotations) clearSessionAnnotations(`classroom:${uid}:${lessonLink.lessonId}`);
-    // The broadcast listener owns its own stop/late-ack handling. Switching
-    // direction keeps connectionId, so a late new direction is stopped above.
+    } else {
+      if (pageBroadcast && (pageBroadcast.connectionId || pageBroadcast.sessionId) === lessonLink.connectionId) broadcast?.stopSharing();
+      if (clearAnnotations) clearSessionAnnotations(`classroom:${uid}:${lessonLink.lessonId}`);
+    }
   });
   on(window, 'resize', sizeStage);
   on(window, 'keydown', (event: KeyboardEvent) => {

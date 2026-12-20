@@ -364,6 +364,24 @@ it('offline end and leave are replayed before any recovery after a full reload, 
   }
 });
 
+it('only a confirmed teacher end tells the sharing host to close both modes before the server replies', async t => {
+    const f = await fixture(t, { confirmExit: false });
+    await f.click('[data-lesson-open]'); await f.click('[data-lesson-student="5"]'); await f.click('[data-lesson-create]'); await f.advance();
+    const ending = '.lesson-session .is-danger';
+    assert.equal(f.shareEvents.length, 0, 'the learner has not joined and there is no classroom-owned page mode yet');
+    await f.click(ending);
+    assert.equal(f.mediaStops, 0);
+    assert.equal(f.shareEvents.length, 0);
+    assert.equal(f.requests.some(item => item.body?.operation === 'end'), false);
+
+    f.options.confirmExit = true; f.options.holdExit = true;
+    await f.click(ending);
+    assert.equal(f.mediaStops, 1);
+    assert.deepEqual({ ...f.shareEvents.at(-1).detail }, { lessonId: f.rows[0]._id, clearAnnotations: true, confirmedEnd: true });
+    assert.equal(f.document.querySelector('.lesson-session').hidden, true);
+    f.releaseExit({ lesson: { ...f.rows[0], status: 'ended' } }); await settle();
+});
+
 it('a failed storage write cannot turn an offline ending back into automatic camera recovery in the same page', async t => {
     const f = await fixture(t);
     await f.click('[data-lesson-open]'); await f.click('[data-lesson-student="5"]'); await f.click('[data-lesson-create]'); await f.advance();

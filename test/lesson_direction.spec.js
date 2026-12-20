@@ -17,7 +17,7 @@ async function fixture(t) {
     const { window } = dom; window.scrollTo = () => {};
     let now = Date.now(); let timerId = 0;
     const timers = new Map(); const sent = []; const states = []; const controls = []; const warnings = [];
-    const mirrors = []; const sources = []; const sockets = [];
+    const mirrors = []; const editors = []; const sources = []; const sockets = [];
     const setTimer = (callback, delay = 0, repeat = false) => {
         const id = ++timerId; timers.set(id, { callback, at: now + delay, repeat: repeat ? delay : 0 }); return id;
     };
@@ -40,7 +40,7 @@ async function fixture(t) {
     };
     const adapters = {
         attachViewerMirror: (options) => adapter(mirrors, options),
-        attachViewerEditors: (options) => adapter([], options),
+        attachViewerEditors: (options) => adapter(editors, options),
         attachSourceMirror: (options) => adapter([], options), attachSourceEditors: (options) => adapter([], options),
     };
     const broadcastAdapters = {
@@ -87,13 +87,13 @@ async function fixture(t) {
         now = end; await flush();
     };
     window.addEventListener('onebyone:lesson-share-state', (event) => states.push({ ...event.detail }));
-    const dispatch = (kind, mode = 'broadcast', lessonId = 'lesson-one', studentUid = 10) => {
-        window.dispatchEvent(new window.CustomEvent(`onebyone:lesson-share-${kind}`, { detail: { lessonId, studentUid, mode } }));
+    const dispatch = (kind, mode = 'broadcast', lessonId = 'lesson-one', studentUid = 10, detail = {}) => {
+        window.dispatchEvent(new window.CustomEvent(`onebyone:lesson-share-${kind}`, { detail: { lessonId, studentUid, mode, ...detail } }));
     };
     t.after(() => { cleanup(); timers.clear(); window.close(); });
     await advance(0);
     return {
-        sent, states, controls, warnings, mirrors, sources, sockets, dispatch, advance,
+        sent, states, controls, warnings, mirrors, editors, sources, sockets, dispatch, advance,
         openManual() { window.document.querySelector('[data-live-share-open]').click(); },
         deliver(message) { sockets.at(-1).deliver(message); },
         async connect() { sockets.at(-1).open(); sockets.at(-1).deliver({ type: 'ready' }); await advance(400); },
@@ -110,6 +110,7 @@ async function fixture(t) {
             sockets.at(-1).deliver({ type, sessionId, connectionId: 'lesson-connection-123', connectionVersion: version, switched: true });
         },
         get overlay() { return !!window.document.querySelector('.live-share-overlay'); },
+        get backedUpDraft() { return !!window.document.querySelector('.live-share-backup'); },
     };
 }
 
@@ -182,6 +183,68 @@ test('a lesson can use an existing same-learner connection without gaining permi
     h.dispatch('start', 'assist', 'another-lesson'); h.dispatch('stop', 'assist', 'another-lesson');
     assert.equal(h.sent.length, before, 'entry and exit must not stop a pre-existing manual room');
     assert.equal(h.overlay, true); assert.deepEqual(h.warnings, []);
+});
+
+test('confirmed lesson end closes a manually opened assist or broadcast even before the lesson starts page sharing', async (t) => {
+    for (const mode of ['assist', 'broadcast']) {
+        const h = await fixture(t);
+        h.openManual(); await h.connect();
+        if (mode === 'assist') h.assist('manual-assistance-123');
+        else h.broadcast('manual-demonstration-123');
+        await flush();
+        const adapter = mode === 'assist' ? h.mirrors.at(-1) : h.sources.at(-1);
+        assert.equal(adapter.disposed, false);
+
+        h.dispatch('stop', mode, 'lesson-one', 10, { confirmedEnd: true });
+        assert.equal(adapter.disposed, true);
+        assert.equal(h.overlay, false);
+        assert.deepEqual(h.sent.at(-1), mode === 'assist' ? { type: 'stop', sessionId: 'manual-assistance-123' }
+            : { type: 'broadcast:stop', sessionId: 'manual-demonstration-123' });
+        assert.deepEqual(h.warnings, []);
+    }
+});
+
+test('confirmed lesson end closes a broadcast reached from the default assist mode', async (t) => {
+    const h = await fixture(t);
+    h.dispatch('start', 'assist'); await h.connect(); h.assist('lesson-assistance-123', 1); await flush();
+    h.dispatch('start', 'broadcast'); await flush();
+    h.ended('ended', 'lesson-assistance-123', 2); h.broadcast('switched-demonstration-123', 2); await flush();
+    assert.equal(h.sources.at(-1).disposed, false);
+    h.dispatch('stop', 'broadcast', 'lesson-one', 10, { confirmedEnd: true });
+    assert.equal(h.sources.at(-1).disposed, true);
+    assert.deepEqual(h.sent.at(-1), { type: 'broadcast:stop', sessionId: 'switched-demonstration-123' });
+    assert.deepEqual(h.warnings, []);
+});
+
+test('a late switch of a manually opened shared page cannot publish after confirmed lesson end', async (t) => {
+    const h = await fixture(t);
+    h.openManual(); await h.connect(); h.assist('manual-assistance-123', 1); await flush();
+    h.dispatch('start', 'broadcast'); await flush();
+    assert.equal(h.sent.at(-1).type, 'switch');
+    h.dispatch('stop', 'broadcast', 'lesson-one', 10, { confirmedEnd: true });
+    assert.equal(h.overlay, false);
+    h.ended('ended', 'manual-assistance-123', 2); h.broadcast('late-demonstration-123', 2); await flush();
+    assert.equal(h.sources.length, 0);
+    assert(h.sent.some(message => message.type === 'broadcast:stop' && message.sessionId === 'late-demonstration-123'));
+    h.assist('new-assistance-123', 1, 10, 'new-connection-123'); await flush();
+    assert.equal(h.overlay, true, 'a separate action after class may start a new connection');
+    assert.deepEqual(h.warnings, []);
+});
+
+test('confirmed lesson end preserves an unsynced draft and cancels a direction change waiting on it', async (t) => {
+    const h = await fixture(t);
+    h.dispatch('start', 'assist'); await h.connect(); h.assist('lesson-assistance-123', 1); await flush();
+    const editor = h.editors.at(-1);
+    editor.getPendingDrafts = () => [{ editorId: 'code', value: 'unsent code' }];
+    editor.options.onStatus({ editorId: 'code', pending: 1 });
+    h.dispatch('start', 'broadcast'); await flush();
+    assert.equal(h.sent.some(message => message.type === 'switch'), false, 'the switch waits for the draft');
+    h.dispatch('stop', 'assist', 'lesson-one', 10, { confirmedEnd: true });
+    assert.equal(h.overlay, false);
+    assert.equal(h.backedUpDraft, true);
+    editor.options.onStatus({ editorId: 'code', pending: 0 }); await h.advance(10001);
+    assert.equal(h.sent.some(message => message.type === 'switch'), false);
+    assert.deepEqual(h.warnings, []);
 });
 
 test('a cancelled lesson cannot veto a later manually started connection with the same learner', async (t) => {

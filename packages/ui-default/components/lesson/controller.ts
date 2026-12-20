@@ -641,12 +641,14 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
       if (!disposed && active?._id === id && peerOnline && socketReady) updateSharing(true);
     }, Math.min(15000, 1000 * 2 ** Math.min(shareRetryAttempt++, 4)));
   }
-  function stopSharing(clearAnnotations = false) {
+  function stopSharing(clearAnnotations = false, confirmedEndLessonId?: string) {
     clearTimeout(shareRetryTimer); shareRetryAttempt = 0;
-    if (!sharedLesson) return;
-    const lessonId = sharedLesson; sharedLesson = '';
+    const lessonId = confirmedEndLessonId || sharedLesson; sharedLesson = '';
+    if (!lessonId) return;
     shareState.hidden = true; retryShare.hidden = true;
-    window.dispatchEvent(new CustomEvent('onebyone:lesson-share-stop', { detail: { lessonId, clearAnnotations } }));
+    window.dispatchEvent(new CustomEvent('onebyone:lesson-share-stop', {
+      detail: { lessonId, clearAnnotations, ...(confirmedEndLessonId && { confirmedEnd: true }) },
+    }));
   }
   function snooze() {
     if (reminderLesson?.status === 'active') return;
@@ -762,12 +764,12 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
     for (const reservation of pendingDesktop) media.cancelDesktop(reservation);
     pendingDesktop.clear();
   }
-  function stopActive(message = '', clearHint = true, clearAnnotations = clearHint) {
+  function stopActive(message = '', clearHint = true, clearAnnotations = clearHint, confirmedEndLessonId?: string) {
     generation++; dataRevision++; active = null; joining = false; reconnectAttempt = 0;
     recoveryQueued = false;
     if (clearHint) writeHint(null);
     cancelPendingDesktop();
-    closeSocket(); stopSharing(clearAnnotations); media.stop(); lessonBar.hidden = true;
+    closeSocket(); stopSharing(clearAnnotations, confirmedEndLessonId); media.stop(); lessonBar.hidden = true;
     if (message) showMessage(message);
     renderRoster(); renderSchedules();
     applyPageScope();
@@ -1055,7 +1057,7 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
       pending: ending ? 'end' : 'leave', tabId };
     writeHint(pendingAction);
     // Release devices immediately even when the server is unreachable.
-    stopActive('', false, ending);
+    stopActive('', false, ending, ending && lesson.teacherUid === config.uid ? lesson._id : undefined);
     try {
       const result = await api({ operation: ending ? 'end' : 'leave', lessonId: lesson._id }, apiUrl);
       if (result.lesson && !disposed) replaceLesson(result.lesson);
