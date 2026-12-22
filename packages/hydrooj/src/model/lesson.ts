@@ -24,6 +24,7 @@ export interface Lesson {
     _id: string; participantUids: number[]; domainId: string; workspaceId: string;
     teacherUid: number; studentUid: number; teacherName: string; studentName: string; title: string;
     startAt: Date; endAt: Date; createdAt: Date; updatedAt: Date;
+    scheduledEndAt?: Date;
     status: 'scheduled' | 'active' | 'ended' | 'cancelled';
     // Active rooms predating this field used the original transport.
     mediaProvider?: 'legacy' | 'trtc'; trtcSdkAppId?: number;
@@ -95,13 +96,21 @@ export async function authorize(uid: number, domainId: string, id: unknown, now 
     return room;
 }
 
-export async function snapshot(room: Lesson, now = Date.now()) {
+function scheduledEndForTeacher(room: Lesson, viewerUid?: number) {
+    if (room.status === 'active' && viewerUid === room.teacherUid && room.scheduledEndAt) {
+        return { scheduledEndAt: room.scheduledEndAt.toISOString() };
+    }
+    return {};
+}
+
+export async function snapshot(room: Lesson, now = Date.now(), viewerUid?: number) {
     const joined = room.status === 'ended' || room.status === 'cancelled' ? []
         : await members.find({ lessonId: room._id, expiresAt: { $gt: new Date(now) } }).toArray();
     return { _id: room._id, domainId: room.domainId, workspaceId: room.workspaceId,
         teacherUid: room.teacherUid, studentUid: room.studentUid, teacherName: room.teacherName, studentName: room.studentName,
         title: room.title, startAt: room.startAt.toISOString(), endAt: room.endAt.toISOString(), status: room.status,
-        teacherJoined: joined.some((item) => item._id === room.teacherUid), studentJoined: joined.some((item) => item._id === room.studentUid) };
+        teacherJoined: joined.some((item) => item._id === room.teacherUid), studentJoined: joined.some((item) => item._id === room.studentUid),
+        ...scheduledEndForTeacher(room, viewerUid) };
 }
 
 export async function list(uid: number, domainId: string, now = Date.now()) {
@@ -115,7 +124,7 @@ export async function list(uid: number, domainId: string, now = Date.now()) {
     ]);
     const candidates = [...active, ...scheduled];
     const lessons = (await Promise.all(candidates.map(async (room) => {
-        try { return await snapshot(await authorize(uid, domainId, room._id, now), now); } catch { return null; }
+        try { return await snapshot(await authorize(uid, domainId, room._id, now), now, uid); } catch { return null; }
     }))).filter(Boolean);
     let students;
     let history: (Awaited<ReturnType<typeof snapshot>> & { domainName: string })[] = [];
@@ -149,7 +158,7 @@ export async function list(uid: number, domainId: string, now = Date.now()) {
             const names = new Map(manageable.map((item) => [item.domainId, item.domainName]));
             history = await Promise.all([...unfinished, ...completed.slice(0, 100)]
                 .sort((a, b) => +b.startAt - +a.startAt)
-                .map(async (room) => ({ ...await snapshot(room, now), domainName: names.get(room.domainId) || room.domainId })));
+                .map(async (room) => ({ ...await snapshot(room, now, uid), domainName: names.get(room.domainId) || room.domainId })));
         }
     }
     return { lessons, history, historyHasMore, ...(students ? { students } : {}), serverNow: new Date(now).toISOString() };
@@ -165,7 +174,7 @@ export async function inbox(uid: number, now = Date.now(), checkAccess?: (room: 
         try {
             const current = await authorize(uid, room.domainId, room._id, now);
             await checkAccess?.(current);
-            return await snapshot(current, now);
+            return await snapshot(current, now, uid);
         } catch (error) {
             if (['FORBIDDEN', 'NOT_FOUND', 'ENDED'].includes(error.code)) return null;
             throw error;
@@ -199,7 +208,9 @@ function normalizedCreate(value: any, now: number) {
 
 export async function notify(room: Lesson, emit: Emit, now = Date.now()) {
     const lesson = await snapshot(room, now);
-    for (const uid of room.participantUids) emit({ uid, lessonId: room._id, message: { type: 'lesson', lesson } });
+    for (const uid of room.participantUids) {
+        emit({ uid, lessonId: room._id, message: { type: 'lesson', lesson: { ...lesson, ...scheduledEndForTeacher(room, uid) } } });
+    }
 }
 
 function mediaForNewLesson(): Pick<Lesson, 'mediaProvider' | 'trtcSdkAppId' | 'avTransport'> {
@@ -207,7 +218,8 @@ function mediaForNewLesson(): Pick<Lesson, 'mediaProvider' | 'trtcSdkAppId' | 'a
     return config.provider === 'trtc' ? { mediaProvider: 'trtc', trtcSdkAppId: config.sdkAppId, avTransport: 'direct' } : { mediaProvider: 'legacy' };
 }
 
-export async function create(teacherUid: number, domainId: string, value: any, emit: Emit, now = Date.now()) {
+export async function create(teacherUid: number, domainId: string, value: any, emit: Emit, now = Date.now(),
+    schedule?: { workspaceId: string; scheduledEndAt: Date }) {
     await apply();
     const normalized = normalizedCreate(value, now);
     const pair = await share.authorizePair(teacherUid, normalized.studentUid, domainId);
@@ -216,6 +228,7 @@ export async function create(teacherUid: number, domainId: string, value: any, e
         teacherUid, studentUid: normalized.studentUid, teacherName: pair.teacher.name, studentName: pair.student.name,
         domainId, workspaceId: pair.teacher.workspaceId, title: normalized.title, startAt: normalized.startAt, endAt: normalized.endAt,
         createdAt: new Date(now), updatedAt: new Date(now), status: normalized.immediate ? 'active' : 'scheduled',
+        ...(normalized.immediate && schedule?.workspaceId === pair.teacher.workspaceId && { scheduledEndAt: schedule.scheduledEndAt }),
         ...(normalized.immediate && mediaForNewLesson()) };
     // Unique minute reservations cover BOTH accounts, across domains/workspaces.
     // Minute precision matches the booking form; no multi-document transaction is required.
@@ -237,7 +250,7 @@ export async function create(teacherUid: number, domainId: string, value: any, e
         throw error;
     }
     await notify(room, emit, now);
-    return snapshot(room, now);
+    return snapshot(room, now, teacherUid);
 }
 
 async function clearResumption(intent: LessonResumption) {
@@ -317,7 +330,7 @@ async function admit(uid: number, room: Lesson, tabId: string, emit: Emit, now: 
         }
         emit({ uid, lessonId: room._id, message: { type: 'owner', ownerVersion: intent.version } });
         await notify(activated, emit, now);
-        return snapshot(activated, now);
+        return snapshot(activated, now, uid);
     } catch (error) {
         await members.deleteOne({ _id: uid, lessonId: room._id, ownerVersion: intent.version });
         if (legacy || !intent.accepted || ['ENDED', 'NOT_FOUND', 'FORBIDDEN'].includes(error.code)) await clearResumption(intent);
@@ -378,7 +391,7 @@ export async function leave(uid: number, domainId: string, id: unknown, tabId: u
         await checkpointAttendance(room, uid);
         const cleared = await resumptions.updateOne({ _id: uid, lessonId: room._id, tabId, version: intent.version },
             { $set: { lessonId: null, accepted: false }, $unset: { domainId: '', tabId: '', joinedAt: '' }, $inc: { version: 1 } });
-        if (!cleared.matchedCount) return snapshot(room, now);
+        if (!cleared.matchedCount) return snapshot(room, now, uid);
         await members.deleteOne({ _id: uid, lessonId: room._id, tabId, ownerVersion: intent.version });
         const other = uid === room.teacherUid ? room.studentUid : room.teacherUid;
         emit({ uid: other, lessonId: room._id, message: { type: 'peer', online: false } });
@@ -394,7 +407,7 @@ export async function leave(uid: number, domainId: string, id: unknown, tabId: u
             await notify(room, emit, now);
         }
     }
-    return snapshot(room, now);
+    return snapshot(room, now, uid);
 }
 
 export async function finish(uid: number, domainId: string, id: unknown, status: 'ended' | 'cancelled', emit: Emit, now = Date.now()) {

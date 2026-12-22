@@ -487,6 +487,87 @@
     background white
     box-shadow 0 1px 5px rgba(37, 66, 111, .07)
 
+.lesson-countdown
+  --lesson-clock-accent #245cb2
+  --lesson-clock-ink #233750
+  --lesson-clock-muted #546b87
+  --lesson-clock-surface #f8fbff
+  --lesson-clock-border #dbe5f3
+  position fixed
+  z-index 2147483003
+  top unquote('max(64px, env(safe-area-inset-top))')
+  left unquote('max(16px, env(safe-area-inset-left))')
+  box-sizing border-box
+  display flex
+  align-items center
+  gap 9px
+  padding 6px 5px 6px 11px
+  border 1px solid var(--lesson-clock-border)
+  border-radius 11px
+  background var(--lesson-clock-surface)
+  color var(--lesson-clock-ink)
+  box-shadow 0 5px 20px rgba(32, 57, 93, .14)
+  font 11px/1.2 var(--font-family, system-ui, sans-serif)
+  white-space nowrap
+  user-select none
+  touch-action none
+  cursor grab
+
+  &.is-urgent
+    --lesson-clock-accent #b42332
+    --lesson-clock-surface #fff4f4
+    --lesson-clock-border #fac8cb
+
+  &.is-dragging, &.is-dragging &__drag
+    cursor grabbing
+
+  &__remaining
+    font-size 22px
+    font-weight 750
+    line-height 1
+    font-variant-numeric tabular-nums
+    color var(--lesson-clock-accent)
+
+  &__schedule
+    display grid
+    gap 2px
+    padding-left 9px
+    border-left 1px solid var(--lesson-clock-border)
+    color var(--lesson-clock-muted)
+    time
+      font-size 13px
+      font-weight 700
+      font-variant-numeric tabular-nums
+      color var(--lesson-clock-ink)
+
+  &__drag
+    display grid
+    place-items center
+    width 24px
+    height 28px
+    margin 0
+    padding 0
+    border 0
+    border-radius 5px
+    background transparent
+    color var(--lesson-clock-muted)
+    font 16px/1 system-ui, sans-serif
+    cursor grab
+    &:focus-visible
+      outline 2px solid var(--lesson-clock-accent)
+      outline-offset -2px
+
+html[data-mantine-color-scheme="dark"] .lesson-countdown, .theme--dark .lesson-countdown
+  --lesson-clock-accent #a5c8ff
+  --lesson-clock-ink #eef5ff
+  --lesson-clock-muted #adbbd0
+  --lesson-clock-surface #1d2a3d
+  --lesson-clock-border #425572
+  &.is-urgent
+    --lesson-clock-accent #ffb1b6
+    --lesson-clock-surface #3a2430
+    --lesson-clock-border #875462
+
 .lesson-toast
   position fixed
   top 24px

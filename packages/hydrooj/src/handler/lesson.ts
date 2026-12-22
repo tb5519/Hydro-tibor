@@ -93,8 +93,18 @@ export class LessonHandler extends Handler {
                 || !Number.isSafeInteger(+studentUid) || +studentUid <= 1) {
                 throw new LessonError('INVALID_MESSAGE', '学员编号无效。');
             }
-            await authorizePair(this.user._id, +studentUid, this.domain._id);
-            this.response.body = { durationMinutes: await this.classFlowDuration(+studentUid) };
+            const pair = await authorizePair(this.user._id, +studentUid, this.domain._id);
+            const timing = await this.classFlowTiming(+studentUid);
+            const scheduledEnd = timing?.scheduledEndAt;
+            let scheduleEndToken: string | undefined;
+            if (typeof scheduledEnd === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(scheduledEnd)
+                && Date.parse(scheduledEnd) > Date.now()) {
+                const receipt = await token.add(token.TYPE_LESSON_SCHEDULE, 30 * 60, { uid: this.user._id,
+                    studentUid: +studentUid, domainId: this.domain._id, workspaceId: pair.teacher.workspaceId,
+                    durationMinutes: timing.durationMinutes, scheduledEndAt: new Date(scheduledEnd) }, lesson.opaqueLessonId()).catch(() => null);
+                scheduleEndToken = receipt?.[0];
+            }
+            this.response.body = { durationMinutes: timing?.durationMinutes ?? null, ...(scheduleEndToken && { scheduleEndToken }) };
             return;
         }
         const result = await lesson.list(this.user._id, this.domain._id);
@@ -102,7 +112,7 @@ export class LessonHandler extends Handler {
             apiUrl: this.url('lesson', { domainId: item.domainId }) })) };
     }
 
-    private async classFlowDuration(studentUid: number) {
+    private async classFlowTiming(studentUid: number) {
         const config = classFlowConfig();
         if (!config) return null;
         try {
@@ -112,9 +122,11 @@ export class LessonHandler extends Handler {
                 body: JSON.stringify({ sub: String(this.user._id), uid: studentUid }),
             });
             if (!response.ok) return null;
-            const minutes: unknown = (await response.json())?.durationMinutes;
+            const data = await response.json();
+            const minutes: unknown = data?.durationMinutes;
             return typeof minutes === 'number' && Number.isSafeInteger(minutes)
-                && minutes >= 1 && minutes <= lesson.LESSON_MAX_DURATION_MINUTES ? minutes : null;
+                && minutes >= 1 && minutes <= lesson.LESSON_MAX_DURATION_MINUTES
+                ? { durationMinutes: minutes, scheduledEndAt: data.scheduledEndAt as unknown } : null;
         } catch {
             // A missing or temporarily unreachable calendar must not prevent a lesson.
             return null;
@@ -125,14 +137,26 @@ export class LessonHandler extends Handler {
         if (!this.request.body?.operation) throw new LessonError('INVALID_MESSAGE', '请选择课堂操作。');
     }
 
+    private async verifiedSchedule(body: Record<string, unknown>, now: number) {
+        // The browser can carry the original suggestion, but it cannot choose the deadline.
+        if (body.startAt !== undefined || typeof body.scheduleEndToken !== 'string' || !/^[a-f0-9]{48}$/.test(body.scheduleEndToken)) return undefined;
+        const receipt = await token.get(body.scheduleEndToken, token.TYPE_LESSON_SCHEDULE);
+        if (!receipt || receipt.uid !== this.user._id || receipt.domainId !== this.domain._id || receipt.studentUid !== body.studentUid
+            || receipt.durationMinutes !== body.durationMinutes || !(+receipt.expireAt > now)
+            || typeof receipt.workspaceId !== 'string' || !(receipt.scheduledEndAt instanceof Date)
+            || !Number.isFinite(+receipt.scheduledEndAt)) return undefined;
+        return { workspaceId: receipt.workspaceId, scheduledEndAt: receipt.scheduledEndAt };
+    }
+
     private async mutate(operation: string) {
         const body = this.request.body;
         if (!body || typeof body !== 'object' || Array.isArray(body)) throw new LessonError('INVALID_MESSAGE', '课堂请求格式不正确。');
-        const allowed = operation === 'create' ? ['operation', 'studentUid', 'startAt', 'durationMinutes', 'title', 'tabId']
+        const allowed = operation === 'create' ? ['operation', 'studentUid', 'startAt', 'durationMinutes', 'title', 'tabId', 'scheduleEndToken']
             : operation === 'join' ? ['operation', 'lessonId', 'tabId', 'studentConfirmed'] : ['operation', 'lessonId', 'tabId'];
         if (Object.keys(body).some((key) => !allowed.includes(key))) throw new LessonError('INVALID_MESSAGE', '课堂请求含有无效字段。');
         const uid = this.user._id; const domainId = this.domain._id;
-        const result = operation === 'create' ? await lesson.create(uid, domainId, body, emitLesson)
+        const now = Date.now();
+        const result = operation === 'create' ? await lesson.create(uid, domainId, body, emitLesson, now, await this.verifiedSchedule(body, now))
             : operation === 'join' ? await lesson.join(uid, domainId, body.lessonId, body.tabId, emitLesson, Date.now(), body.studentConfirmed === true)
                 : operation === 'leave' ? await lesson.leave(uid, domainId, body.lessonId, body.tabId, emitLesson)
                     : await lesson.finish(uid, domainId, body.lessonId, operation === 'cancel' ? 'cancelled' : 'ended', emitLesson);
@@ -941,7 +965,7 @@ export class LessonConnectionHandler extends ConnectionHandler {
                 }
             }
             this.sampleCamera(!!other);
-            const snapshot = announce ? await lesson.snapshot(room) : null;
+            const snapshot = announce ? await lesson.snapshot(room, Date.now(), this.user._id) : null;
             if (this.closing || version !== this.authorizationVersion) return;
             const trtc = this.mediaConfig.provider === 'trtc' && (announce || Date.now() + 120_000 >= this.ticketExpiresAt)
                 ? createLessonTrtcTicket(this.mediaConfig, room, this.user._id) : null;

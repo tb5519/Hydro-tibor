@@ -9,6 +9,8 @@ const stylus = require('stylus');
 
 const source = path.join(__dirname, '../packages/ui-default/components/lesson/controller.ts');
 const code = transformSync(fs.readFileSync(source, 'utf8'), { loader: 'ts', format: 'cjs' }).code;
+const countdownCode = transformSync(fs.readFileSync(path.join(path.dirname(source), 'countdown.ts'), 'utf8'),
+    { loader: 'ts', format: 'cjs' }).code;
 const initialNow = Date.parse('2026-11-15T10:00:00+08:00');
 const makeLesson = (changes = {}) => ({ _id: 'lesson-abcdefghijklmnop', domainId: 'C0001', workspaceId: 'legacy', teacherUid: 2,
     studentUid: 5, teacherName: '唐老师', studentName: '橙子', title: 'Python 一对一',
@@ -126,6 +128,8 @@ async function fixture(t, options = {}) {
     }
     for (const type of ['onebyone:lesson-share-start', 'onebyone:lesson-share-stop']) window.addEventListener(type, event => shareEvents.push({ type, detail: event.detail }));
     const module = { exports: {} };
+    const countdownModule = { exports: {} };
+    vm.runInNewContext(countdownCode, { module: countdownModule, exports: countdownModule.exports, window, document, Date, Intl });
     vm.runInNewContext(code, { module, exports: module.exports, window, document, URL: window.URL,
         sessionStorage: window.sessionStorage, AbortController: window.AbortController,
         CustomEvent: window.CustomEvent, Date, Intl,
@@ -133,6 +137,7 @@ async function fixture(t, options = {}) {
         require(name) {
             if (name === '../private_teacher_tab') return { isPrivateTeacherTab: () => !!options.privateTeacherTab };
             if (name === '../live_share/ipad') return { isIPad: () => !!options.ipad };
+            if (name === './countdown') return countdownModule.exports;
             if (name === './media') return { mountLessonMedia() { throw Error('A media factory is required in this test'); } };
             throw Error(`Unexpected import ${name}`);
         },

@@ -10,6 +10,7 @@ module.exports = async function checkStudentCalendar({ anonymous, teacher, teach
     const received = [];
     let unavailable = false;
     let scheduledDuration = 130;
+    let scheduledEndAt;
     const upstream = createServer(async (req, res) => {
         let serialized = '';
         for await (const chunk of req) serialized += chunk;
@@ -17,7 +18,7 @@ module.exports = async function checkStudentCalendar({ anonymous, teacher, teach
         received.push({ method: req.method, path: req.url, body, signed: req.headers.authorization === `Bearer ${secret}` });
         res.writeHead(unavailable ? 503 : 200, { 'Content-Type': 'application/json' });
         if (req.url === '/onebyone/internal/next-student-lesson-duration') {
-            res.end(JSON.stringify({ durationMinutes: scheduledDuration, privateNote: 'do not return' }));
+            res.end(JSON.stringify({ durationMinutes: scheduledDuration, scheduledEndAt, privateNote: 'do not return' }));
             return;
         }
         const result = body.uid === pupilId ? { ...empty, available: true,
@@ -88,6 +89,41 @@ module.exports = async function checkStudentCalendar({ anonymous, teacher, teach
             assert.deepEqual((await teacher.get(durationPath).query(query)).body, { durationMinutes: null });
         }
         console.log('PASS classroom suggestions use the authorized teacher and learner, return only a valid duration, and fall back when unavailable');
+
+        scheduledDuration = 130;
+        scheduledEndAt = new Date(Date.now() + 55 * 60_000).toISOString();
+        const suggestion = (await teacher.get(durationPath).query(query)).body;
+        assert.equal(suggestion.durationMinutes, 130);
+        assert.match(suggestion.scheduleEndToken, /^[a-f0-9]{48}$/);
+        assert.deepEqual(Object.keys(suggestion).sort(), ['durationMinutes', 'scheduleEndToken']);
+        const origin = new URL(process.env.CLASSFLOW_ISSUER);
+        const tabId = 'lesson-schedule-countdown-teacher';
+        async function post(pathname, body, agent = teacher) {
+            const response = await agent.post(pathname).set('Host', origin.host).set('Origin', origin.origin).send(body);
+            assert.equal(response.status, 200, response.text.slice(0, 240));
+            return response.body.lesson;
+        }
+        const start = { operation: 'create', studentUid: pupilId, tabId, durationMinutes: 130 };
+        const manual = await post(durationPath, start);
+        assert.equal(manual.scheduledEndAt, undefined);
+        await post(durationPath, { operation: 'end', lessonId: manual._id });
+        const edited = await post(durationPath, { ...start, durationMinutes: 131, scheduleEndToken: suggestion.scheduleEndToken });
+        assert.equal(edited.scheduledEndAt, undefined);
+        await post(durationPath, { operation: 'end', lessonId: edited._id });
+        const timed = await post(durationPath, { ...start, scheduleEndToken: suggestion.scheduleEndToken });
+        assert.equal(timed.scheduledEndAt, scheduledEndAt);
+        assert.equal(Date.parse(timed.endAt) - Date.parse(timed.startAt), 130 * 60_000);
+        const rejoined = await post(`${durationPath}/resume`, { tabId: 'lesson-schedule-teacher-refreshed' });
+        assert.equal(rejoined.scheduledEndAt, scheduledEndAt);
+        const inbox = await pupil.get(`${durationPath}/inbox`);
+        assert.equal(inbox.status, 200, inbox.text.slice(0, 240));
+        const invitation = inbox.body.lessons.find((lesson) => lesson._id === timed._id);
+        assert.ok(invitation);
+        assert.equal(invitation.scheduledEndAt, undefined);
+        const joined = await post(durationPath, { operation: 'join', lessonId: timed._id, tabId: 'lesson-schedule-countdown-pupil', studentConfirmed: true }, pupil);
+        assert.equal(joined.scheduledEndAt, undefined);
+        assert.equal((await post(durationPath, { operation: 'end', lessonId: timed._id })).scheduledEndAt, undefined);
+        console.log('PASS an unedited ClassFlow suggestion preserves its absolute finish only for the active teacher, including after a refresh');
     } finally {
         if (previous === undefined) delete process.env.CLASSFLOW_INTERNAL_ORIGIN;
         else process.env.CLASSFLOW_INTERNAL_ORIGIN = previous;

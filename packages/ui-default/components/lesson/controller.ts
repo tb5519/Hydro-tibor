@@ -1,10 +1,12 @@
 import { isPrivateTeacherTab } from '../private_teacher_tab';
 import { isIPad } from '../live_share/ipad';
+import { mountLessonCountdown } from './countdown';
 import { mountLessonMedia, type LessonDesktopReservation } from './media';
 
 export interface Lesson {
   _id: string; domainId: string; workspaceId: string; teacherUid: number; studentUid: number;
   teacherName: string; studentName: string; title: string; startAt: string; endAt: string;
+  scheduledEndAt?: string;
   status: 'scheduled' | 'active' | 'ended' | 'cancelled'; teacherJoined: boolean; studentJoined: boolean;
   apiUrl?: string; socketUrl?: string; canTeach?: boolean; domainName?: string;
 }
@@ -115,7 +117,7 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
   let booking = false;
   let durationLookup: AbortController | undefined;
   let durationEdited = false;
-  let suggestedDuration = false;
+  let suggestedDuration: { minutes: number; scheduleEndToken?: string } | undefined;
   let reminderLesson: Lesson | null = null;
   let contentDocument = document;
   let contentRelease: (() => void) | undefined;
@@ -135,6 +137,7 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
   // needs its own ownership identity; normal content navigation keeps this host.
   const tabId = Array.from(window.crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, '0')).join('');
   const timestamp = () => now() + skew;
+  const countdown = mountLessonCountdown(timestamp);
   const on = (target: EventTarget, name: string, listener: EventListener) => {
     target.addEventListener(name, listener); disposers.push(() => target.removeEventListener(name, listener));
   };
@@ -459,7 +462,7 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
     cancelDurationLookup();
     duration.value = String(defaultDurationMinutes);
     durationEdited = false;
-    suggestedDuration = false;
+    suggestedDuration = undefined;
     if (dialog.open && !booking && selection && !busy && !active) {
       const path = safeRoute(config.apiUrl, 'lesson');
       if (path) {
@@ -476,7 +479,9 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
       const minutes = result.durationMinutes;
       if (Number.isSafeInteger(minutes) && minutes >= 1 && minutes <= maxDurationMinutes) {
         duration.value = String(minutes);
-        suggestedDuration = true;
+        const token = result.scheduleEndToken;
+        const scheduleEndToken = typeof token === 'string' && /^[a-f0-9]{48}$/.test(token) ? token : undefined;
+        suggestedDuration = { minutes, scheduleEndToken };
       }
     } catch { /* Keep the editable default when the calendar is unavailable. */ }
     finally {
@@ -607,6 +612,8 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
   }
   function renderActive(message?: string) {
     lessonBar.hidden = !active;
+    countdown.setEnd(active?.status === 'active' && active.teacherUid === config.uid && active.teacherJoined
+      ? active.scheduledEndAt : undefined);
     if (!active) return;
     lessonBarName.textContent = active.title || '一对一课堂';
     end.hidden = active.teacherUid !== config.uid;
@@ -769,7 +776,7 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
     recoveryQueued = false;
     if (clearHint) writeHint(null);
     cancelPendingDesktop();
-    closeSocket(); stopSharing(clearAnnotations, confirmedEndLessonId); media.stop(); lessonBar.hidden = true;
+    closeSocket(); stopSharing(clearAnnotations, confirmedEndLessonId); media.stop(); renderActive();
     if (message) showMessage(message);
     renderRoster(); renderSchedules();
     applyPageScope();
@@ -1015,6 +1022,8 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
     formError.hidden = true;
     let startAt: string | undefined;
     const durationMinutes = duration.valueAsNumber;
+    const scheduleEndToken = !booking && suggestedDuration?.minutes === durationMinutes
+      ? suggestedDuration.scheduleEndToken : undefined;
     try {
       if (booking) {
         startAt = lessonStartIso(date.value);
@@ -1030,7 +1039,7 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
     let transferred = false;
     try {
       const result = await api({ operation: 'create', studentUid: selection, ...(startAt ? { startAt } : {}),
-        durationMinutes, title: lessonTitle.value.trim() || '一对一课堂' });
+        durationMinutes, ...(scheduleEndToken ? { scheduleEndToken } : {}), title: lessonTitle.value.trim() || '一对一课堂' });
       if (disposed || generation !== version || !result.lesson) return;
       replaceLesson(result.lesson);
       if (booking) { dialog.close(); showMessage(`已预约 ${timeText(result.lesson.startAt)}，到时提醒学员上课。`); }
@@ -1165,7 +1174,7 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
   });
   on(search, 'input', renderRoster);
   on(duration, 'input', () => {
-    cancelDurationLookup(); durationEdited = true; suggestedDuration = false; formError.hidden = true; renderCreateState();
+    cancelDurationLookup(); durationEdited = true; suggestedDuration = undefined; formError.hidden = true; renderCreateState();
   });
   on(form, 'submit', event => { event.preventDefault(); void create(); });
   on(reminder, 'cancel', event => { event.preventDefault(); snooze(); });
@@ -1200,6 +1209,7 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
   });
   const wake = () => {
     if (disposed) return;
+    countdown.tick();
     if (notificationSocket && now() - lastNotificationAt > 60000) reconnectNotifications();
     else if (!notificationSocket) scheduleNotifications(true);
     void refreshInbox();
@@ -1240,11 +1250,13 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
     if (active && timestamp() >= +new Date(active.endAt) + overtimeMs) {
       replaceLesson({ ...active, status: 'ended', teacherJoined: false, studentJoined: false });
     }
+    countdown.tick();
     renderHomeCards(); updateReminder();
   }, 1000);
   function dispose() {
     if (disposed) return;
     disposed = true; generation++; cancelPendingDesktop(); closeSocket(); closeNotifications(); clearTimeout(shareRetryTimer); media.dispose();
+    countdown.dispose();
     clearTimeout(inboxTimer); clearTimeout(pollTimer); clearTimeout(messageTimer); clearInterval(pulse); clearInterval(clock);
     fetches.forEach(abort => abort.abort()); fetches.clear();
     disposers.forEach(remove => remove()); contentRelease?.(); clearHomeCards();
