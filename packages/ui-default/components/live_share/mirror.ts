@@ -420,6 +420,7 @@ export async function mirrorPackets(event: RREvent, sequence: number): Promise<a
 
 /** A single ordered receiver, with bounded compressed/uncompressed memory and no silent gaps. */
 export class MirrorAssembler {
+  private hasSnapshot = false;
   private fragments = new Map<string, { sequence: number; total: number; encoding: string; chunks: Map<number, string>; size: number; at: number }>();
   private last = 0;
   private size = 0;
@@ -494,12 +495,16 @@ export class MirrorAssembler {
       event = JSON.parse(text);
     }
     if (!event || this.disposed || generation !== this.generation) return;
+    // A late viewer can join while the sender is flushing the previous
+    // batch. Those node IDs mean nothing until our first full snapshot.
+    if (!this.hasSnapshot && event.type === 3) return;
     // The source/transport sends events in order. Never apply an incremental event after a missing one.
     if (data.sequence !== this.last + 1 && event.type !== 2 && event.type !== 4) throw new Error('sequence gap');
     const safe = sanitizeMirrorEvent(event);
     if (!safe) throw new Error('unsafe event');
     // A later complete snapshot supersedes any interrupted older snapshot.
     if (safe.type === 2) {
+      this.hasSnapshot = true;
       for (const [id, item] of this.fragments) if (item.sequence < data.sequence) {
         this.fragments.delete(id); this.size -= item.size;
       }
@@ -509,7 +514,7 @@ export class MirrorAssembler {
     if (!this.disposed) this.emit(safe);
   }
 
-  reset() { this.generation++; clearTimeout(this.fragmentTimer); this.fragments.clear(); this.size = 0; this.last = 0; }
+  reset() { this.generation++; clearTimeout(this.fragmentTimer); this.fragments.clear(); this.size = 0; this.last = 0; this.hasSnapshot = false; }
   dispose() { this.disposed = true; this.reset(); }
 }
 

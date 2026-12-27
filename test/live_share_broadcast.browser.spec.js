@@ -173,6 +173,24 @@ it('teacher broadcasts the real page to two readonly viewers with live code, not
         && [...document.querySelectorAll('[data-share-annotation-text]')].some(n => n.textContent === '代码重点')
         && [...document.querySelectorAll('[data-share-annotation-text]')].some(n => n.textContent === '课堂重点'));
 
+    const resize = '[data-share-drawing-note-resize]';
+    const grip = await teacher.locator(resize).boundingBox();
+    const size = (page) => page.locator('[data-share-drawing-note]').evaluate((node) => [node.offsetWidth, node.offsetHeight]);
+    const [width, height] = await size(teacher);
+    await teacher.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
+    await teacher.mouse.down();
+    await teacher.mouse.move(grip.x + grip.width / 2 + 120, grip.y + grip.height / 2 + 60, { steps: 5 });
+    await teacher.mouse.up();
+    const resized = await size(teacher);
+    assert.deepEqual(resized, [width + 120, height + 60]);
+    for (const page of [first, second]) {
+        assert.equal(await page.locator(resize).count(), 0, 'viewer pen access does not allow resizing teacher notes');
+        await page.waitForFunction(([w, h]) => {
+            const note = document.querySelector('[data-share-drawing-note]');
+            return note?.offsetWidth === w && note.offsetHeight === h;
+        }, resized);
+    }
+
     // A teacher can leave this question and return in the same lesson. Fresh DOM,
     // editor and page IDs must rebuild all three durable annotation kinds.
     active = false; await delivery;
@@ -192,6 +210,20 @@ it('teacher broadcasts the real page to two readonly viewers with live code, not
         && [...document.querySelectorAll('[data-share-annotation-text]')].some(n => n.textContent === '代码重点')
         && [...document.querySelectorAll('[data-share-annotation-text]')].some(n => n.textContent === '课堂重点'));
     assert.equal(await teacher.locator('[data-share-annotation-input]').count(), 2);
+    for (const page of pages) assert.deepEqual(await size(page), resized, 'returning to the page restores the last teacher-selected size');
+
+    // Even a full-height note cannot fit this many lines. A viewer may scroll the note, never the teacher's page.
+    const input = '[data-share-drawing-note-input]';
+    const overflow = Array.from({ length: 60 }, (_, i) => `第 ${i + 1} 行`).join('\n');
+    await teacher.locator(input).fill(overflow);
+    await first.waitForFunction((text) => {
+        const node = document.querySelector('[data-share-drawing-note-input]');
+        return node?.value === text && node.readOnly && node.scrollHeight > node.clientHeight;
+    }, overflow);
+    await first.locator(input).hover();
+    await first.mouse.wheel(0, 180);
+    await first.waitForFunction(() => document.querySelector('[data-share-drawing-note-input]').scrollTop > 0);
+    assert.equal(await teacher.evaluate(() => window.scrollY), 0, 'scrolling overflow stays local to the viewer');
 
     assert.deepEqual(errors, []);
     await Promise.all(pages.map((p) => p.evaluate(() => window.adapter.dispose())));

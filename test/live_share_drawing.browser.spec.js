@@ -10,17 +10,19 @@ let playwright;
 for (const location of ['playwright', path.join(os.homedir(), '.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright')]) {
     try { playwright = require(location); break; } catch { /* Bundled browser runtime. */ }
 }
-const executablePath = [process.env.HERO_CHROMIUM_PATH, playwright?.chromium.executablePath(),
-    path.join(os.homedir(), 'Library/Caches/ms-playwright/chromium-1140/chrome-mac/Chromium.app/Contents/MacOS/Chromium')]
+const webkit = process.env.LIVE_SHARE_BROWSER === 'webkit';
+const engine = webkit ? playwright?.webkit : playwright?.chromium;
+const executablePath = (webkit ? [engine?.executablePath()] : [process.env.HERO_CHROMIUM_PATH, engine?.executablePath(),
+    path.join(os.homedir(), 'Library/Caches/ms-playwright/chromium-1140/chrome-mac/Chromium.app/Contents/MacOS/Chromium')])
     .find((candidate) => candidate && fs.existsSync(candidate));
 let browser;
 let script;
 before(async () => {
-    assert(executablePath, 'Chromium is required for temporary drawing tests');
+    assert(executablePath, (webkit ? 'WebKit' : 'Chromium') + ' is required for temporary drawing tests');
     script = buildSync({ stdin: { contents: `export * from './packages/ui-default/components/live_share/drawing';
             export { registerDrawingEditor } from './packages/ui-default/components/live_share/drawing_anchor';`, resolveDir:root },
         bundle: true, format: 'iife', globalName: 'Drawing', write: false }).outputFiles[0].text;
-    browser = await playwright.chromium.launch({ executablePath, headless: true });
+    browser = await engine.launch({ executablePath, headless: true });
 });
 after(async () => { await browser?.close(); });
 
@@ -108,10 +110,23 @@ async function scrollingPage() {
 
 const strokeSelector = '[data-share-drawing-stroke] path:nth-child(2)';
 const noteSelector = '[data-share-drawing-note]';
+const resizeSelector = '[data-share-drawing-note-resize]';
 const center = async (locator) => locator.evaluate((node) => {
     const box = node.getBoundingClientRect();
     return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
 });
+
+async function dragControl(page, selector, dx, dy) {
+    const { x, y } = await center(page.locator(selector));
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + dx, y + dy, { steps: 6 });
+    await page.mouse.up();
+}
+
+const noteBounds = (page) => page.locator(noteSelector).evaluate((node) => ({
+    x: node.offsetLeft, y: node.offsetTop, width: node.offsetWidth, height: node.offsetHeight,
+}));
 
 it('learner ink has a distinct fixed identity and cannot acquire a persistent teacher label', async () => {
     const f = await fixture(1);
@@ -610,6 +625,99 @@ it('Shift+Enter fixes a stroke with a compact live label, preserves empty labels
     } finally { await f.close(); }
 });
 
+it('pinned code fits on both screens despite different site textarea fonts and a zoomed mirror', async () => {
+    const f = await fixture(.72);
+    try {
+        // The production typography rule used to override only the textarea, leaving the measuring element in Arial.
+        for (const page of [f.teacher, f.student]) await page.addStyleTag({ content: `
+            body{--code-font-family:${page === f.teacher ? '"Courier New", monospace' : 'Georgia, serif'}}
+            textarea{font-family:var(--code-font-family)!important}` });
+        await draw(f.teacher, await f.teacher.locator('#stage').boundingBox(), [[501, 341], [518, 355], [544, 367]]);
+        await f.teacher.keyboard.press('Shift+Enter');
+        const input = '[data-share-drawing-note-input]';
+        for (const text of [
+            "if a == 'abc' and b == '666':\n    print('登录成功')\nelse:\n    print('登录失败')",
+            `if i in items:\n\tprint("${'i'.repeat(110)}")\n\t# 最后一行也要看得见\n`,
+            '注意中文标点与缩进。'.repeat(18),
+        ]) {
+            await f.teacher.locator(input).fill(text);
+            await f.student.waitForFunction((text) => document.querySelector('[data-share-drawing-note-input]')?.value === text, text);
+            const bounds = await noteBounds(f.teacher);
+            assert.deepEqual(bounds, await noteBounds(f.student));
+            assert(bounds.x >= 0 && bounds.y >= 0 && bounds.x + bounds.width <= 800 && bounds.y + bounds.height <= 560,
+                'a note at the bottom-right edge should fit inside the shared stage');
+            for (const page of [f.teacher, f.student]) {
+                const metrics = await page.locator(input).evaluate((node) => ({
+                    width: node.clientWidth, height: node.clientHeight, scrollWidth: node.scrollWidth, scrollHeight: node.scrollHeight,
+                }));
+                assert(metrics.scrollWidth <= metrics.width && metrics.scrollHeight <= metrics.height,
+                    `auto-sized label should show all text without scrolling: ${JSON.stringify(metrics)}`);
+            }
+        }
+        assert.deepEqual(f.errors, []);
+    } finally { await f.close(); }
+});
+
+it('only the teacher can resize a pinned label from the lower right, and both screens retain its size when editing and moving', async () => {
+    const scale = 1.35;
+    const f = await fixture(scale);
+    try {
+        await draw(f.teacher, await f.teacher.locator('#stage').boundingBox());
+        await f.teacher.keyboard.press('Shift+Enter');
+        const input = f.teacher.locator('[data-share-drawing-note-input]');
+        await input.fill('第一行\n第二行');
+        await f.student.locator(noteSelector).waitFor();
+        assert.equal(await f.student.locator(resizeSelector).count(), 0);
+        const initial = await noteBounds(f.teacher);
+        const corner = await center(f.teacher.locator(resizeSelector));
+        const box = await f.teacher.locator(noteSelector).boundingBox();
+        assert(Math.abs(corner.x - box.x - box.width) < 15 && Math.abs(corner.y - box.y - box.height) < 15);
+        await dragControl(f.teacher, resizeSelector, 200 * scale, 100 * scale);
+        const resized = await noteBounds(f.teacher);
+        assert.deepEqual(resized, { ...initial, width: initial.width + 200, height: initial.height + 100 },
+            'pointer distances map to the shared coordinate space and the upper left stays fixed');
+        await f.student.waitForFunction(({ width, height }) => {
+            const node = document.querySelector('[data-share-drawing-note]');
+            return node.offsetWidth === width && node.offsetHeight === height;
+        }, resized);
+        await input.fill('修改后');
+        await f.student.waitForFunction(() => document.querySelector('[data-share-drawing-note-input]').value === '修改后');
+        assert.deepEqual(await noteBounds(f.teacher), resized);
+        assert.deepEqual(await noteBounds(f.student), resized);
+        await dragControl(f.teacher, resizeSelector, -40 * scale, -20 * scale);
+        await dragControl(f.teacher, '[data-share-drawing-note-drag]', 40 * scale, 20 * scale);
+        const moved = { x: resized.x + 40, y: resized.y + 20, width: resized.width - 40, height: resized.height - 20 };
+        assert.deepEqual(await noteBounds(f.teacher), moved);
+        await f.student.waitForFunction(({ x, y }) => {
+            const node = document.querySelector('[data-share-drawing-note]');
+            return node.offsetLeft === x && node.offsetTop === y;
+        }, moved);
+        assert.deepEqual(await noteBounds(f.student), moved);
+        const extra = '代码和注释\n'.repeat(12);
+        await input.fill(extra);
+        await f.student.waitForFunction((value) => document.querySelector('[data-share-drawing-note-input]').value === value, extra);
+        const grown = await noteBounds(f.teacher);
+        assert(grown.width === moved.width && grown.height > moved.height, 'new lines can still expand a manually sized note');
+        assert.deepEqual(await noteBounds(f.student), grown);
+        for (const page of [f.teacher, f.student]) {
+            assert(await page.locator('[data-share-drawing-note-input]').evaluate((node) => node.scrollHeight <= node.clientHeight));
+        }
+        await input.fill('第一行\n第二行');
+        await f.teacher.locator(resizeSelector).dblclick();
+        const reset = await noteBounds(f.teacher);
+        assert.deepEqual(reset, { ...initial, x: moved.x, y: moved.y }, 'double-click restores automatic size without undoing the move');
+        await f.student.waitForFunction(({ width, height }) => {
+            const node = document.querySelector('[data-share-drawing-note]');
+            return node.offsetWidth === width && node.offsetHeight === height;
+        }, reset);
+        assert(await f.teacher.evaluate(() => window.packets.every(Drawing.validDrawingPacket)));
+        await f.teacher.locator('[data-share-drawing-note-delete]').click();
+        await f.student.locator(noteSelector).waitFor({ state: 'detached' });
+        assert.equal(await f.teacher.locator(noteSelector).count(), 0);
+        assert.deepEqual(f.errors, []);
+    } finally { await f.close(); }
+});
+
 it('multiple pinned strokes survive later marks and never steal note typing, IME, expired-stroke shortcuts or controls outside the shared surface', { timeout: 20000 }, async () => {
     const f = await fixture(1);
     try {
@@ -733,18 +841,22 @@ it('restores only teacher pinned ink in the same lesson and remaps its content a
         await draw(page, await page.locator('#focus').boundingBox());
         await page.keyboard.press('Shift+Enter');
         await page.locator(`${noteSelector} textarea`).fill('圈的重点仍在');
-        await page.waitForTimeout(100);
+        await dragControl(page, resizeSelector, 140, 60);
+        const resized = await noteBounds(page);
         const oldAnchor = await page.evaluate(() => packets[0].anchor.nodeId);
         await draw(page, await page.locator('#focus').boundingBox(), [[200, 30], [240, 60]]);
         await start();
         await page.locator(`${noteSelector} textarea`).waitFor({ state: 'visible' });
         assert.equal(await page.locator(`${noteSelector} textarea`).inputValue(), '圈的重点仍在');
+        assert.deepEqual(await noteBounds(page), resized, 'a restored teacher note retains its manual dimensions');
+        await page.locator(`${noteSelector} textarea`).fill('修改');
+        assert.deepEqual(await noteBounds(page), resized, 'typing after reload respects the manual size');
         assert.equal(await page.locator('[data-share-drawing-stroke]').count(), 1, 'temporary ink is not persisted');
         assert.notEqual(await page.evaluate(() => packets[0].anchor.nodeId), oldAnchor, 'new document node identity is used');
         await start('another-ink-lesson'); await page.waitForTimeout(850);
         assert.equal(await page.locator(noteSelector).count(), 0, 'new session must not replay old ink');
         await start(); await page.locator(`${noteSelector} textarea`).waitFor({ state: 'visible' });
-        await page.locator(`${noteSelector} button`).click();
+        await page.locator('[data-share-drawing-note-delete]').click();
         await start(); await page.waitForTimeout(850);
         assert.equal(await page.locator(noteSelector).count(), 0, 'deleted notes do not resurrect');
         assert.deepEqual(errors, []);

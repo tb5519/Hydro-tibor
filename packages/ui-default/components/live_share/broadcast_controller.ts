@@ -325,6 +325,7 @@ export function installBroadcastController(config: LiveShareConfig, bridge: Broa
       });
     }
     viewport.addEventListener('wheel', (event) => {
+      if ((event.target as Element)?.matches?.('[data-share-drawing-note-input][data-share-note-scroll]')) return;
       event.preventDefault(); event.stopImmediatePropagation();
       viewWheel(event);
     }, { passive: false, capture: true });

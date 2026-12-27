@@ -100,7 +100,12 @@ export function attachBroadcastViewer(options: CommonOptions & {
   // Mirrors have their own sandbox-document guards. This also closes the overlay/editor/IDE surface
   // so a click, key, drop or wheel can never act on either the teacher or the learner's hidden draft.
   const blockedEvents = ['click', 'dblclick', 'auxclick', 'submit', 'keydown', 'keyup', 'input', 'change', 'wheel', 'touchstart', 'dragstart', 'drop'];
-  const block = (event: Event) => { event.preventDefault(); event.stopImmediatePropagation(); };
+  const block = (event: Event) => {
+    // Let the learner read an oversized note locally, never pan the shared page.
+    if ((event.type === 'wheel' || event.type === 'touchstart')
+      && (event.target as Element)?.matches?.('[data-share-drawing-note-input][data-share-note-scroll]')) return;
+    event.preventDefault(); event.stopImmediatePropagation();
+  };
   for (const name of blockedEvents) root.addEventListener(name, block, { capture: true, passive: false });
   let disposed = false;
   return {

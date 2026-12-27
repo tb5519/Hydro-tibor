@@ -31,13 +31,17 @@ const IDLE_MS = 12000;
 const namespace = 'http://www.w3.org/2000/svg';
 type Point = [number, number];
 type Note = NonNullable<DrawingPacket['note']>;
+type NoteSize = Pick<Note, 'width' | 'height'>;
 type Stroke = { node: SVGGElement; wrapper: SVGGElement; clipPath: SVGClipPathElement; clipRect: SVGRectElement;
   binding?: DrawingAnchorBinding; transform: DrawingMatrix; clip: DrawingClip; visible: boolean; geometryKey?: string; paths: SVGPathElement[]; points: Point[]; bounds: { left: number; top: number; right: number; bottom: number } | null; sequence: number;
   ended: boolean; expiry: number; removal: number; expiresAt: number; role: DrawingRole;
-  note?: Note; bubble?: HTMLDivElement; input?: HTMLTextAreaElement; connector?: SVGLineElement; moved?: boolean };
+  note?: Note; bubble?: HTMLDivElement; input?: HTMLTextAreaElement; connector?: SVGLineElement; moved?: boolean; customSize?: NoteSize };
 
-const noteFont = '15px/20px Arial,"Microsoft YaHei","PingFang SC",sans-serif';
-const notePadding = '2px 8px 7px';
+// The site sets an !important, account-specific textarea font. Use the same
+// code metrics for the measuring element, the teacher and the read-only copy.
+const noteTextStyle = 'box-sizing:border-box;padding:2px 8px 7px;font:15px/20px Menlo,Consolas,"Liberation Mono",monospace!important;tab-size:4;letter-spacing:normal;white-space:pre-wrap;overflow-wrap:anywhere;word-break:normal';
+const noteChrome = 14; // 12px drag strip and two 1px borders
+const noteMargin = 8;
 const clamp = (value: number, min: number, max: number) => Math.min(Math.max(min, max), Math.max(min, value));
 
 export function validDrawingPacket(value: any): value is DrawingPacket {
@@ -122,16 +126,26 @@ export function attachTemporaryDrawing(options: {
   const definitions = doc.createElementNS(namespace, 'defs'); layer.append(definitions);
   const measure = doc.createElement('div');
   measure.dataset.liveShareUi = ''; measure.dataset.liveSharePrivate = '';
-  measure.style.cssText = `all:initial;position:absolute;left:0;top:0;visibility:hidden;pointer-events:none;box-sizing:border-box;min-width:0;max-width:none;padding:${notePadding};font:${noteFont};letter-spacing:normal;white-space:pre;overflow-wrap:anywhere;word-break:normal`;
+  measure.style.cssText = `all:initial;position:absolute;left:0;top:0;visibility:hidden;pointer-events:none;min-width:0;max-width:none;height:0;overflow:hidden;${noteTextStyle}`;
   options.container.append(measure);
   const style = doc.createElement('style'); style.dataset.liveShareUi = ''; style.dataset.liveSharePrivate = '';
-  style.textContent = '[data-share-drawing-note-input]::-webkit-scrollbar{display:none;width:0;height:0}';
+  style.textContent = `
+    [data-share-drawing-note-resize]::after {
+      content:"";position:absolute;right:8px;bottom:8px;width:10px;height:10px;
+      background:repeating-linear-gradient(135deg,transparent 0 2px,currentColor 2px 3.5px);
+      clip-path:polygon(100% 0,100% 100%,0 100%);
+    }
+    [data-share-drawing-note-resize]:is(:hover,:focus-visible,:active)::after { color:#7754c8 }
+    [data-share-drawing-note-resize]:focus-visible { outline:2px solid #a58ae5!important }
+    [data-share-drawing-note-input]::-webkit-scrollbar { width:5px }
+    [data-share-drawing-note-input]::-webkit-scrollbar-thumb { background:#cbb9ef;border-radius:4px }
+  `;
   options.container.append(style);
   const strokes = new Map<string, Stroke>();
   const seen = new Set<string>();
   const outgoing = new Map<string, DrawingPacket[]>();
   type SavedStroke = { id: string; packets: DrawingPacket[]; bookmark?: ElementBookmark; frames?: ElementBookmark[]; frame?: ElementBookmark;
-    editor?: { index: number; fingerprint: string }; reference: DrawingMatrix; mode: DrawingAnchorBinding['mode'] };
+    editor?: { index: number; fingerprint: string }; reference: DrawingMatrix; mode: DrawingAnchorBinding['mode']; resized?: boolean; moved?: boolean };
   const annotationScope = canAnnotate && options.penRole !== 'student' ? options.annotationScope : undefined;
   const annotationStore = canAnnotate && options.penRole !== 'student' ? options.annotationStore : undefined;
   const hasAnnotationCache = !!annotationScope || !!annotationStore;
@@ -164,7 +178,11 @@ export function attachTemporaryDrawing(options: {
       const bookmark = bookmarkElement(node);
       if (valid && current === base && bookmark && (!frameId || frame)) item = { id, packets, bookmark, frames, ...(frame ? { frame } : {}), reference: binding.reference, mode: binding.mode };
     }
-    if (item) { saved.set(id, item); saveDrafts(); }
+    if (item) {
+      if (stroke.customSize) item.resized = true;
+      if (stroke.moved) item.moved = true;
+      saved.set(id, item); saveDrafts();
+    }
   }
   function restoreStrokes() {
     if (!hasAnnotationCache || !connected || disposed) return;
@@ -201,6 +219,8 @@ export function attachTemporaryDrawing(options: {
       for (const packet of packets) receive(packet, 'teacher');
       const stroke = strokes.get(item.id);
       if (!stroke?.note) continue;
+      if (item.resized === true) stroke.customSize = { width: stroke.note.width, height: stroke.note.height };
+      stroke.moved = item.moved === true || !!stroke.customSize;
       stroke.binding = { ...captured, anchor, reference: item.reference, mode: item.mode };
       outgoing.set(item.id, packets); refreshGeometry(item.id, stroke, true);
       for (const packet of packets) options.send?.(packet);
@@ -215,7 +235,7 @@ export function attachTemporaryDrawing(options: {
   let flushTimer = 0;
   let scanTimer = 0;
   let geometryFrame = 0;
-  let dragging: { id: string; pointer: number; start: Point; x: number; y: number; handle: HTMLElement } | null = null;
+  let dragging: { id: string; pointer: number; start: Point; x: number; y: number; handle: HTMLElement; size?: NoteSize } | null = null;
   let noteTimer = 0;
   const pendingNotes = new Set<string>();
   const composing = new Set<Window>();
@@ -256,7 +276,8 @@ export function attachTemporaryDrawing(options: {
     const visible = !!geometry && clip.width > 0 && clip.height > 0 && !!stroke.points.length
       && bounds.right + 4 >= clip.x && bounds.left - 4 <= clip.x + clip.width
       && bounds.bottom + 4 >= clip.y && bounds.top - 4 <= clip.y + clip.height;
-    const key = [...transform, clip.x, clip.y, clip.width, clip.height, Number(visible)].join(',');
+    const key = [...transform, clip.x, clip.y, clip.width, clip.height, Number(visible),
+      ...(stroke.note ? [options.container.clientWidth, options.container.clientHeight] : [])].join(',');
     if (!force && stroke.geometryKey === key) return;
     stroke.geometryKey = key; stroke.transform = transform; stroke.clip = clip; stroke.visible = visible;
     stroke.node.setAttribute('transform', `matrix(${transform.join(' ')})`);
@@ -369,16 +390,32 @@ export function attachTemporaryDrawing(options: {
     if (packet.phase === 'delete' && hasAnnotationCache) { saved.delete(packet.strokeId); saveDrafts(); }
     options.send?.(packet);
   }
-  function noteDimensions(text: string) {
-    measure.textContent = `${text || '字'}\u200b`;
-    measure.style.width = 'max-content'; measure.style.whiteSpace = 'pre';
-    const bounds = viewportClip();
-    const availableWidth = Math.max(36, Math.min(400, bounds.width - 24));
-    const width = clamp(Math.ceil(parseFloat(win.getComputedStyle(measure).width)) + 4, 36, availableWidth);
-    measure.style.width = `${width - 2}px`; measure.style.whiteSpace = 'pre-wrap';
-    return { width, height: clamp(Math.ceil(measure.scrollHeight) + 14, 36, Math.min(800, bounds.height - 24)) };
+  function noteLimits(x = noteMargin, y = noteMargin) {
+    return {
+      width: clamp(options.container.clientWidth - x - noteMargin, 36, 960),
+      height: clamp(options.container.clientHeight - y - noteMargin, 36, 800),
+    };
   }
-  function placeNote(stroke: Stroke, size: { width: number; height: number }) {
+  function noteDimensions(text: string, custom?: NoteSize) {
+    const limits = noteLimits();
+    measure.textContent = `${text || '字'}\u200b`;
+    let width = custom?.width;
+    if (!width) {
+      measure.style.width = 'max-content'; measure.style.whiteSpace = 'pre';
+      width = Math.ceil(parseFloat(win.getComputedStyle(measure).width)) + 4;
+    }
+    width = clamp(width, 36, limits.width);
+    measure.style.width = `${width - 2}px`; measure.style.whiteSpace = 'pre-wrap';
+    // Preserve the teacher's chosen width and spare space. Grow vertically
+    // for new lines instead of silently losing the last line on either side.
+    const height = Math.max(custom?.height || 0, measure.scrollHeight + noteChrome);
+    return { width, height: clamp(height, 36, limits.height) };
+  }
+  function fitNote(x: number, y: number, size: NoteSize): Point {
+    return [clamp(x, noteMargin, options.container.clientWidth - size.width - noteMargin),
+      clamp(y, noteMargin, options.container.clientHeight - size.height - noteMargin)];
+  }
+  function placeNote(stroke: Stroke, size: NoteSize) {
     const { left, right, top, bottom } = transformedBounds(stroke);
     const bounds = viewportClip();
     let x = right + 16; let y = top;
@@ -386,8 +423,7 @@ export function attachTemporaryDrawing(options: {
       x = left; y = bottom + 16;
       if (y + size.height > bounds.y + bounds.height - 10) y = top - size.height - 16;
     }
-    const point = referencePoint(stroke, [clamp(x, bounds.x + 8, bounds.x + bounds.width - size.width - 8),
-      clamp(y, bounds.y + 8, bounds.y + bounds.height - size.height - 8)]);
+    const point = referencePoint(stroke, fitNote(x, y, size));
     return { x: point[0], y: point[1] };
   }
   function publishNote(id: string) {
@@ -408,10 +444,11 @@ export function attachTemporaryDrawing(options: {
   }
   function endDrag() {
     if (!dragging) return;
-    const { handle, pointer } = dragging;
+    const { handle, pointer, size: draggingSize } = dragging;
     dragging = null;
     try { if (handle.hasPointerCapture(pointer)) handle.releasePointerCapture(pointer); } catch { /* Already released. */ }
-    handle.style.cursor = 'grab'; flushNotes();
+    if (!draggingSize) handle.style.cursor = 'grab';
+    flushNotes();
   }
   function renderNote(id: string, stroke: Stroke) {
     const note = stroke.note;
@@ -421,14 +458,14 @@ export function attachTemporaryDrawing(options: {
       bubble.dataset.shareDrawingNote = id; bubble.dataset.liveShareUi = ''; bubble.dataset.liveSharePrivate = '';
       bubble.style.cssText = `all:initial;display:block;position:absolute;box-sizing:border-box;min-width:0;min-height:0;max-width:none;max-height:none;padding:0;margin:0;border:1px solid #cbb9ef;border-radius:11px;background:#fffefd;color:#4a4263;box-shadow:0 4px 16px #66508a1a;z-index:2147482001;pointer-events:${options.teacher ? 'auto' : 'none'}`;
       const handle = doc.createElement('div'); handle.dataset.shareDrawingNoteDrag = '';
-      handle.style.cssText = `all:initial;box-sizing:border-box;height:12px;border-radius:10px 10px 0 0;background:#f6f1fe;display:flex;justify-content:center;align-items:center;touch-action:none;cursor:${options.teacher ? 'grab' : 'default'};pointer-events:${options.teacher ? 'auto' : 'none'}`;
+      handle.style.cssText = `all:initial;box-sizing:border-box;height:12px;border-radius:10px 10px 0 0;background:#f6f1fe;display:flex;justify-content:center;align-items:center;touch-action:none;cursor:${canAnnotate ? 'grab' : 'default'};pointer-events:${canAnnotate ? 'auto' : 'none'}`;
       const grip = doc.createElement('span');
       grip.style.cssText = 'all:initial;width:18px;height:3px;border-radius:4px;background:#d8c9ed;pointer-events:none'; handle.append(grip);
       const input = doc.createElement('textarea'); input.dataset.shareDrawingNoteInput = '';
       input.readOnly = !canAnnotate; input.spellcheck = false; input.maxLength = 1000;
-      input.tabIndex = options.teacher ? 0 : -1;
+      input.tabIndex = canAnnotate ? 0 : -1;
       input.setAttribute('aria-label', '笔迹标签'); input.setAttribute('wrap', 'soft');
-      input.style.cssText = `all:initial;display:block;box-sizing:border-box;width:100%;height:calc(100% - 12px);min-width:0;max-width:none;min-height:0;max-height:none;margin:0;padding:${notePadding};border:0;border-radius:0 0 10px 10px;background:transparent;box-shadow:none;outline:none;color:#4a4263;font:${noteFont};letter-spacing:normal;text-align:left;text-indent:0;text-transform:none;white-space:pre-wrap;overflow-wrap:anywhere;word-break:normal;resize:none;overflow-x:hidden;overflow-y:auto;scrollbar-width:none;pointer-events:${options.teacher ? 'auto' : 'none'}`;
+      input.style.cssText = `all:initial;display:block;width:100%;height:calc(100% - 12px);min-width:0;max-width:none;min-height:0;max-height:none;margin:0;border:0;border-radius:0 0 10px 10px;background:transparent;box-shadow:none;outline:none;color:#4a4263;resize:none;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;${noteTextStyle}`;
       bubble.append(handle, input); options.container.append(bubble);
       const connector = doc.createElementNS(namespace, 'line');
       connector.setAttribute('stroke', '#ad99d9'); connector.setAttribute('stroke-width', '1.5');
@@ -449,58 +486,104 @@ export function attachTemporaryDrawing(options: {
           const packet: DrawingPacket = { strokeId: id, phase: 'delete', sequence: current.sequence + 1, points: [] };
           receive(packet); send(packet);
         });
-        bubble.append(close);
-        input.addEventListener('input', () => {
-          const current = strokes.get(id);
-          if (!connected || !current?.note || current.sequence >= 4095) return;
-          const text = input.value.slice(0, 1000); const size = noteDimensions(text);
-          const visual = drawingPoint(current.transform, [current.note.x, current.note.y]);
-          const fitted = referencePoint(current, [clamp(visual[0], 8, options.container.clientWidth - size.width - 8),
-            clamp(visual[1], 8, options.container.clientHeight - size.height - 8)]);
-          const position = current.moved ? { x: fitted[0], y: fitted[1] } : placeNote(current, size);
-          current.note = { text, ...size, ...position }; renderNote(id, current); queueNote(id);
-        });
+        const resize = doc.createElement('button'); resize.type = 'button'; resize.dataset.shareDrawingNoteResize = '';
+        resize.setAttribute('aria-label', '调整笔迹标签大小');
+        resize.title = '拖动调整大小，双击恢复自动大小';
+        resize.style.cssText = 'all:initial;position:absolute;right:-5px;bottom:-5px;width:20px;height:20px;cursor:nwse-resize;touch-action:none;user-select:none;color:#a28acb;border-radius:5px';
+        bubble.append(close, resize);
+        const edit = (origin?: Point) => {
+          if (!connected || !stroke.note || stroke.sequence >= 4095) return;
+          const text = input.value.slice(0, 1000);
+          const size = noteDimensions(text, stroke.customSize);
+          const visual = origin || drawingPoint(stroke.transform, [stroke.note.x, stroke.note.y]);
+          const [x, y] = referencePoint(stroke, fitNote(visual[0], visual[1], size));
+          const position = stroke.moved ? { x, y } : placeNote(stroke, size);
+          stroke.note = { text, ...size, ...position }; renderNote(id, stroke); queueNote(id);
+        };
+        input.addEventListener('input', () => edit());
         input.addEventListener('blur', flushNotes);
-        handle.addEventListener('pointerdown', (event) => {
-          const current = strokes.get(id);
-          if (event.button !== 0 || !connected || !current?.note || current.sequence >= 4095) return;
-          const point = pointFrom(event, win); if (!point) return;
-          cancelEvent(event); endDrag(); current.moved = true;
-          const position = drawingPoint(current.transform, [current.note.x, current.note.y]);
-          dragging = { id, pointer: event.pointerId, start: point, x: position[0], y: position[1], handle };
-          handle.style.cursor = 'grabbing';
-          try { handle.setPointerCapture(event.pointerId); } catch { /* Synthetic tests do not own a pointer. */ }
-        });
-        handle.addEventListener('pointermove', (event) => {
-          if (!dragging || dragging.id !== id || dragging.pointer !== event.pointerId) return;
-          const current = strokes.get(id); const point = pointFrom(event, win);
-          if (!current?.note || !point || current.sequence >= 4095) return;
+        const resizeTo = (x: number, y: number, width: number, height: number) => {
+          const limits = noteLimits(x, y);
+          stroke.customSize = { width: clamp(Math.round(width), 36, limits.width), height: clamp(Math.round(height), 36, limits.height) };
+          stroke.moved = true;
+          edit([x, y]);
+        };
+        for (const control of [handle, resize]) {
+          control.addEventListener('pointerdown', (event: PointerEvent) => {
+            if (event.button !== 0 || dragging || !connected || !stroke.note || stroke.sequence >= 4095) return;
+            const point = pointFrom(event, win); if (!point) return;
+            cancelEvent(event);
+            dragging = { id, pointer: event.pointerId, start: point, handle: control,
+              x: parseFloat(bubble.style.left), y: parseFloat(bubble.style.top),
+              size: control === resize ? { width: bubble.offsetWidth, height: bubble.offsetHeight } : undefined };
+            if (control === handle) handle.style.cursor = 'grabbing';
+            try { control.setPointerCapture(event.pointerId); } catch { /* The pointer may already have been released. */ }
+          });
+          control.addEventListener('pointermove', (event: PointerEvent) => {
+            if (!dragging || dragging.handle !== control || dragging.pointer !== event.pointerId) return;
+            const point = pointFrom(event, win);
+            if (!stroke.note || !point || stroke.sequence >= 4095) return;
+            cancelEvent(event);
+            const { x, y, size, start } = dragging;
+            const dx = point[0] - start[0]; const dy = point[1] - start[1];
+            if (size) {
+              resizeTo(x, y, size.width + dx, size.height + dy);
+            } else {
+              const position = referencePoint(stroke, fitNote(x + dx, y + dy, { width: bubble.offsetWidth, height: bubble.offsetHeight }));
+              stroke.moved = true;
+              stroke.note = { ...stroke.note, x: position[0], y: position[1] };
+              renderNote(id, stroke); queueNote(id);
+            }
+          });
+          for (const name of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) {
+            control.addEventListener(name, (event: PointerEvent) => {
+              if (dragging?.handle === control && dragging.pointer === event.pointerId) endDrag();
+            });
+          }
+        }
+        const resetSize = (event: Event) => {
           cancelEvent(event);
-          const position = referencePoint(current, [
-            clamp(dragging.x + point[0] - dragging.start[0], 8, options.container.clientWidth - current.note.width - 8),
-            clamp(dragging.y + point[1] - dragging.start[1], 8, options.container.clientHeight - current.note.height - 8)]);
-          current.note = { ...current.note, x: position[0], y: position[1] };
-          renderNote(id, current); queueNote(id);
+          stroke.customSize = undefined; edit(); flushNotes();
+        };
+        resize.addEventListener('dblclick', resetSize);
+        resize.addEventListener('keydown', (event) => {
+          if (event.key === 'Enter' || event.key === ' ') return resetSize(event);
+          if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return;
+          cancelEvent(event);
+          const step = event.shiftKey ? 40 : 8;
+          resizeTo(parseFloat(bubble.style.left), parseFloat(bubble.style.top),
+            bubble.offsetWidth + (event.key === 'ArrowRight' ? step : event.key === 'ArrowLeft' ? -step : 0),
+            bubble.offsetHeight + (event.key === 'ArrowDown' ? step : event.key === 'ArrowUp' ? -step : 0));
         });
-        for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) handle.addEventListener(name, endDrag);
       }
     }
     const { bubble, input, connector } = stroke;
-    const position = drawingPoint(stroke.transform, [note.x, note.y]);
-    bubble!.style.left = `${position[0]}px`; bubble!.style.top = `${position[1]}px`;
+    const limits = noteLimits();
+    const width = Math.min(note.width, limits.width);
+    let height = Math.min(note.height, limits.height);
     bubble!.style.visibility = stroke.visible ? 'visible' : 'hidden';
-    const clip = viewportClip();
-    bubble!.style.clipPath = `inset(${Math.max(-8, clip.y - position[1])}px ${Math.max(-8, position[0] + note.width - clip.x - clip.width)}px ${Math.max(-8, position[1] + note.height - clip.y - clip.height)}px ${Math.max(-8, clip.x - position[0])}px)`;
-    bubble!.style.width = `${note.width}px`; bubble!.style.height = `${note.height}px`;
+    bubble!.style.width = `${width}px`; bubble!.style.height = `${height}px`;
     input!.readOnly = !canAnnotate || stroke.sequence >= 4095;
     if (input!.value !== note.text) input!.value = note.text;
-    if (input!.scrollHeight <= input!.clientHeight) input!.scrollTop = 0;
-    const cx = position[0] + note.width / 2; const cy = position[1] + note.height / 2;
+    // A narrower window or different fallback glyphs can add visual rows.
+    // Fit them locally without overwriting the shared size on the receiving end.
+    if (input!.scrollHeight > input!.clientHeight && height < limits.height) {
+      height = Math.min(limits.height, input!.scrollHeight + noteChrome);
+      bubble!.style.height = `${height}px`;
+    }
+    const overflow = input!.scrollHeight > input!.clientHeight;
+    input!.toggleAttribute('data-share-note-scroll', overflow);
+    if (!overflow) input!.scrollTop = 0;
+    input!.style.pointerEvents = canAnnotate || overflow ? 'auto' : 'none';
+    const visual = drawingPoint(stroke.transform, [note.x, note.y]);
+    const position = fitNote(visual[0], visual[1], { width, height });
+    bubble!.style.left = `${position[0]}px`; bubble!.style.top = `${position[1]}px`;
+    const cx = position[0] + width / 2; const cy = position[1] + height / 2;
     const points = stroke.points.map((point) => drawingPoint(stroke.transform, point));
     let end = points[0];
     for (const point of points) if (Math.hypot(point[0] - cx, point[1] - cy) < Math.hypot(end[0] - cx, end[1] - cy)) end = point;
     const dx = end[0] - cx; const dy = end[1] - cy;
-    const fraction = Math.min(1, note.width / 2 / Math.max(.001, Math.abs(dx)), note.height / 2 / Math.max(.001, Math.abs(dy)));
+    const fraction = Math.min(1, width / 2 / Math.max(.001, Math.abs(dx)), height / 2 / Math.max(.001, Math.abs(dy)));
     connector!.setAttribute('x1', String(cx + dx * fraction)); connector!.setAttribute('y1', String(cy + dy * fraction));
     connector!.setAttribute('x2', String(end[0])); connector!.setAttribute('y2', String(end[1]));
   }
@@ -571,6 +654,7 @@ export function attachTemporaryDrawing(options: {
   function bind(eventWindow: Window) {
     const down = (event: PointerEvent) => {
       if (!connected || (options.penRole === 'student' && !studentPenEnabled) || !within(event, eventWindow)) return;
+      if (inputButton === 0 && (event.target as Element)?.matches?.('[data-share-drawing-note-input][data-share-note-scroll]')) return;
       const image = eventWindow === win ? replayImageTarget(event) : undefined;
       if (image === null) return;
       const secondaryClick = (image || options.imageSurface) && inputButton === 2 && event.button === 0 && event.ctrlKey;
@@ -631,7 +715,7 @@ export function attachTemporaryDrawing(options: {
     const blur = () => {
       // Focus entering a child frame blurs its parent window. Only an actual
       // loss of browser/page focus should finish the current stroke.
-      win.setTimeout(() => { if (!doc.hasFocus()) finish(); }, 0);
+      win.setTimeout(() => { if (!doc.hasFocus()) { finish(); endDrag(); } }, 0);
     };
     const keydown = (event: KeyboardEvent) => {
       if (options.handleNoteShortcut === false || !canAnnotate || !connected || event.key !== 'Enter' || !event.shiftKey || event.altKey || event.ctrlKey || event.metaKey

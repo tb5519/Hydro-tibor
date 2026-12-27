@@ -117,6 +117,26 @@ it('keeps live DOM updates flowing when external stylesheets stall, with bounded
     assert.deepEqual(errors, []);
 });
 
+it('ignores trailing increments on join and reconnect but rejects gaps after the snapshot', async (t) => {
+    const { page, errors } = await fixture(t);
+    for (const attempt of [1, 2]) {
+        await page.evaluate((n) => {
+            if (n === 2) { viewer.setConnected(false); viewer.setConnected(true); }
+            viewer.receive({ type: 'rrweb-batch', sequence: 12, events: [1, 2].map((y) => ({
+                type: 3, timestamp: Date.now(), data: { source: 3, id: 6, x: 0, y },
+            })) });
+            window.sequence = 13;
+            snapshot('新课堂画面' + n);
+        }, attempt);
+        await page.waitForFunction((n) => readies === n && currentText()[0] === '新课堂画面' + n, attempt);
+    }
+    assert.equal(await page.evaluate(() => statuses.some((status) => status.includes('中断'))), false);
+    await page.evaluate(() => { window.sequence = 16; change('不能跳过第 16 包'); });
+    await page.waitForFunction(() => statuses.some((status) => status.includes('中断')));
+    assert.deepEqual(await page.evaluate(() => currentText()), ['新课堂画面2']);
+    assert.deepEqual(errors, []);
+});
+
 it('a failed replacement retains the previous frame and can recover on a fresh snapshot', async (t) => {
     const { page, errors } = await fixture(t);
     await page.evaluate(() => snapshot('原有课堂画面'));
