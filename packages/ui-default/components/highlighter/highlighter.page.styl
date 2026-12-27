@@ -57,11 +57,26 @@ code
     border-radius: 0px !important
     background: none !important
 
-.scratchpad-fill-button
-  display: none
-
-.mode--scratchpad .scratchpad-fill-button
-  display: inline-block
+div.code-toolbar.sample-with-pretest
+  display: flex
+  flex-direction: column
+  min-width: 0
+  > pre
+    order: 2
+    margin-top: 0
+  > .toolbar
+    position: static !important
+    order: 1
+    align-self: flex-end
+    background: transparent
+    padding: rem(3px) 0
+  > .toolbar .toolbar-item button.scratchpad-fill-button
+    font-size: rem(14px)
+    color: #1763a5
+    cursor: pointer
+    padding: rem(5px) rem(8px)
+    background: transparent
+    box-shadow: none
 
 .token.tab:not(:empty),
 .token.cr,

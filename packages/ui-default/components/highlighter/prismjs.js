@@ -13,6 +13,7 @@ import getLoader from 'prismjs/dependencies';
 import Notification from 'vj/components/notification/index';
 import { i18n } from 'vj/utils';
 import languageMeta from './meta';
+import { sampleValue } from './samples';
 
 const files = require.context('prismjs/components/', true, /prism-[a-z0-9-]+\.js/);
 const loadedLanguages = new Set();
@@ -42,6 +43,15 @@ languageMeta.forEach((meta) => {
 
 // Copy to Clipboard
 Prism.plugins.toolbar.registerButton('copy-to-clipboard', (env) => {
+  if (sampleValue(env.element) !== undefined) {
+    const fill = document.createElement('button');
+    fill.type = 'button';
+    fill.className = 'scratchpad-fill-button';
+    fill.textContent = i18n('Copy to Pretest');
+    fill.title = i18n('Use sample input for pretest');
+    env.element.closest('.code-toolbar')?.classList.add('sample-with-pretest');
+    return fill;
+  }
   const linkCopy = document.createElement('a');
   linkCopy.href = 'javascript:;';
   linkCopy.textContent = 'Copy';

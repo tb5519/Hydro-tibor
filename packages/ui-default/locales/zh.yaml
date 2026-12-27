@@ -584,6 +584,8 @@ File: 文件
 Filename: 文件名
 Files: 文件
 Fill to Pretest: 填充到自测
+Copy to Pretest: 复制到自测
+Use sample input for pretest: 将本组样例输入填入自测，不会运行或提交
 Filter: 过滤
 Formal Submissions Only: 仅正式递交
 First of Contest: 全场一血 

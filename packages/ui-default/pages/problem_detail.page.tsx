@@ -15,6 +15,7 @@ import { createBadgeAcThemePlayer } from '../components/badge_ac_effect';
 import { ContestPoints } from '../components/contest_points';
 import { createContestPracticeFeedback, isContestPracticeRecord, isContestPracticeResultReady } from '../components/contest_practice_result';
 import { copyHomeworkReviewToOwnDraft } from '../components/homework_review_copy';
+import { sampleValue } from '../components/highlighter/samples';
 import { bindHomeworkReviewMistake } from '../components/homework_review_mistake';
 import { bindMistakeActions } from '../components/mistake_actions';
 import { bindMistakePracticeActions } from '../components/mistake_practice';
@@ -789,6 +790,21 @@ const page = new NamedPage(['problem_detail', 'contest_detail_problem', 'homewor
     progress = false;
   }
 
+  $(document).on('click', '.problem-content .scratchpad-fill-button', async (event) => {
+    const code = event.currentTarget.closest('.code-toolbar')?.querySelector('pre > code');
+    const input = sampleValue(code);
+    if (input === undefined || UiContext.homeworkReview || UiContext.ideMode) return;
+    if (progress) {
+      Notification.info('编辑器正在切换，请稍后再试。');
+      return;
+    }
+    if (!extender.isExtended) await enterScratchpadMode();
+    const store = (window as any).store;
+    if (!extender.isExtended || !store) return;
+    store.dispatch({ type: 'SCRATCHPAD_PRETEST_DATA_CHANGE', payload: { type: 'input', value: input } });
+    store.dispatch({ type: 'SCRATCHPAD_UI_SET_VISIBILITY', payload: { uiElement: 'pretest', visibility: true } });
+    Notification.success(input ? '本组输入已复制到自测。' : '本组无需输入，已清空自测输入。', 1600);
+  });
   $(document).on('click', '[name="problem-sidebar__open-scratchpad"]', (ev) => {
     enterScratchpadMode();
     ev.preventDefault();
