@@ -1,6 +1,7 @@
 import { microphoneError, VoiceAudio } from '../voice_call/audio';
 import { macBrowser, macSystemPermission, permissionDenied } from '../voice_call/permission_guide';
 import { watchLostDevice } from './device_recovery';
+import { createLessonNoiseFilter } from './noise';
 import { createTeacherCameraBeauty, DEFAULT_TEACHER_BEAUTY, normalizeBeautySettings, type CameraBeautySettings } from './beauty';
 import { CAMERA_TARGET_FPS, LessonCameraFlow, LessonDisplayStats } from './camera_flow';
 import { createLessonCameraCodec } from './camera_codec';
@@ -110,6 +111,9 @@ ${PLAYBACK_BUTTON_STYLE}
 @media(min-width:320px){.is-viewing-screen.is-wide-screen .lesson-media__grid.has-two-pictures{grid-template-columns:repeat(2,minmax(0,1fr))}.is-wide-screen .lesson-media__grid.has-two-pictures>.lesson-screen-dock{grid-column:2}}
 .lesson-media.is-viewing-screen .lesson-media__controls{flex:0 0 auto;padding-block:4px}
 .lesson-media__icon[data-lesson-teacher-share][aria-pressed=true]{background:#22615c}
+.lesson-media__icon[data-lesson-noise][data-state=on]{color:#b9fff0;background:#14594f;border-color:#5eead480}
+.lesson-media__icon[data-lesson-noise][data-state=off]{color:#ced7e3;background:#111827df;border-color:#ffffff40}
+.lesson-media__tile-controls.is-teacher{gap:3px}.lesson-media__tile-controls.is-teacher .lesson-media__icon{box-sizing:border-box;width:25px;height:27px;padding:3px}
 [hidden]{display:none!important}.lesson-media__pip-composite{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
 `;
 
@@ -185,6 +189,8 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
   };
   const camera = control('开启摄像头', 'data-lesson-camera');
   const microphone = control('开启麦克风', 'data-lesson-microphone');
+  const noise = control('麦克风增强降噪', 'data-lesson-noise');
+  noise.hidden = true;
   const tileControls = el('div', 'lesson-media__tile-controls');
   const beautyToggle = el('button', 'lesson-media__icon'); beautyToggle.type = 'button'; beautyToggle.dataset.lessonBeautyToggle = '';
   beautyToggle.setAttribute('aria-label', '调节摄像头美颜'); beautyToggle.title = '调节摄像头美颜'; beautyToggle.setAttribute('aria-expanded', 'false');
@@ -200,8 +206,9 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
   };
   icon(camera, 'M4 7h10a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Zm12 3 6-3v10l-6-3', true);
   icon(microphone, 'M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0V5Zm-3 6v1a6 6 0 0 0 12 0v-1M12 18v4m-4 0h8', true);
+  icon(noise, 'M12 2 3.5 5.5v5.2c0 5 3.3 8.8 8.5 11.3 5.2-2.5 8.5-6.3 8.5-11.3V5.5L12 2ZM8 10.5v2m4-5v8m4-6v4', true);
   icon(beautyToggle, 'm12 3 2.4 6.6L21 12l-6.6 2.4L12 21l-2.4-6.6L3 12l6.6-2.4L12 3Zm7-2v4m-2-2h4');
-  tileControls.append(camera, microphone, beautyToggle); localTile.append(tileControls);
+  tileControls.append(camera, microphone, noise, beautyToggle); localTile.append(tileControls);
   const screenToggle = el('button', 'lesson-media__icon'); screenToggle.type = 'button'; screenToggle.dataset.lessonScreenToggle = '';
   icon(screenToggle, 'M3 4h18v13H3zM12 17v4m-4 0h8');
   const remoteControls = el('div', 'lesson-media__tile-controls'); remoteControls.append(screenToggle); remoteTile.append(remoteControls);
@@ -313,6 +320,12 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
   let cameraStream: MediaStream | null = null;
   let cameraWanted = true;
   let muted = false;
+  let noiseWanted = true;
+  let noiseError = false;
+  let noiseInput: MediaStreamTrack | null = null;
+  let noiseTrack: MediaStreamTrack | null = null;
+  let noiseFilter: ReturnType<typeof createLessonNoiseFilter> | undefined;
+  let noiseContext: AudioContext | undefined;
   let cameraStarting = false;
   let audioStarting = false;
   let audioResuming = false;
@@ -576,13 +589,16 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
       advanceBackgroundMedia();
     },
     onError(cause: Error) {
-      audioFailure = microphoneError(cause); audio.stop(); legacyOutputAttempt++; legacyAudioBlocked = false; showPlaybackRetry(); render();
+      audioFailure = microphoneError(cause); releaseNoise(); audio.stop(); legacyOutputAttempt++; legacyAudioBlocked = false; showPlaybackRetry(); render();
     },
   };
   const audio = options.audioFactory ? options.audioFactory(audioOptions) : new VoiceAudio(audioOptions);
   let pendingOutput: ReturnType<VoiceAudio['reserveOutput']> | undefined;
   function useReservedOutput(legacy: boolean) {
-    pendingOutput?.(legacy); pendingOutput = undefined;
+    if (!legacy && current && config.uid === current.teacherUid && noiseWanted && !noiseContext && provider === 'trtc') {
+      noiseContext = pendingOutput?.('transfer');
+    } else pendingOutput?.(legacy);
+    pendingOutput = undefined;
   }
   function discardPreparedPlayback() {
     useReservedOutput(false);
@@ -594,6 +610,9 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
   function preparePlayback() {
     if (disposed || current) return;
     discardPreparedPlayback();
+    // Fetch the local backup code at entry, before an impaired link has to
+    // carry it. This cannot create a client, join a room or publish any media.
+    if (options.negotiateTransport) prepareLessonTrtc?.();
     pendingOutput = audio.reserveOutput?.();
     // A 10 ms silent PCM clip unlocks this same unmuted element on Safari even when
     // the peer has not joined yet. A muted element or play() without a source cannot do this.
@@ -608,12 +627,45 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     render();
   }
   function publishMicrophone() {
-    const track = separateCallActive || muted ? null : audio.inputTrack;
-    direct?.setAudio(track);
+    const track = separateCallActive || muted ? null : noiseTrack || audio.inputTrack;
+    const peer = direct?.setAudio(track);
     if (rtc && avTransport === 'trtc') {
       const owner = rtc;
-      void owner.setAudio(track).catch(error => rtcError(owner, error));
+      const cloud = owner.setAudio(track).catch(error => rtcError(owner, error));
+      return Promise.all([peer, cloud]);
     }
+    return peer;
+  }
+  function releaseNoise(afterSwap?: Promise<unknown>) {
+    const old = noiseFilter;
+    noiseFilter = undefined;
+    // Both transports can still be sending the processed track during a
+    // handoff. Avoid silencing it while replaceTrack/updateLocalAudio waits.
+    if (old && afterSwap) {
+      const deadline = win.setTimeout(old.dispose, 3000);
+      void afterSwap.finally(() => { win.clearTimeout(deadline); old.dispose(); });
+    } else old?.dispose();
+    noiseTrack = null; noiseInput = null;
+    if (noiseContext) void noiseContext.close().catch(() => {});
+    noiseContext = undefined;
+  }
+  function syncNoise() {
+    const input = audio.inputTrack;
+    if (!current || config.uid !== current.teacherUid || !noiseWanted || !input) return;
+    if (noiseFilter && noiseInput === input) return;
+    const reserved = noiseContext; noiseContext = undefined;
+    releaseNoise();
+    noiseInput = input; noiseError = false;
+    const owner = createLessonNoiseFilter(input, (output) => {
+      if (owner !== noiseFilter || !current || disposed || input !== audio.inputTrack) return;
+      if (provider === 'legacy') {
+        try { audio.setCaptureInput(output); } catch { output = null; }
+      }
+      noiseTrack = output;
+      if (!output) { releaseNoise(); noiseError = true; noiseWanted = false; }
+      publishMicrophone(); render();
+    }, reserved);
+    noiseFilter = owner;
   }
   function publishCamera(track: MediaStreamTrack | null) {
     if (track === sentCamera) return;
@@ -869,7 +921,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     if (!current || disposed) return;
     win.clearTimeout(rtcGrace); rtcGrace = 0;
     const changed = provider !== next;
-    if (provider !== 'pending' && changed) { closeRtc(); audio.stop(); clearRemote(); }
+    if (provider !== 'pending' && changed) { closeRtc(); releaseNoise(); audio.stop(); clearRemote(); }
     provider = next; rtcTicket = ticket;
     useReservedOutput(provider === 'legacy');
     if (changed) startCaptureClock(captureTimerWindow);
@@ -951,7 +1003,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
   }
   function microphoneLost() {
     if (!current || disposed) return;
-    audio.releaseInput(); publishMicrophone(); audioFailure = '麦克风已断开。接好设备后，可点麦克风按钮重新开启。';
+    releaseNoise(); audio.releaseInput(); publishMicrophone(); audioFailure = '麦克风已断开。接好设备后，可点麦克风按钮重新开启。';
     render(); recoverAudio.lost();
   }
   function checkDevices() {
@@ -973,14 +1025,14 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     try {
       const value = JSON.parse(win.localStorage.getItem(`onebyone.lesson.devices.v1:${config.uid}:${lesson._id}`) || 'null');
       return value && typeof value.cameraWanted === 'boolean' && typeof value.muted === 'boolean'
-        ? { cameraWanted: value.cameraWanted as boolean, muted: value.muted as boolean } : undefined;
+        ? { cameraWanted: value.cameraWanted as boolean, muted: value.muted as boolean, noise: value.noise !== false } : undefined;
     } catch { return undefined; }
   }
   function saveDevicePreferences() {
     if (!current) return;
     try {
       win.localStorage.setItem(`onebyone.lesson.devices.v1:${config.uid}:${current._id}`,
-        JSON.stringify({ cameraWanted, muted }));
+        JSON.stringify({ cameraWanted, muted, ...(config.uid === current.teacherUid && !noiseWanted && !noiseError && { noise: false }) }));
     } catch { /* Optional preferences must never prevent a live class. */ }
   }
   function loadBeautyPreferences() {
@@ -1071,7 +1123,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     const screenLabel = screenState.watching ? '停止查看学员屏幕' : '查看学员整个屏幕';
     screenToggle.title = screenLabel; screenToggle.setAttribute('aria-label', screenLabel);
     screenToggle.setAttribute('aria-pressed', String(screenState.watching));
-    localTile.style.setProperty('--controls-space', teacherButton ? '134px' : isTeacher ? '102px' : '70px');
+    localTile.style.setProperty('--controls-space', teacherButton ? '147px' : isTeacher ? '119px' : '70px');
     remoteTile.style.setProperty('--controls-space', isTeacher ? '38px' : '6px');
     if (hasScreenRequest !== screenState.requested) {
       hasScreenRequest = screenState.requested;
@@ -1096,6 +1148,14 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     const microphoneLabel = !microphoneReady() ? '麦克风未开启，点击开启' : muted ? '麦克风已静音，点击取消静音' : '麦克风已开启，点击静音';
     microphone.title = microphoneLabel; microphone.setAttribute('aria-label', microphoneLabel); microphone.dataset.state = microphoneReady() && !muted ? 'on' : 'off';
     microphone.setAttribute('aria-pressed', String(microphoneReady() && !muted)); microphone.disabled = audioStarting;
+    noise.hidden = !isTeacher;
+    const noiseLabel = noiseError ? '增强降噪不可用，已恢复原声，点击重试'
+      : !noiseWanted ? '麦克风增强降噪已关闭，点击开启'
+        : noiseTrack ? '麦克风增强降噪已开启，点击关闭'
+          : noiseFilter ? '增强降噪正在启动，点击关闭' : '增强降噪已设为开启，等待麦克风，点击关闭';
+    noise.title = noiseLabel; noise.setAttribute('aria-label', noiseLabel);
+    noise.dataset.state = noiseWanted ? 'on' : 'off';
+    noise.setAttribute('aria-pressed', String(noiseWanted));
     desktop.hidden = !!pip || !!fallbackVideo || pipPending || !desktopFailure;
     desktop.disabled = pipPending;
     retry.hidden = !rtcFailure && !cameraFailure && !audioFailure && (!!cameraStream || !cameraWanted) && microphoneReady();
@@ -1190,9 +1250,11 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
       await audio.start(provider === 'trtc');
       if (attempt !== generation || disposed || !current || !microphoneReady()) return;
       audio.setMuted(muted); audio.setTransmitting(provider === 'legacy' && connected && !separateCallActive);
+      syncNoise();
       publishMicrophone();
     } catch (cause) {
       if (attempt === generation && current) {
+        if (!microphoneReady()) releaseNoise();
         audioFailure = permissionDenied(cause) ? devicePermissionHint('麦克风') : microphoneError(cause);
       }
     }
@@ -1401,7 +1463,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     for (const reservation of reservations) if (reservation !== preserve) cancelDesktop(reservation);
     generation++; cameraStarting = false; audioStarting = false; audioResuming = false; pipPending = false;
     closeRtc(); rtcTicket = undefined; pendingMicrophone = false; provider = options.negotiateTransport ? 'pending' : 'legacy';
-    authoritativePeer = ''; negotiatedFlow = false; screen?.stop(); stopCamera(); audio.stop(); clearRemote(); closeDesktop();
+    authoritativePeer = ''; negotiatedFlow = false; screen?.stop(); stopCamera(); releaseNoise(); audio.stop(); clearRemote(); closeDesktop();
   }
   function stop(preserve?: LessonDesktopReservation, starting = false) {
     if (!starting) discardPreparedPlayback();
@@ -1497,6 +1559,19 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     recoverCamera.clear();
     if (cameraStream) { cameraWanted = false; saveDevicePreferences(); stopCamera(); cameraFailure = ''; render(); }
     else if (connected) { cameraWanted = true; saveDevicePreferences(); void startCamera(); }
+  });
+  noise.addEventListener('click', () => {
+    if (!current || disposed || current.teacherUid !== config.uid) return;
+    noiseWanted = !noiseWanted; noiseError = false;
+    if (noiseWanted) syncNoise();
+    else {
+      if (provider === 'legacy' && noiseTrack) audio.setCaptureInput(null);
+      const switching = noiseTrack && !muted && !separateCallActive;
+      noiseTrack = null;
+      const swap = publishMicrophone();
+      releaseNoise(switching ? swap : undefined);
+    }
+    saveDevicePreferences(); render();
   });
   microphone.addEventListener('click', () => {
     if (!current) return;
@@ -1726,10 +1801,12 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
       cameraWanted = preferences?.cameraWanted ?? true; muted = preferences?.muted ?? false;
       cameraFailure = ''; audioFailure = ''; desktopFailure = ''; root.hidden = false;
       const isTeacher = config.uid === lesson.teacherUid;
+      noiseWanted = isTeacher && (preferences?.noise ?? true); noiseError = false;
       if (isTeacher) loadBeautyPreferences();
       localName.textContent = `${isTeacher ? lesson.teacherName : lesson.studentName} · ${isTeacher ? '老师' : '学员'}`;
       remoteName.textContent = `${isTeacher ? lesson.studentName : lesson.teacherName} · ${isTeacher ? '学员' : '老师'}`;
       localTile.dataset.lessonParticipant = isTeacher ? 'teacher' : 'student';
+      tileControls.classList.toggle('is-teacher', isTeacher);
       remoteTile.dataset.lessonParticipant = isTeacher ? 'student' : 'teacher';
       grid.replaceChildren(...(isTeacher ? [localTile, beautyControls, remoteTile, screenView.dock] : [remoteTile, beautyControls, localTile]));
       captureBudget = VIDEO_FRAME_TARGET * 2; captureBudgetAt = Date.now(); jpegQuality = .72;

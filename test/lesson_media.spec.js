@@ -155,6 +155,7 @@ function fixture(t, options = {}) {
             };
             if (name === '../voice_call/permission_guide') return guideModule.exports;
             if (name.includes('voice_call/audio')) return { VoiceAudio: function FakeAudio() {}, microphoneError: (error) => error.message };
+            if (name === './noise') return { createLessonNoiseFilter: options.noiseFactory || (() => ({ dispose() {} })) };
             if (name === './beauty') return beautyModule.exports;
             if (name === './camera_flow') return flowModule.exports;
             if (name === './camera_codec') return codecModule.exports;
@@ -1588,4 +1589,90 @@ it('slow setup may load the local SDK but only a confirmed transport switch can 
     f.media.receive({ type: 'av-transport', avTransport: 'trtc', lessonId: lesson._id });
     assert.equal(f.rtcInstances.length, 1);
     f.media.stop();
+});
+
+it('preloads only the backup script on an explicit join for either role', async t => {
+    for (const uid of [lesson.teacherUid, lesson.studentUid]) {
+        let downloads = 0;
+        const { f } = fixtureWithDirect(t, uid, { prepareLessonTrtc() { downloads++; } });
+        assert.equal(downloads, 0);
+        f.media.preparePlayback();
+        assert.equal(downloads, 1); assert.equal(f.audioStarts, 0);
+        await connectDirect(f);
+        assert.equal(f.rtcInstances.length, 0); assert.equal(f.sent.some(m => m.type === 'av-fallback'), false);
+    }
+});
+
+it('publishes immediately, then applies teacher noise reduction to direct and cloud without reopening the mic', async t => {
+    const filters = [];
+    const { f, peers } = fixtureWithDirect(t, lesson.teacherUid, { noiseFactory(input, change) {
+        const filter = { input, change, dispose() { this.disposed = true; } };
+        filters.push(filter); return filter;
+    } });
+    await connectDirect(f);
+    const button = f.root.querySelector('[data-lesson-noise]');
+    const mic = f.root.querySelector('[data-lesson-microphone]');
+    const raw = f.audio.inputTrack; const clean = { kind: 'audio', readyState: 'live' };
+    assert.equal(button.hidden, false); assert.equal(button.getAttribute('aria-pressed'), 'true');
+    assert.equal(filters.length, 1); assert.equal(filters[0].input, raw); assert.equal(peers[0].audio, raw);
+    filters[0].change(clean);
+    assert.equal(peers[0].audio, clean);
+    f.media.receive({ type: 'av-transport', avTransport: 'trtc', lessonId: lesson._id });
+    const cloud = f.rtcInstances[0];
+    assert.equal(cloud.last('setAudio')[1], clean);
+    mic.click(); button.click();
+    assert.equal(filters[0].disposed, true); assert.equal(button.dataset.state, 'off');
+    assert.equal(cloud.last('setAudio')[1], null); assert.equal(peers[0].audio, null);
+    mic.click(); assert.equal(peers[0].audio, raw); assert.equal(cloud.last('setAudio')[1], raw);
+    button.click(); button.click(); filters[1].change(clean);
+    assert.equal(peers[0].audio, raw, 'late processor startup cannot undo a manual shutdown');
+    button.click(); filters[2].change(clean); filters[2].change(null);
+    assert.match(button.title, /恢复原声/); assert.equal(cloud.last('setAudio')[1], raw);
+    assert.equal(raw.readyState, 'live'); assert.equal(f.audioStarts, 1);
+    button.click(); filters[3].change(clean);
+    f.media.stop(); assert.equal(filters[3].disposed, true); assert.equal(raw.readyState, 'ended');
+});
+
+it('remembers a teacher opt-out for this lesson only and never processes student input', async t => {
+    const { f } = fixtureWithDirect(t, lesson.teacherUid);
+    await connectDirect(f);
+    f.root.querySelector('[data-lesson-noise]').click();
+    const key = `onebyone.lesson.devices.v1:${lesson.teacherUid}:${lesson._id}`;
+    const storage = { [key]: f.window.localStorage.getItem(key) };
+    let starts = 0;
+    const options = { storage, noiseFactory() { starts++; return { dispose() {} }; } };
+    const { f: recovered } = fixtureWithDirect(t, lesson.teacherUid, options);
+    await connectDirect(recovered);
+    assert.equal(recovered.root.querySelector('[data-lesson-noise]').dataset.state, 'off');
+    const { f: student } = fixtureWithDirect(t, lesson.studentUid, options);
+    await connectDirect(student);
+    const hidden = student.root.querySelector('[data-lesson-noise]');
+    assert(hidden.hidden); hidden.click(); assert.equal(starts, 0);
+    recovered.media.stop();
+    await recovered.media.start({ ...lesson, _id: 'lesson-next' });
+    recovered.media.configureTransport('trtc', ticket, directSettings); recovered.media.setConnected(true);
+    await tick(); assert.equal(starts, 1);
+    assert.equal(recovered.root.querySelector('[data-lesson-noise]').dataset.state, 'on');
+});
+
+it('waits for the live handoff to replace a filtered track before retiring it on manual bypass', async t => {
+    let ready; let disposed = 0; let complete;
+    const { f, peers } = fixtureWithDirect(t, lesson.teacherUid, { noiseFactory(input, change) {
+        ready = change; return { dispose() { disposed++; } };
+    } });
+    await connectDirect(f);
+    const button = f.root.querySelector('[data-lesson-noise]');
+    assert.match(button.title, /正在启动/);
+    ready({ kind: 'audio', readyState: 'live' });
+    assert.match(button.title, /已开启/);
+    f.media.receive({ type: 'av-transport', avTransport: 'trtc', lessonId: lesson._id });
+    f.rtcInstances[0].setAudio = track => {
+        assert.equal(track, f.audio.inputTrack);
+        return new Promise(resolve => { complete = resolve; });
+    };
+    button.click();
+    assert.equal(peers[0].audio, f.audio.inputTrack);
+    assert.equal(disposed, 0);
+    complete(); await tick();
+    assert.equal(disposed, 1);
 });

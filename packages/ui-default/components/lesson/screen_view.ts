@@ -120,6 +120,25 @@ export function mountLessonScreenView(doc: Document, studentTile: HTMLElement, o
       y: between(next.y, 6, page.innerHeight - width * 9 / 16 - 40) };
     Object.assign(panel.style, { left: bounds.x + 'px', top: bounds.y + 'px', width: width + 'px' });
   }
+  function openingBounds(): Bounds {
+    let width = openingWidth();
+    let x = (page.innerWidth - width) / 2;
+    // A centered learner screen can cover the teacher's share and mic switches.
+    // Use the free side of the page when possible. An independent PiP window
+    // needs no reserved space, and a manual drag always wins.
+    const camera = studentTile.ownerDocument === doc && studentTile.closest('[data-lesson-media]');
+    if (camera) {
+      const box = camera.getBoundingClientRect();
+      const left = box.left - 14;
+      const right = page.innerWidth - box.right - 14;
+      const available = Math.max(left, right);
+      if (box.width && available >= Math.min(width, 480) && available >= width * .75) {
+        width = Math.min(width, available);
+        x = left >= right ? Math.min(x, box.left - width - 8) : Math.max(x, box.right + 8);
+      }
+    }
+    return { width, x, y: (page.innerHeight - width * 9 / 16 - 32) / 2 };
+  }
   function float(next: boolean, preferred?: Bounds) {
     if (expanded === next || (next && toggle.disabled)) return;
     expanded = next;
@@ -132,8 +151,7 @@ export function mountLessonScreenView(doc: Document, studentTile: HTMLElement, o
     toggle.setAttribute('aria-expanded', String(next));
     if (next) {
       doc.body.append(panel);
-      const width = openingWidth();
-      apply(preferred || { width, x: (page.innerWidth - width) / 2, y: (page.innerHeight - width * 9 / 16 - 32) / 2 });
+      apply(preferred || openingBounds());
     } else {
       lastWidth = bounds.width;
       dock.prepend(panel); panel.style.removeProperty('width'); panel.style.removeProperty('left'); panel.style.removeProperty('top');

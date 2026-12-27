@@ -155,6 +155,15 @@
     display: flex
     gap: 4px
 
+    &.is-teacher
+      gap: 3px
+
+      .lesson-media__icon
+        box-sizing: border-box
+        width: 25px
+        height: 27px
+        padding: 3px
+
   &__tile.is-screen &__name
     max-width: calc(100% - 42px)
 
@@ -230,6 +239,16 @@
       color: #fecaca
       background: #7f1d1de8
       border-color: #f8717180
+
+    &[data-lesson-noise][data-state="on"]
+      color: #b9fff0
+      background: #14594f
+      border-color: #5eead480
+
+    &[data-lesson-noise][data-state="off"]
+      color: #ced7e3
+      background: #111827df
+      border-color: #ffffff40
 
     &[data-state="on"] .lesson-media__icon-slash
       display: none

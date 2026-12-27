@@ -146,7 +146,7 @@ export function createDirectScreen(options: ScreenOptions) {
   let switching = false;
   let ready = false;
   let path = createDirectPathWatch(0);
-  let sampling = false;
+  let sampling: symbol | undefined;
   let attempt = '';
   let haveRemote = false;
   let description: { kind: 'offer' | 'answer', sdp: string } | null = null;
@@ -161,6 +161,7 @@ export function createDirectScreen(options: ScreenOptions) {
   let localPressureReleasedAt = -Infinity;
   let remotePressureUntil = -Infinity;
   let pathPressureUntil = 0;
+  let limitsExpireAt = Infinity;
   let profile: typeof normal | null = null;
   let appliedScale = 0;
   let captureFps = 0;
@@ -172,7 +173,7 @@ export function createDirectScreen(options: ScreenOptions) {
   let remoteFrames = 0;
   let lastRemoteProgress = -Infinity;
   let previous: RTCInboundRtpStreamStats | null = null;
-  let lastSample = 0;
+  let lastSample: number | undefined;
   let frozenMs = 0;
   let damageMs = 0;
   let pressureRefresh = 0;
@@ -183,6 +184,27 @@ export function createDirectScreen(options: ScreenOptions) {
   const bitrate = createRtpBitrateMeter();
   let measuredKbps: number | undefined;
   let measuredAt = -Infinity;
+
+  // A recovered peer keeps its picture and pressure signals. Only measurements
+  // taken on the same uninterrupted path are comparable, including async reads.
+  function resetSamples() {
+    sampling = undefined;
+    nextSample = 0;
+    lastSample = undefined;
+    previous = null;
+    frozenMs = 0;
+    damageMs = 0;
+    previewSample = null;
+    overCapMs = 0;
+    lastRemoteProgress = -Infinity;
+    source = {};
+    sourceAt = -Infinity;
+    receiverAt = -Infinity;
+    receiverFps = undefined;
+    bitrate.reset();
+    measuredKbps = undefined;
+    measuredAt = -Infinity;
+  }
 
   function fail(reason: ScreenFallbackReason, evidence?: ScreenEvidence) {
     if (disposed || !peerId || switching) return;
@@ -223,19 +245,20 @@ export function createDirectScreen(options: ScreenOptions) {
   function desiredLimits(now: number, size: ReturnType<typeof encoderSize>) {
     const pixels = size.width * size.height;
     const levels = options.profile === 'preview' ? previewProfile : (pixels && directProfiles.find((p) => pixels <= p.pixels)) || unknownSourceProfile;
-    if (localPressure || now < remotePressureUntil) return levels.voiceFirst;
+    if (localPressure || now < remotePressureUntil) return { limits: levels.voiceFirst, until: localPressure ? Infinity : remotePressureUntil };
     // Ease HD back up from the later release, including a lost remote release
     // that timed out while this tab was asleep. Keep path protection independent.
-    const recovering = options.profile !== 'preview' && now < Math.max(localPressureReleasedAt, remotePressureUntil) + VOICE_RECOVERY_MS;
-    if (recovering || now < pathPressureUntil) return levels.constrained;
-    return levels.normal;
+    const recoveryUntil = options.profile === 'preview' ? 0 : Math.max(localPressureReleasedAt, remotePressureUntil) + VOICE_RECOVERY_MS;
+    const until = Math.max(recoveryUntil, pathPressureUntil);
+    return now < until ? { limits: levels.constrained, until } : { limits: levels.normal, until: Infinity };
   }
   async function applyLimits(connection: RTCPeerConnection) {
     const out = sender;
     if (!out || pc !== connection) return;
     const now = performance.now();
     const size = encoderSize();
-    const desired = desiredLimits(now, size);
+    const { limits: desired, until } = desiredLimits(now, size);
+    limitsExpireAt = until;
     const { scale } = size;
     pacer?.setRate(desired.maxFramerate);
     // Some WebKit senders acknowledge maxFramerate but emit at the source rate.
@@ -373,11 +396,12 @@ export function createDirectScreen(options: ScreenOptions) {
   }
   async function sample(connection: RTCPeerConnection, now: number) {
     if (sampling || !connection.getStats) return;
-    sampling = true;
+    const token = Symbol();
+    sampling = token;
     try {
       const samplingTrack = track;
       const stats = await connection.getStats();
-      if (connection !== pc || switching) return;
+      if (sampling !== token || connection !== pc || switching || path.recovering) return;
       if (!options.publisher || (track && samplingTrack === track)) {
         measuredKbps = bitrate.sample(stats, options.publisher ? 'outbound-rtp' : 'inbound-rtp', 'video');
         measuredAt = now;
@@ -411,7 +435,7 @@ export function createDirectScreen(options: ScreenOptions) {
         void queue(connection, () => applyLimits(connection));
         return;
       }
-      const elapsed = now - lastSample;
+      const elapsed = lastSample === undefined ? 0 : now - lastSample;
       lastSample = now;
       const old = previous;
       previous = inbound || null;
@@ -443,21 +467,29 @@ export function createDirectScreen(options: ScreenOptions) {
       if (damageMs >= QUALITY_MS) fail('video-loss', { lossPct: Math.round(loss * 100), jitterMs, badMs: damageMs });
     } catch {
       // ICE, first-frame deadlines and media element events still cover missing stats.
-    } finally { if (pc === connection) sampling = false; }
+    } finally { if (sampling === token) sampling = undefined; }
   }
   function check(connection: RTCPeerConnection) {
     if (pc !== connection || switching) return;
     const now = performance.now();
     if (options.setupCheckDiagnostics && !path.connectedOnce) void sampleSetupChecks(connection, now - path.start, options.setupCheckIncoming);
+    const wasRecovering = path.recovering;
     const status = path.check(connection, now);
     if (status.state === 'failed') {
       fail('transport-failed');
       return;
     }
     if (status.state === 'connected') {
+      if (wasRecovering) resetSamples();
       if (now >= nextSample) {
         nextSample = now + SAMPLE_MS;
         void sample(connection, now);
+      }
+      // A browser may suspend or reject getStats(). Keep the deadlines for
+      // releasing pressure independent of the next successful stats report.
+      if (options.publisher && now >= limitsExpireAt) {
+        limitsExpireAt = Infinity;
+        void queue(connection, () => applyLimits(connection));
       }
       if (!options.publisher && localPressure && now >= pressureRefresh) {
         send({ kind: 'pressure', stressed: true }); pressureRefresh = now + 6000;
@@ -490,8 +522,7 @@ export function createDirectScreen(options: ScreenOptions) {
     }
     sender = null;
     profile = null;
-    previewSample = null;
-    overCapMs = 0;
+    limitsExpireAt = Infinity;
     description = null;
     haveRemote = false;
     attempt = '';
@@ -501,25 +532,14 @@ export function createDirectScreen(options: ScreenOptions) {
     jobs = Promise.resolve();
     switching = false;
     ready = false;
-    sampling = false;
+    resetSamples();
     localPressureReleasedAt = -Infinity;
     remotePressureUntil = -Infinity;
     pathPressureUntil = 0;
-    previous = null;
-    frozenMs = 0;
-    damageMs = 0;
     reportedFrames = 0;
     remoteFrames = 0;
     lastProgress = -Infinity;
-    lastRemoteProgress = -Infinity;
     pressureRefresh = 0;
-    source = {};
-    sourceAt = -Infinity;
-    receiverAt = -Infinity;
-    receiverFps = undefined;
-    nextSample = 0;
-    lastSample = 0;
-    bitrate.reset(); measuredKbps = undefined;
   }
   function setPeer(id: string | null) {
     if (disposed || id === peerId) return;
@@ -550,7 +570,7 @@ export function createDirectScreen(options: ScreenOptions) {
         // yet accept setParameters() during offer/answer negotiation.
         const init: RTCRtpTransceiverInit = { direction: 'sendonly' };
         const size = encoderSize();
-        init.sendEncodings = [{ ...desiredLimits(path.start, size), scaleResolutionDownBy: size.scale }];
+        init.sendEncodings = [{ ...desiredLimits(path.start, size).limits, scaleResolutionDownBy: size.scale }];
         sender = connection.addTransceiver('video', init).sender;
         void queue(connection, () => describe(connection, 'offer'));
       }

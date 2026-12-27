@@ -48,6 +48,7 @@ const kinds: Kind[] = ['audio', 'video'];
 const JOIN_TIMEOUT = 12000;
 const DISCONNECTED_GRACE = 5500;
 const STATS_INTERVAL = 2000;
+const MAX_SAMPLE_GAP = STATS_INTERVAL * 2.5;
 const BAD_MEDIA_TIME = 6000;
 const NO_VIDEO_TIME = 10000;
 const AUDIO_WINDOW = 24000;
@@ -229,12 +230,17 @@ function measure(current: InboundStats, previous: InboundStats, seconds: number)
     const conceal = samples ? Math.max(0, concealed - (silent ?? 0)) / samples : 0;
     if (samples && typeof current.concealedSamples === 'number') metrics.concealPct = bounded(conceal * 100, 100);
     severe ||= conceal > 0.18 || (received > 8 && jitter > 0.15 && loss > 0.04);
-    const impaired = severe || (lost >= 3 && loss >= 0.06) || conceal >= 0.08;
+    const packetLoss = lost >= 3 && loss >= 0.06;
+    const impaired = severe || packetLoss || conceal >= 0.08;
     // A receiver can be playing concealed speech out of a long queue even after its network RTT recovers.
-    const concealedSpeech = received > 0 && validWindow && silent !== undefined && conceal >= 0.08;
+    const audibleDamage = received > 0 && validWindow && silent !== undefined && conceal > 0;
+    const concealedSpeech = audibleDamage && conceal >= 0.08;
     const queuedSpeech = concealedSpeech && delay >= 0.25;
-    const lostSpeech = concealedSpeech && lost >= 3 && loss >= 0.06;
-    return { severe, impaired, metrics, concealedSpeech, queuedSpeech, lostSpeech };
+    const lostSpeech = concealedSpeech && packetLoss;
+    // A deep queue can hide the first lost syllables from the severe threshold.
+    // Ask for a sender-side check only. A healthy uplink keeps full video.
+    const checkUplink = concealedSpeech || (audibleDamage && packetLoss && delay >= 0.25);
+    return { severe, impaired, metrics, checkUplink, queuedSpeech, lostSpeech };
   }
   const decoded = elapsedCounter(current, previous, 'framesDecoded');
   const frames = decoded ?? elapsedCounter(current, previous, 'framesReceived');
@@ -247,7 +253,7 @@ function measure(current: InboundStats, previous: InboundStats, seconds: number)
     if (highLoss) cameraLoss = 'high';
     else if (lost > 0 && decoded === 0) cameraLoss = 'stalled';
   }
-  return { severe, impaired: severe, metrics, cameraLoss, concealedSpeech: false, queuedSpeech: false, lostSpeech: false };
+  return { severe, impaired: severe, metrics, cameraLoss, checkUplink: false, queuedSpeech: false, lostSpeech: false };
 }
 
 function mergePeaks(peaks: QualityMetrics, sample: QualityMetrics) {
@@ -274,7 +280,7 @@ export function createLessonDirect(options: DirectOptions) {
   let lastOffer = 0;
   let lastState: Connection | null = null;
   let nextSample = 0;
-  let sampling = false;
+  let sampling: symbol | undefined;
   let sampleAt: number | null = null;
   let previousRows = new Map<string, InboundStats>();
   const audioRate = createRtpBitrateMeter();
@@ -335,10 +341,17 @@ export function createLessonDirect(options: DirectOptions) {
   // A missing switch update leaves even a healthy incoming track detached.
   // Refresh the current state, never transient speech or pressure requests.
   let nextStatus = 0;
+  let previousStatus: { audio: boolean, video: boolean } | undefined;
   function publishStatus() {
     if (!localDescription) return;
-    const sent = send({ kind: 'media', audio: active(local.audio), video: active(local.video) });
-    nextStatus = performance.now() + (sent ? 12000 : 1000);
+    const current = { audio: active(local.audio), video: active(local.video) };
+    const changed = lastState === 'connected' && previousStatus
+      && (previousStatus.audio !== current.audio || previousStatus.video !== current.video);
+    const sent = send({ kind: 'media', ...current });
+    previousStatus = current;
+    // A locally accepted switch can still be lost in transit. Repeat it once
+    // before a stopped camera could be mistaken for six seconds of frozen video.
+    nextStatus = performance.now() + (!sent ? 1000 : changed ? 2000 : 12000);
   }
 
   function publishDescription() {
@@ -384,6 +397,13 @@ export function createLessonDirect(options: DirectOptions) {
     checkLocalSpeechUntil = -Infinity;
   }
 
+  function resetSampling() {
+    // A pending getStats() can outlive an ICE interruption on the same peer.
+    sampling = undefined;
+    nextSample = 0;
+    clearHistory();
+  }
+
   function close() {
     const old = pc;
     pc = null;
@@ -410,10 +430,9 @@ export function createLessonDirect(options: DirectOptions) {
     received = new Set();
     waiting = [];
     lastState = null;
-    sampling = false;
-    nextSample = 0;
+    resetSampling();
     nextStatus = 0;
-    clearHistory();
+    previousStatus = undefined;
   }
 
   function enqueue(connection: RTCPeerConnection, job: () => Promise<void>) {
@@ -639,15 +658,16 @@ export function createLessonDirect(options: DirectOptions) {
 
   async function sample(connection: RTCPeerConnection) {
     if (sampling || !connection.getStats) return;
-    sampling = true;
+    const request = Symbol();
+    sampling = request;
     try {
       const cappedAtStart = options.diagnostics && cappedCamera(connection);
       const report = await connection.getStats();
-      if (pc !== connection || fallbackRequested || lastState !== 'connected') return;
+      if (sampling !== request || pc !== connection || fallbackRequested || lastState !== 'connected') return;
       const now = performance.now();
       const dt = sampleAt === null ? 0 : now - sampleAt;
       // Sleeping Macs and throttled background tabs can skip entire sample windows.
-      if (!dt || dt > STATS_INTERVAL * 2.5) clearHistory();
+      if (!dt || dt > MAX_SAMPLE_GAP) clearHistory();
       const interval = sampleAt === null ? 0 : dt;
       sampleAt = now;
       if (options.diagnostics) {
@@ -666,7 +686,7 @@ export function createLessonDirect(options: DirectOptions) {
       const healthy = { audio: false, video: false };
       const lossyCameras = new Map<string, CameraLoss>();
       let audioImpaired = false;
-      let concealedSpeech = false;
+      let checkUplink = false;
       let queuedSpeech = false;
       let lostSpeech = false;
       let audioArrived = false;
@@ -683,6 +703,11 @@ export function createLessonDirect(options: DirectOptions) {
         seen[kind] = true;
         const past = previousRows.get(row.id);
         if (past && past.ssrc === row.ssrc && interval) {
+          // Browser stats may repeat while the JS clock advances. Fresh reports
+          // with unchanged counters still count as real stalls, as do legacy
+          // reports without a timestamp when the same SSRC is observed.
+          if (Number.isFinite(row.timestamp) && Number.isFinite(past.timestamp)
+            && (row.timestamp <= past.timestamp || row.timestamp - past.timestamp > MAX_SAMPLE_GAP)) return;
           const measured = measure(row, past, interval / 1000);
           if (measured.cameraLoss) {
             lossyCameras.set(`${row.id}:${row.ssrc ?? ''}`, measured.cameraLoss);
@@ -692,7 +717,7 @@ export function createLessonDirect(options: DirectOptions) {
           if (!measured.impaired && row.packetsReceived > past.packetsReceived) healthy[kind] = true;
           if (kind === 'audio') {
             audioImpaired ||= measured.impaired;
-            concealedSpeech ||= measured.concealedSpeech;
+            checkUplink ||= measured.checkUplink;
             queuedSpeech ||= measured.queuedSpeech;
             lostSpeech ||= measured.lostSpeech;
             const packets = elapsedCounter(row, past, 'packetsReceived');
@@ -752,7 +777,7 @@ export function createLessonDirect(options: DirectOptions) {
               nextVoiceFeedback = now + VOICE_FEEDBACK_INTERVAL;
               signalMedia({ protectVoice: true });
             }
-          } else if (options.checkVoiceUplink && concealedSpeech && visible && advertised.video && now >= nextUplinkCheck) {
+          } else if (options.checkVoiceUplink && checkUplink && visible && advertised.video && now >= nextUplinkCheck) {
             nextUplinkCheck = now + VOICE_FEEDBACK_INTERVAL;
             signalMedia({ checkVoiceUplink: true });
           }
@@ -772,7 +797,7 @@ export function createLessonDirect(options: DirectOptions) {
         signalMedia({ cameraLossRelief: true });
       }
     } catch { /* Some Safari versions omit stats while the document is being suspended. */ } finally {
-      if (pc === connection) sampling = false;
+      if (sampling === request) sampling = undefined;
     }
   }
 
@@ -805,7 +830,7 @@ export function createLessonDirect(options: DirectOptions) {
       fallback('timeout', { trigger: status.state === 'lost' ? 'disconnected' : 'connect-timeout' });
     } else if (status.state === 'recovering') {
       if (lastState !== 'disconnected') {
-        clearHistory();
+        resetSampling();
         state('disconnected');
       }
       candidates.retry(now);

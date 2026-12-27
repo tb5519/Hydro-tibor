@@ -96,13 +96,16 @@ it('adapts speaker playout to repeated ordered 120 ms delivery stalls and gives 
 });
 
 function audioFixture({ capture, resume, setupState, inputPaused } = {}) {
-    const nodes = []; const errors = []; const states = []; const calls = []; const tracks = [];
+    const nodes = []; const errors = []; const states = []; const calls = []; const tracks = []; const sources = [];
     let captures = 0;
     class AudioContext {
         constructor() { this.state = 'running'; this.destination = {}; this.audioWorklet = { async addModule() {} }; }
         resume() { calls.push('resume'); return resume ? resume(this) : Promise.resolve(); }
         async close() { this.state = 'closed'; }
-        createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
+        createMediaStreamSource(stream) {
+            const source = { stream, connect() { this.active = true; }, disconnect() { this.active = false; } };
+            sources.push(source); return source;
+        }
     }
     class AudioWorkletNode {
         constructor() { this.port = { postMessage() {}, close() {} }; nodes.push(this); }
@@ -114,6 +117,7 @@ function audioFixture({ capture, resume, setupState, inputPaused } = {}) {
     const value = { exports: {} };
     vm.runInNewContext(transformSync(fs.readFileSync(file, 'utf8'), { loader: 'ts', format: 'cjs' }).code, {
         module: value, exports: value.exports, window, AudioContext, AudioWorkletNode, Blob,
+        MediaStream: class { constructor(inputs) { this.getAudioTracks = () => inputs; } },
         URL: { createObjectURL: () => 'blob:voice-worklet', revokeObjectURL() {} },
         navigator: { mediaDevices: { async getUserMedia() {
             captures++; calls.push('capture');
@@ -126,7 +130,7 @@ function audioFixture({ capture, resume, setupState, inputPaused } = {}) {
     });
     const audio = new value.exports.VoiceAudio({ onFrame() {}, onError(error) { errors.push(error.message); }, onInputPaused: inputPaused,
         onSetupState(state) { states.push(state); setupState?.(state); } });
-    return { audio, nodes, errors, states, calls, tracks, window, get captures() { return captures; } };
+    return { audio, nodes, errors, states, calls, tracks, sources, window, get captures() { return captures; } };
 }
 
 it('reserves only speaker output in the join click and carries it across late classroom startup', async () => {
@@ -357,4 +361,19 @@ it('a stale resume response never reports ready after the device has been stoppe
     resolveResume(); await resuming;
     assert.deepEqual(f.states, stoppedStates);
     assert.equal(f.audio.ready, false);
+});
+
+it('legacy classroom swaps its encoder input without losing the original grant or changing mute', async () => {
+    const f = audioFixture();
+    await f.audio.start();
+    const raw = f.audio.inputTrack;
+    const processed = { kind: 'audio' };
+    f.audio.setCaptureInput(processed);
+    assert.equal(f.sources[1].stream.getAudioTracks()[0], processed);
+    assert.deepEqual(f.sources.map(s => s.active), [false, true]);
+    f.audio.setMuted(true); f.audio.setCaptureInput(null);
+    assert.deepEqual(f.sources.map(s => s.active), [true, false]);
+    assert.equal(raw.enabled, false); assert.equal(f.audio.inputTrack, raw); assert.equal(f.captures, 1);
+    f.audio.setCaptureInput(processed); f.audio.stop();
+    assert.equal(raw.stopped, true); assert(f.sources.every(source => !source.active));
 });

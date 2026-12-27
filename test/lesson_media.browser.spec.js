@@ -1435,6 +1435,13 @@ for (const { pair, late, screenDirect, failedPublisher } of screenCases) {
                 }
                 await noCloud();
                 await desktop.locator('[data-lesson-screen-float]').click();
+                const unobstructed = await teacher.evaluate(() => Array.from(document.querySelectorAll(
+                    '[data-lesson-participant="teacher"] .lesson-media__tile-controls button:not([hidden])',
+                ), button => {
+                    const rect = button.getBoundingClientRect();
+                    return button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+                }));
+                assert.deepEqual(unobstructed, [true, true, true, true, true], 'the expanded learner screen leaves all teacher controls reachable');
                 await actualFrame(teacher, false);
                 await actualFrame(student, true);
                 await noCloud();
@@ -1704,3 +1711,55 @@ for (const teacherEngine of process.env.LESSON_MAC_BROWSERS === '1' ? ['chromium
         await student.evaluate(() => media.stop());
     });
 }
+
+it('the teacher can bypass noise reduction from the camera controls while keeping one live microphone', async t => {
+    const { page, errors } = await fixture(t);
+    await page.evaluate(() => {
+        media.dispose();
+        const getUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+        window.micRequests = 0;
+        navigator.mediaDevices.getUserMedia = async constraints => {
+            const stream = await getUserMedia(constraints);
+            if (constraints.audio) { window.micRequests++; window.rawMic = stream.getAudioTracks()[0]; }
+            return stream;
+        };
+        const noop = () => {};
+        window.media = LessonMedia.mountLessonMedia({ uid: 2 }, {
+            negotiateTransport: true, send: () => true, onLeave() {},
+            directFactory() {
+                return { setCamera: noop, setAudio(track) { window.outgoing = track; }, setPeer: noop, dispose: noop };
+            },
+        });
+        document.querySelector('#join').onclick = () => {
+            media.preparePlayback();
+            const desktop = media.prepareDesktop();
+            window.joined = media.start(room, desktop).then(() => {
+                media.configureTransport('trtc', { userId: '2', peerUserId: '5' }, { avTransport: 'direct', ownStreamId: 'self', iceServers: [] });
+                media.setConnected(true);
+                media.receive({ type: 'peer', online: true, streamId: 'student', teacherScreen: true });
+            });
+        };
+    });
+    await page.click('#join'); await page.evaluate(() => joined);
+    await page.waitForFunction(() => window.rawMic && window.outgoing && outgoing !== rawMic);
+    const check = await page.evaluate(() => {
+        const doc = window.documentPictureInPicture?.window?.document || document;
+        const noise = doc.querySelector('[data-lesson-noise]');
+        const tile = noise.closest('[data-lesson-participant="teacher"]');
+        const bounds = tile.getBoundingClientRect();
+        const controls = [...noise.parentNode.querySelectorAll('button')].filter(el => el.offsetWidth);
+        const fits = controls.every(el => el.getBoundingClientRect().left >= bounds.left && el.getBoundingClientRect().right <= bounds.right);
+        const mic = tile.querySelector('[data-lesson-microphone]');
+        const previous = outgoing;
+        noise.click();
+        const bypass = outgoing === rawMic && previous.readyState === 'ended' && outgoing.readyState === 'live';
+        const off = noise.dataset.state === 'off' && mic.dataset.state === 'on';
+        noise.click();
+        return { fits, count: controls.length, bypass, off, on: noise.dataset.state === 'on' };
+    });
+    assert.deepEqual(check, { fits: true, count: 5, bypass: true, off: true, on: true });
+    await page.waitForFunction(() => window.outgoing && outgoing !== rawMic);
+    assert.equal(await page.evaluate(() => micRequests), 1);
+    await page.evaluate(() => media.dispose());
+    assert.deepEqual(errors, []);
+});

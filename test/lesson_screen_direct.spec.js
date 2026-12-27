@@ -233,6 +233,55 @@ test('loss without visible impairment stays direct; sustained loss with dropped 
     assert.deepEqual(JSON.parse(JSON.stringify(h.failures[0])), ['video-loss', { fps: 11, lossPct: 25, jitterMs: 180, badMs: 10000 }]);
 });
 
+for (const reason of ['video-missing', 'video-loss']) {
+    test(`a brief screen interruption starts a fresh ${reason} window without losing the current picture`, async () => {
+        const h = setup(false), p = await h.start();
+        let n = 0;
+        const impaired = async () => {
+            n++;
+            p.rows = [reason === 'video-missing' ? inbound(12)
+                : inbound(n * 25, n * 75, n * 25, { framesDropped: n, jitter: .18 })];
+            h.receive({ kind: 'progress', frames: n * 40 }); await turn();
+            await h.tick(2000);
+        };
+        for (let i = 0; i < 5; i++) await impaired(); // one baseline, then 8 seconds of damage
+        p.state('disconnected'); await h.tick(2000); p.state('connected'); await turn();
+        assert.deepEqual(h.failures, []);
+        assert.equal(h.ready, 1);
+        assert.equal(h.tracks.length, 1);
+        for (let i = 0; i < 4; i++) await impaired();
+        assert.deepEqual(h.failures, []);
+        await impaired(); await impaired();
+        assert.deepEqual(h.failures.map(([why, evidence]) => [why, evidence.badMs]), [[reason, 10000]]);
+        h.link.dispose();
+    });
+}
+
+test('a pending stats read cannot stall a recovered screen or overwrite its new bandwidth baseline', async () => {
+    for (const publisher of [false, true]) {
+        const h = setup(publisher), p = await h.start();
+        const stats = (bytes, timestamp) => [publisher
+            ? { type: 'outbound-rtp', kind: 'video', id: 'desk', bytesSent: bytes, timestamp, framesEncoded: 24 }
+            : inbound(24, 100, 0, { bytesReceived: bytes, timestamp })];
+        p.rows = stats(2000, 1000); await h.tick(2000);
+        p.rows = stats(32000, 3000); await h.tick(2000);
+        assert.equal(h.link.bandwidth(), 120);
+        let finish;
+        p.getStats = () => new Promise(resolve => { finish = resolve; });
+        await h.tick(2000);
+        p.state('disconnected'); await h.tick(500);
+        p.getStats = async () => p.rows;
+        p.rows = stats(45000, 5500);
+        p.state('connected'); await turn();
+        assert.equal(h.link.bandwidth(), undefined);
+        finish(stats(43000, 5000)); await turn();
+        assert.equal(h.link.bandwidth(), undefined);
+        p.rows = stats(85000, 7500); await h.tick(2000);
+        assert.equal(h.link.bandwidth(), 160);
+        assert.deepEqual(h.failures, []); h.link.dispose();
+    }
+});
+
 test('screen quality yields first to congestion and explicit pressure from either classroom endpoint', async () => {
     const h = setup(true, { rejectPriority: true }); const p = await h.start(); const sender = p.transceivers[0].sender;
     const speed = () => sender.limits.encodings[0].maxBitrate;
@@ -299,6 +348,33 @@ test('the last voice release and path congestion both constrain recovery, but no
     assert.equal(h.peers[1].transceivers[0].sendEncodings[0].maxBitrate, 3600000);
     assert.deepEqual(h.failures, []); h.link.dispose();
 });
+
+for (const behavior of ['missing', 'rejected', 'pending']) {
+    test(`HD screen pressure expires on time with ${behavior} browser statistics`, async () => {
+        const h = setup(true), p = await h.start();
+        await h.link.setTrack({ ...picture(), getSettings: () => ({ width: 3840, height: 2160 }) });
+        const limits = () => {
+            const enc = p.transceivers[0].sender.limits.encodings[0];
+            return [enc.maxBitrate, enc.maxFramerate];
+        };
+        p.rows = [{ type: 'remote-inbound-rtp', fractionLost: .08 }]; await h.tick(2000);
+        assert.deepEqual(limits(), [3000000, 6]);
+        p.getStats = behavior === 'missing' ? undefined : behavior === 'pending'
+            ? () => new Promise(() => {}) : async () => { throw Error('stats unavailable'); };
+        await h.tick(7999); assert.deepEqual(limits(), [3000000, 6]);
+        await h.tick(1); assert.deepEqual(limits(), [14000000, 30]);
+        h.link.setAudioPressure(true); await turn();
+        await h.tick(18000); assert.deepEqual(limits(), [450000, 2]);
+        h.link.setAudioPressure(false); await turn();
+        await h.tick(4999); assert.deepEqual(limits(), [3000000, 6]);
+        await h.tick(1); assert.deepEqual(limits(), [14000000, 30]);
+        h.receive({ kind: 'pressure', stressed: true }); await turn();
+        await h.tick(15999); assert.deepEqual(limits(), [450000, 2]);
+        await h.tick(1); assert.deepEqual(limits(), [3000000, 6]);
+        await h.tick(5000); assert.deepEqual(limits(), [14000000, 30]);
+        assert.deepEqual(h.failures, []); h.link.dispose();
+    });
+}
 
 test('short disconnection and a replaced lease do not assign an earlier failure to a new screen', async () => {
     const h = setup(true); const p = await h.start();

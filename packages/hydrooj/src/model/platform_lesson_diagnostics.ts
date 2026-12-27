@@ -93,6 +93,31 @@ function qualityDetails(role: 'teacher' | 'student', evidence?: LessonQualityEvi
 type TimelineEvent = { kind: 'audio-video', fallback: LessonAvFallback, at: Date }
     | (LessonQualityCheckpoint & { kind: 'quality' }) | (LessonScreenFallback & { kind: 'screen' });
 
+async function handoffObservation(room: TraceRoom) {
+    const decision = room.avFallback.at;
+    const peers = [{ uid: room.teacherUid, label: '老师端' }, { uid: room.studentUid, label: '学员端' }];
+    // Use the lesson/participant index for the selected lesson only. A span
+    // starts at the first observed heartbeat, not at its subsequent DB write.
+    const rows = await mediaUsage.aggregate<{ _id: number, first: Date }>([
+        { $match: { lessonId: room._id, uid: { $in: peers.map(p => p.uid) }, trtcAv: true, endAt: { $gt: decision } } },
+        { $group: { _id: '$uid', first: { $min: '$startAt' } } },
+    ]).toArray();
+    if (!rows.length) return '尚无腾讯音视频通道上报';
+    const firstByUid = new Map(rows.map(row => [row._id, row.first]));
+    const reported = peers.filter(p => firstByUid.has(p.uid)).map(p => p.label);
+    const delays = peers.map(({ uid, label }) => {
+        if (!firstByUid.has(uid)) return `${label}未上报`;
+        const first = firstByUid.get(uid);
+        if (!first || !Number.isFinite(+first)) return `${label}时差未知`;
+        // A merged span straddling the decision contains no individual pulse
+        // timestamps. Neither zero nor the next span's start is a valid delay.
+        if (first < decision) return `${label}记录跨越切换时刻，时差未知`;
+        const ms = +first - +decision;
+        return `${label} ${ms > 0 && ms < 100 ? '不足 0.1' : (ms / 1000).toFixed(1)} 秒`;
+    });
+    return `${reported.join('、')}已上报腾讯音视频通道。首次上报距切换决定的时差 · ${delays.join(' · ')}（含上报间隔，无法据此判断静音时长）`;
+}
+
 function describeEvent(event: TimelineEvent) {
     const at = localTime(event.at);
     if (event.kind === 'quality') return { at, label: '音视频直连采样', endpoints: endpointDetails(event.diagnostics), ...qualityDetails(event.role, event.evidence) };
@@ -166,13 +191,7 @@ export async function platformLessonDiagnostics(start: number, end: number,
         ] } },
         { $sort: { at: -1, kind: 1, _id: 1 } }, { $skip: (samplePage - 1) * CHECKPOINTS_PER_PAGE }, { $limit: CHECKPOINTS_PER_PAGE + 1 },
     ]).toArray() : [];
-    let observation = '';
-    if (selected?.fallback) {
-        const room = info.get(selected.id);
-        const uids = await mediaUsage.distinct('uid', { lessonId: room._id, trtcAv: true, endAt: { $gt: room.avFallback.at } });
-        const peers = [uids.includes(room.teacherUid) && '老师端', uids.includes(room.studentUid) && '学员端'].filter(Boolean);
-        observation = peers.length ? `${peers.join('、')}已上报腾讯音视频通道` : '尚无腾讯音视频通道上报';
-    }
+    const observation = selected?.fallback ? await handoffObservation(info.get(selected.id)) : '';
     return { page, hasNext: heads.length > LESSONS_PER_PAGE, entries, selected: selected?.id,
         samplePage, sampleHasNext: checkpoints.length > CHECKPOINTS_PER_PAGE, observation,
         samples: checkpoints.slice(0, CHECKPOINTS_PER_PAGE).map(describeEvent) };

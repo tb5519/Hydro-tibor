@@ -836,6 +836,32 @@ describe('direct classroom audio and video', () => {
         });
         return platformLessonDiagnostics(0, Date.now() + 1000, { traceLesson: lessonId });
     }
+    it('shows first Tencent AV reports per endpoint from the handoff decision without treating them as audio downtime', async () => {
+        const { room } = await activePair('hybrid');
+        const usage = database.collection('lesson.media.usage');
+        const decision = Date.now() - 60000;
+        const at = ms => new Date(decision + ms);
+        const span = (uid, from, to, extra = {}) => ({
+            lessonId: room._id, uid, startAt: at(from), endAt: at(to), trtcAv: true, ...extra,
+        });
+        await model.rooms.updateOne({ _id: room._id }, { $set: { avFallback: {
+            at: at(0), role: 'student', reason: 'quality', diagnostics: { at: at(-3500) },
+        } } });
+        await usage.insertMany([
+            span(2, -10000, 0), span(10, 1000, 6000, { trtcScreen: true, trtcAv: false }),
+            span(2, 100, 5100, { lessonId: 'unrelated' }), span(11, 500, 5500),
+        ]);
+        const observation = async () => (await incidents(room._id)).observation;
+        assert.equal(await observation(), '尚无腾讯音视频通道上报');
+        await usage.insertMany([span(10, 17000, 22000), span(10, 3400, 9000)]);
+        assert.match(await observation(), /^学员端已上报腾讯音视频通道.*老师端未上报.*学员端 3\.4 秒.*无法据此判断静音时长/);
+        await usage.insertOne(span(2, 1200, 6200));
+        assert.match(await observation(), /^老师端、学员端已上报腾讯音视频通道.*老师端 1\.2 秒.*学员端 3\.4 秒/);
+        await usage.insertOne(span(2, -1200, 1000));
+        assert.match(await observation(), /老师端记录跨越切换时刻，时差未知.*学员端 3\.4 秒/);
+        await usage.insertOne(span(10, 0, 3200));
+        assert.match(await observation(), /学员端 0\.0 秒/);
+    });
     it('records only recognized audio receiver codecs on voice samples and handoffs, keeping older messages valid', async () => {
         const { room, teacher, student } = await activePair('hybrid');
         assert.equal(ready(student).redundantAudio, true);

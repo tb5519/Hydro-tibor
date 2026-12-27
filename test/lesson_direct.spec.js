@@ -331,6 +331,68 @@ test('waiting for peer is free, short interruptions recover and prolonged loss r
     h.endpoint.dispose();
 });
 
+test('short outages restart stats immediately even when the old read hangs or completes during a new one', async () => {
+    for (const resolveOld of [true, false]) {
+        const h = endpoint(false, true, { diagnostics: true });
+        const p = await h.connected(true, false);
+        const report = (i) => new Map([['audio', row('audio', { timestamp: i * 2000, packetsReceived: i * 67,
+            packetsLost: i * 33, totalSamplesReceived: i * 96000, concealedSamples: i * 9600, silentConcealedSamples: 0,
+            jitterBufferDelay: i * 39648, jitterBufferEmittedCount: i * 96000 })]]);
+        let old, fresh, reads = 0;
+        p.getStats = async () => {
+            reads++;
+            if (reads === 1) return new Promise(resolve => { old = resolve; });
+            if (reads === 2) return new Promise(resolve => { fresh = resolve; });
+            return report(reads);
+        };
+        await h.tick(2000);
+        p.state('disconnected'); await h.tick(500); p.state('connected'); await turn();
+        assert.equal(reads, 2, 'reconnected path samples without waiting for a pre-outage promise');
+        if (resolveOld) {
+            old(report(1)); await turn();
+            await h.tick(2000);
+            assert.equal(reads, 2, 'old completion cannot release a different in-flight read');
+        }
+        fresh(report(2)); await turn();
+        assert.equal(h.quality.length, 0, 'new path needs its own baseline');
+        await h.tick(2000); await h.tick(2000);
+        assert.deepEqual(h.fallback, []);
+        await h.tick(2000);
+        assert.deepEqual(h.fallback, ['quality']);
+        const incident = h.evidence[0];
+        assert.equal(incident.trigger, 'audio-continuous');
+        assert.equal(incident.badMs, 6000);
+        assert.equal(incident.lossPct, 33);
+        assert.equal(incident.concealPct, 10);
+        assert.equal(incident.bufferMs, 413);
+        h.endpoint.dispose();
+    }
+});
+
+test('duplicate, reversed and suspended RTC windows cannot manufacture loss, silence or a frozen camera', async () => {
+    for (const step of [0, -2000, 30000]) {
+        const h = endpoint(false, true, { diagnostics: true });
+        const p = await h.connected(true, true);
+        let timestamp = 60000;
+        const sample = async (i, stepMs) => {
+            timestamp += stepMs;
+            p.rows = [row('video', { timestamp, framesDecoded: 60, packetsReceived: 350, packetsLost: 0 }),
+                row('audio', { timestamp, packetsReceived: 100, packetsLost: i * 15 })];
+            await h.tick(2000);
+        };
+        for (let i = 0; i < 8; i++) await sample(step ? i : 0, step);
+        assert.deepEqual(h.fallback, []);
+        assert.deepEqual(h.quality, []);
+        assert.ok(!h.messages.some(m => m.speechCheck));
+        // New observations of unchanged packet and frame counters are genuine stalls.
+        for (let i = 0; i < 3; i++) await sample(step ? 7 : 0, 2000);
+        assert.ok(h.messages.some(m => m.speechCheck));
+        assert.equal(h.evidence[0].trigger, 'video-continuous');
+        assert.equal(h.evidence[0].badMs, 6000);
+        h.endpoint.dispose();
+    }
+});
+
 test('unsupported WebRTC, initial timeout and terminal ICE/DTLS failure each request fallback', async () => {
     const unsupported = endpoint(true, false);
     unsupported.endpoint.setPeer('p1'); assert.deepEqual(unsupported.fallback, ['unsupported']); unsupported.endpoint.dispose();
@@ -1123,6 +1185,33 @@ test('lost microphone and camera state is repaired on a timer and after an outag
     h.endpoint.dispose();
 });
 
+test('a camera-off or microphone-on update lost after send is repaired before a healthy lesson can switch', async () => {
+    const t = endpoint(true);
+    const s = endpoint(false, true, { diagnostics: true });
+    await t.endpoint.setCamera(microphone('video'));
+    await t.connected(false, false);
+    const p = await s.connected(false, true);
+    p.rows = [row('video', { timestamp: 2000, framesDecoded: 60, packetsReceived: 350 })];
+    await t.tick(2000); await s.tick(2000);
+    await t.endpoint.setCamera(null);
+    await t.endpoint.setAudio(microphone());
+    // Both were accepted locally but lost before delivery.
+    const sent = t.messages.length;
+    await t.tick(1999); assert.equal(t.messages.length, sent);
+    await t.tick(1); assert.equal(t.messages.length, sent + 1);
+    const { attempt, targetStreamId, ...status } = t.messages.at(-1);
+    assert.deepEqual(status, { kind: 'media', audio: true, video: false });
+    s.receive(status); await turn();
+    for (let i = 2; i < 7; i++) {
+        p.rows = [{ ...p.rows[0], timestamp: i * 2000 }, row('audio', { timestamp: i * 2000, packetsReceived: 100 * i })];
+        await t.tick(2000); await s.tick(2000);
+    }
+    assert.equal(t.messages.length, sent + 1, 'one fast repeat, then the normal heartbeat');
+    assert.deepEqual(s.fallback, []);
+    assert.ok(s.tracks.some(([kind, track]) => kind === 'audio' && track));
+    t.endpoint.dispose(); s.endpoint.dispose();
+});
+
 test('slow setup preparation is once per pair, never extends the deadline, and is skipped on a healthy path', async () => {
     let prepared = 0;
     const h = endpoint(true, true, { onSlowSetup() { prepared++; throw Error('asset unavailable'); } });
@@ -1138,4 +1227,22 @@ test('slow setup preparation is once per pair, never extends the deadline, and i
     await call.connected(true, false); await call.tick(14000);
     assert.equal(prepared, 2);
     call.endpoint.dispose();
+});
+
+test('early loss with queued, partially concealed speech prompts a sender check only, without changing fallback', async () => {
+    for (const mode of ['queued-loss', 'healthy-queue', 'no-loss', 'unknown-silence', 'silence', 'no-samples', 'old-server']) {
+        const h = endpoint(false, true, { diagnostics: true, voiceProtection: true, checkVoiceUplink: mode !== 'old-server' });
+        const pc = await h.connected(true, true);
+        for (let i = 0; i < 2; i++) {
+            pc.rows = [row('audio', { packetsLost: i * (mode === 'no-loss' ? 0 : 8), packetsReceived: i * 92,
+                timestamp: i * 2000, totalSamplesReceived: i * (mode === 'no-samples' ? 0 : 96000), concealedSamples: i * 6720,
+                ...(mode !== 'unknown-silence' && { silentConcealedSamples: mode === 'silence' ? i * 6720 : 0 }),
+                jitterBufferDelay: i * (mode === 'healthy-queue' ? 8 : 28.4), jitterBufferEmittedCount: i * 100 }),
+            row('video', { packetsReceived: i * 160, framesDecoded: i * 50 })];
+            await h.tick(2000);
+        }
+        assert.equal(h.messages.some(m => m.checkVoiceUplink), mode === 'queued-loss', mode);
+        assert.equal(h.messages.some(m => m.protectVoice), false, mode);
+        assert.deepEqual(h.fallback, []); h.endpoint.dispose();
+    }
 });

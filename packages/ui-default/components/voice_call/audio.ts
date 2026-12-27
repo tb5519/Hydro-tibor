@@ -133,6 +133,7 @@ export class VoiceAudio {
   private stream: MediaStream | null = null;
   private context: AudioContext | null = null;
   private source: MediaStreamAudioSourceNode | null = null;
+  private filteredSource: MediaStreamAudioSourceNode | null = null;
   private processor: AudioWorkletNode | null = null;
   private generation = 0;
   private transmitting = false;
@@ -158,7 +159,8 @@ export class VoiceAudio {
     let context: AudioContext;
     try { context = new AudioContext({ latencyHint: 'interactive' }); } catch { return; }
     try { void context.resume().catch(() => {}); } catch { /* Retry once there is real audio to play. */ }
-    return (use: boolean) => {
+    return (use: boolean | 'transfer') => {
+      if (use === 'transfer') return context;
       if (use && !this.context && context.state !== 'closed') this.context = context;
       else void context.close().catch(() => {});
     };
@@ -297,10 +299,21 @@ export class VoiceAudio {
   releaseInput() {
     this.inputAttempt++;
     this.transmitting = false;
+    this.filteredSource?.disconnect(); this.filteredSource = null;
     this.source?.disconnect(); this.source = null;
     const previous = this.stream; this.stream = null;
     previous?.getTracks().forEach(track => track.stop());
     this.updateCapture(); this.checkInput(); this.options.onLevel?.(0);
+  }
+  // The legacy classroom feeds the same input into its packet encoder.
+  // Keep ownership, device events and mute tied to the original microphone.
+  setCaptureInput(track: MediaStreamTrack | null) {
+    if (!this.context || !this.processor || !this.source || !this.stream) return;
+    if (!track && !this.filteredSource) return;
+    const next = track ? this.context.createMediaStreamSource(new MediaStream([track])) : this.source;
+    next.connect(this.processor);
+    (this.filteredSource || this.source).disconnect();
+    this.filteredSource = track ? next : null;
   }
   private checkInput() {
     const tracks = this.stream?.getAudioTracks();
@@ -335,6 +348,7 @@ export class VoiceAudio {
     this.outputSetup = null; this.keepListening = false;
     if (this.context) this.context.onstatechange = null;
     if (this.processor) { this.processor.port.onmessage = null; this.processor.port.close(); this.processor.disconnect(); }
+    this.filteredSource?.disconnect(); this.filteredSource = null;
     this.source?.disconnect();
     this.stream?.getTracks().forEach((track) => track.stop());
     this.context?.close().catch(() => {});
