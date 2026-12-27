@@ -54,9 +54,14 @@ for (const [name, engine] of Object.entries(engines)) {
         const page = await browser.newPage();
         await page.goto(`http://127.0.0.1:${server.address().port}/badge/7/edit`);
         await page.addScriptTag({ content: script });
-        await page.evaluate(() => Media.bindBackgroundVideoUpload(document.querySelector('form'), window, {
-            navigate() { document.body.dataset.uploaded = 'yes'; },
-        }));
+        await page.evaluate(() => {
+            Media.bindBackgroundMedia(document.querySelector('.profile-header'));
+            Media.bindBackgroundVideoUpload(document.querySelector('form'), window, {
+                navigate() { document.body.dataset.uploaded = 'yes'; },
+            });
+        });
+        await page.waitForSelector('.profile-background-media > .profile-background-webp', { timeout: 5000 });
+        if (name === 'chromium') assert.equal(await page.locator('canvas.profile-background-webp').count(), 1);
         assert.equal(await page.locator('video, [data-loop-background]').count(), 0);
         assert.equal(await page.locator('section img').evaluate(img => img.naturalWidth), 16);
         const input = page.locator('input[type="file"]');
@@ -81,6 +86,8 @@ for (const [name, engine] of Object.entries(engines)) {
         assert.equal(colors.size, 2, 'rendered pixels must change without a video player');
         broken = true;
         await page.reload();
+        await page.addScriptTag({ content: script });
+        await page.evaluate(() => Media.bindBackgroundMedia(document.querySelector('.profile-header')));
         assert.ok(pixel(await snapshot(), 80)[1] > 75, 'the still image remains when WebP fails');
     });
 }

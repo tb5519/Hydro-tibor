@@ -50,8 +50,8 @@
   .profile-background-media > img {
     width: 100%; height: 100%; display: block; object-fit: cover;
   }
-  .profile-background-media > .profile-background-webp {
-    position: absolute; inset: 0;
+  .profile-background-media .profile-background-webp {
+    position: absolute; inset: 0; display: block; width: 100%; height: 100%; object-fit: cover;
   }
   .profile-background-media::after {
     content: ''; position: absolute; inset: 0; pointer-events: none;
@@ -123,10 +123,12 @@
     <div class="section">
       <div class="profile-header user-profile-bg{% if profileBackgroundStill or badgeProfileBackground.video %} user-profile-bg--badge{% endif %}"{% if profileBackgroundStill %} data-badge-profile-background-src="{{ profileBackgroundStill }}" style="--badge-profile-placeholder: {{ badgeProfileBackground.placeholderColor }}"{% endif %}>
         {% if badgeProfileBackground.video %}
-          <div class="profile-background-media"{% if not badgeProfileBackground.videoIsWebp %} data-loop-background data-background-video-src="{{ badgeProfileBackground.video }}"{% endif %} aria-hidden="true">
+          <div class="profile-background-media" aria-hidden="true"
+            {% if badgeProfileBackground.videoIsWebp %}data-background-webp-src="{{ badgeProfileBackground.video }}"
+            {% else %}data-loop-background data-background-video-src="{{ badgeProfileBackground.video }}"{% endif %}>
             {% if profileBackgroundStill %}<img src="{{ profileBackgroundStill }}" alt="" decoding="async" fetchpriority="high">{% endif %}
             {% if badgeProfileBackground.videoIsWebp %}
-              <img class="profile-background-webp" src="{{ badgeProfileBackground.video }}" alt="" decoding="async" fetchpriority="high">
+              <noscript><img class="profile-background-webp" src="{{ badgeProfileBackground.video }}" alt=""></noscript>
             {% else %}
               {% set backgroundVideoSource = badgeProfileBackground.video %}{% set backgroundVideoPoster = badgeProfileBackground.videoPoster %}{% include "partials/background_video.html" %}
             {% endif %}

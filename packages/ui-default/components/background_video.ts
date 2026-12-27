@@ -1,5 +1,6 @@
 import { rememberBackgroundVideoReady } from '../utils/background-video-warmup';
 import { createSeamlessVideoLoop } from '../utils/seamless-video-loop';
+import { bindProfileWebp } from './profile_webp';
 
 const MAX_VIDEO_BYTES = 40 * 1024 * 1024;
 const MAX_BADGE_WEBP_BYTES = 100 * 1024 * 1024;
@@ -431,17 +432,19 @@ function matching(root: ParentNode, selector: string): Element[] {
     ...root.querySelectorAll(selector)];
 }
 
+const mediaSelector = '[data-loop-background], [data-background-webp-src], form[data-background-video-upload]';
+
 export function bindBackgroundMedia(root: ParentNode = document) {
-  for (const node of matching(root, '[data-loop-background], form[data-background-video-upload]')) {
+  for (const node of matching(root, mediaSelector)) {
     if (bindings.has(node)) continue;
-    bindings.set(node, node.matches('form')
-      ? bindBackgroundVideoUpload(node as HTMLFormElement)
-      : bindLoopBackground(node as HTMLElement));
+    if (node.matches('form')) bindings.set(node, bindBackgroundVideoUpload(node as HTMLFormElement));
+    else if (node.hasAttribute('data-background-webp-src')) bindings.set(node, bindProfileWebp(node as HTMLElement));
+    else bindings.set(node, bindLoopBackground(node as HTMLElement));
   }
 }
 
 export function disposeBackgroundMedia(root: ParentNode = document) {
-  for (const node of matching(root, '[data-loop-background], form[data-background-video-upload]')) {
+  for (const node of matching(root, mediaSelector)) {
     bindings.get(node)?.dispose();
     bindings.delete(node);
   }
