@@ -340,10 +340,86 @@ describe('Scratch question-bank project assignment', () => {
         view.paper(11).click();
         complete({ ok: true, json: async () => ({ projectProblem: projects[0] }) });
         await tick();
-        assert.equal(view.doc.querySelector('input[name=title]').value, '');
+        assert.equal(view.doc.querySelector('input[name=title]').value, state.objectivePapers[0].title,
+            'the selected paper supplies the title and the late project must not overwrite it');
         assert.equal(new view.dom.window.FormData(view.form).has('projectProblemId'), false);
         assert.equal(view.submit(), true);
         view.dom.window.close();
+    });
+});
+
+describe('Scratch teacher assignment shortcuts', () => {
+    it('preselects a learner only on create and keeps the roster easy to expand and clear', () => {
+        const view = editor(null, { initialRecipientId: 51 });
+        const roster = view.doc.querySelector('#sc-compose-roster');
+        const audience = view.doc.querySelector('[data-assignment-audience-summary]');
+        assert.equal(new view.dom.window.FormData(view.form).get('recipientIds'), '[51]');
+        assert.equal(audience.textContent, '星星');
+        assert.equal(roster.hidden, true);
+        view.doc.querySelector('[data-assignment-roster-toggle]').click();
+        assert.equal(roster.hidden, false);
+        view.doc.querySelector('[data-assignment-recipient-select-all]').click();
+        assert.match(audience.textContent, /等 4 人/);
+        view.doc.querySelector('[data-assignment-roster-toggle]').click();
+        view.doc.querySelector('[data-assignment-recipient-clear]').click();
+        assert.equal(roster.hidden, false);
+        assert.equal(view.submit(), false);
+        view.dom.window.close();
+        for (const [audience, recipientIds] of [['all', []], ['selected', [42]]]) {
+            const saved = editor({ _id: 'saved', audience, recipientIds }, { initialRecipientId: 51 });
+            const data = new saved.dom.window.FormData(saved.form);
+            assert.equal(data.get('audience'), audience);
+            assert.deepEqual(JSON.parse(data.get('recipientIds')), recipientIds);
+            saved.dom.window.close();
+        }
+    });
+
+    it('uses the first selected paper until the teacher writes a title, including across mode changes', async () => {
+        const view = editor(null, { selectedObjectivePaperIds: [12] });
+        const title = view.doc.querySelector('[name=title]');
+        assert.equal(title.value, state.objectivePapers[1].title);
+        view.paper(12).click();
+        assert.equal(title.value, '');
+        view.paper(11).click();
+        assert.equal(title.value, state.objectivePapers[0].title);
+        title.value = '老师的综合作业';
+        title.dispatchEvent(new view.dom.window.Event('input', { bubbles: true }));
+        view.mode('mixed');
+        view.chooseProject('project-2');
+        await tick();
+        view.mode('objective');
+        view.paper(12).click();
+        assert.equal(title.value, '老师的综合作业');
+        assert.equal(view.doc.querySelector('[data-assignment-publish-summary]').textContent, '5 道客观题');
+        const search = view.doc.querySelector('[data-assignment-search]');
+        assert.equal(search.dispatchEvent(new view.dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })), false);
+        view.dom.window.close();
+        const saved = editor({ _id: 'saved', title: '上节课的作业', projectRequired: false, objectiveQuiz: { paperIds: [12] } });
+        assert.equal(saved.doc.querySelector('[name=title]').value, '上节课的作业');
+        saved.dom.window.close();
+    });
+
+    it('preserves saved deadlines, applies presets in the account time zone and accepts custom or unlimited time', () => {
+        for (const timeZone of ['Pacific/Kiritimati', 'Pacific/Honolulu']) {
+            const view = editor({ _id: 'saved' }, { timeZone, deadlineInput: '2026-05-04T13:25' });
+            const deadline = view.doc.querySelector('input[name=deadline]');
+            const preset = (n) => view.doc.querySelector(`[data-deadline-days="${n}"]`);
+            assert.equal(deadline.value, '2026-05-04T13:25');
+            const today = new Intl.DateTimeFormat('sv-SE', { timeZone }).format(new Date());
+            for (const days of [1, 3, 7]) {
+                preset(days).click();
+                const date = new Date(today);
+                date.setUTCDate(date.getUTCDate() + days);
+                assert.equal(deadline.value, `${date.toISOString().slice(0, 10)}T23:59`);
+                assert.equal(preset(days).getAttribute('aria-pressed'), 'true');
+            }
+            deadline.value = '2028-03-15T16:15';
+            deadline.dispatchEvent(new view.dom.window.Event('input'));
+            assert.equal(view.doc.querySelector('[data-deadline-days][aria-pressed=true]'), null);
+            preset('').click();
+            assert.equal(new view.dom.window.FormData(view.form).get('deadline'), '');
+            view.dom.window.close();
+        }
     });
 });
 

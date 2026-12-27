@@ -53,11 +53,13 @@ export function learnerAssignmentState(
 export function teacherAssignmentSummary(rows: AssignmentLearnerState[]) {
     const current = rows.filter((row) => !row.historical);
     const completed = current.filter((row) => row.completed).length;
+    const pending = sortAssignmentLearners(current.filter((row) => row.projectSubmitted && !row.reviewed));
     return {
         total: current.length, completed,
+        firstPendingId: pending[0]?.submissionId || null,
         notStarted: current.filter((row) => row.status === 'new').length,
         inProgress: current.filter((row) => !row.completed && row.status !== 'new').length,
-        pendingReview: current.filter((row) => row.projectSubmitted && !row.reviewed).length,
+        pendingReview: pending.length,
         changesRequested: current.filter((row) => row.changesRequested).length,
         reviewed: current.filter((row) => row.reviewed).length,
         submitted: current.filter((row) => row.projectSubmitted).length,

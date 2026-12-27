@@ -37,7 +37,7 @@ async function fixture(t, settings = {}) {
     page.on('pageerror', (error) => errors.push(error.message));
     await page.route('https://share-controller.test/**', (route) => route.fulfill({ contentType: 'text/html', body: `<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0}#original{height:2400px}textarea{width:300px;height:80px}[data-teacher-assistant]{position:fixed;right:10px;top:10px;z-index:99}${sharingCss}</style></head><body><main id="original"><textarea id="teacher-code"># teacher draft</textarea><button id="teacher-run">老师自己的运行按钮</button></main><aside class="teacher-assistant" data-teacher-assistant><button data-live-share-open>共享模式</button><div data-assistant-panel><div class="teacher-assistant__footer"></div></div></aside><script>${controller}</script><script>
       window.BroadcastChannel=undefined;
-      window.sockets=[];window.editorAdapters=[];window.mirrorAdapters=[];
+      window.sockets=[];window.editorAdapters=[];window.mirrorAdapters=[];window.frameAdapters=[];
       class FakeSocket extends EventTarget {
         constructor(url){super();this.url=url;this.readyState=0;this.bufferedAmount=0;this.sent=[];sockets.push(this)}
         send(data){this.sent.push(data==='ping'?data:JSON.parse(data))}
@@ -50,6 +50,7 @@ async function fixture(t, settings = {}) {
         collection.push(adapter);return adapter;
       };
       const adapters={attachViewerMirror(options){const result=makeAdapter(options,mirrorAdapters);options.onViewport(${JSON.stringify(settings.studentViewport || { width: 1000, height: 700 })});return result},attachViewerEditors(options){return makeAdapter(options,editorAdapters)},attachSourceMirror(options){return makeAdapter(options,mirrorAdapters)},attachSourceEditors(options){return makeAdapter(options,editorAdapters)}};
+      adapters.attachViewerFrames = options => makeAdapter(options, frameAdapters);
       window.cleanup=LiveController.installLiveShare({enabled:true,uid:2,canTeach:true,socketUrl:'/live-share/conn'}, {socketFactory:(url)=>new FakeSocket(url),loadAdapters:()=>window.holdAdapters?new Promise(resolve=>{window.releaseAdapters=()=>resolve(adapters)}):Promise.resolve(adapters)});
       window.receive=(message)=>sockets.at(-1).deliver(message);
       window.pending=(value)=>{const editor=editorAdapters.at(-1);editor.drafts=value?[{editorId:'e-'+editor.options.pageId,language:'python',value:'# unsynced '+value}]:[];editor.options.onStatus({editorId:'e-'+editor.options.pageId,pending:value?1:0,connected:true,ready:true})};
@@ -378,6 +379,55 @@ it('mirror interruption freezes existing editors and reconnects without losing u
     assert.equal(await page.evaluate(() => editorAdapters.at(-1).connected), true);
 });
 
+it('a failed Scratch replay reconnects once, keeps pending edits and accepts the fresh child snapshot', async (t) => {
+    const { page, start, errors } = await fixture(t);
+    await start();
+    const result = await page.evaluate(() => {
+        pending('scratch failure');
+        const socket = sockets[0];
+        let closes = 0;
+        // Leave the socket closing while a second failure and a stale success arrive.
+        socket.close = () => { closes++; socket.readyState = 2; };
+        frameAdapters[0].options.onStatus('共享画面同步中断，请重新连接。');
+        mirrorAdapters[0].options.onStatus('共享画面同步中断，请重新连接。');
+        frameAdapters[0].options.onStatus('画面已同步');
+        return { closes, connected: frameAdapters[0].connected, editing: editorAdapters[0].connected };
+    });
+    assert.deepEqual(result, { closes: 1, connected: false, editing: false });
+    assert.match(await page.locator('.live-share-status').textContent(), /正在重新连接/);
+    await page.evaluate(() => { sockets[0].readyState = 3; sockets[0].dispatchEvent(new Event('close')); });
+    await page.clock.runFor(800);
+    await page.evaluate(() => { sockets.at(-1).open(); receive({ type: 'ready' }); });
+    await start();
+    await page.evaluate(() => receive({ type: 'relay', sessionId: 'session-a', pageId: 'page-a', kind: 'mirror',
+        data: { type: 'frame', id: 'scratch-a', packet: { type: 'rrweb', sequence: 29, event: { type: 2 } } } }));
+    assert.deepEqual(await page.evaluate(() => [sockets.length, frameAdapters[0].connected, frameAdapters[0].received[0].packet.sequence,
+        editorAdapters[0].connected, editorAdapters[0].drafts[0].value]), [2, true, 29, true, '# unsynced scratch failure']);
+    assert.deepEqual(errors, []);
+});
+
+it('Scratch success, local recorder retries, paused and retired pages do not interrupt the active connection', async (t) => {
+    const { page, start, errors } = await fixture(t);
+    await start();
+    await page.evaluate(() => {
+        const report = frameAdapters[0].options.onStatus;
+        report('画面已同步');
+        report('Scratch 画面正在重新同步…');
+        report('Scratch 画面同步暂时中断，正在等待连接恢复。');
+        receive({ type: 'paused', sessionId: 'session-a', reason: '等待学员切换页面' });
+        report('共享画面同步中断，请重新连接。');
+    });
+    assert.equal(await page.locator('.live-share-status').textContent(), '等待学员切换页面');
+    await start('session-a', 5, 'page-b');
+    await start('session-b', 6, 'page-c');
+    await page.evaluate(() => {
+        for (const frame of frameAdapters.slice(0, -1)) frame.options.onStatus('共享画面同步中断，请重新连接。');
+    });
+    assert.deepEqual(await page.evaluate(() => [sockets.length, sockets[0].readyState, frameAdapters.length,
+        frameAdapters.at(-1).connected, editorAdapters.at(-1).connected]), [1, 1, 3, true, true]);
+    assert.deepEqual(errors, []);
+});
+
 it('an overflowing initialization buffer reconnects and discards the stale snapshot before rebuilding', async (t) => {
     const { page } = await fixture(t);
     await page.evaluate(() => {
@@ -450,6 +500,30 @@ async function persistentFixture(t, teacher, controlledClock = false) {
     };
     return { page, errors, announce, navigate };
 }
+
+it('a teacher-only reconnect requests a fresh Scratch snapshot without duplicating a learner restart', async (t) => {
+    const { page, errors, announce } = await persistentFixture(t, false);
+    await announce('share-start');
+    await page.waitForFunction(() => created.some((item) => item.kind === 'frames'));
+    await page.evaluate(() => {
+        const frames = created.find((item) => item.kind === 'frames');
+        frames.snapshots = 0;
+        frames.snapshot = () => { frames.snapshots++; };
+    });
+    await announce('share-start');
+    assert.equal(await page.evaluate(() => created.find((item) => item.kind === 'frames').snapshots), 1);
+    await page.evaluate(() => sockets[0].deliver({ type: 'paused', sessionId: 'persistent-session' }));
+    assert.equal(await page.evaluate(() => created.find((item) => item.kind === 'frames').connected), false);
+    await announce('share-start');
+    assert.deepEqual(await page.evaluate(() => {
+        const frames = created.filter((item) => item.kind === 'frames');
+        sockets[0].bufferedAmount = 350000;
+        const buffered = frames[0].options.getBufferedAmount();
+        sockets[0].bufferedAmount = 0;
+        return [frames.length, frames[0].connected, frames[0].snapshots, buffered, frames[0].options.getBufferedAmount()];
+    }), [1, true, 1, 350000, 0]);
+    assert.deepEqual(errors, []);
+});
 
 it('keeps one assistance transport while child source documents, editors and drawing roots change', async (t) => {
     const { page, errors, announce, navigate } = await persistentFixture(t, false);

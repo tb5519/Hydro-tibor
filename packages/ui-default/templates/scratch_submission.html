@@ -27,10 +27,30 @@
     {% if isTeacher and not assignmentDeleted %}
     {% if submission.reviewedAt %}<p class="sc-submission-last-review">上次批改于 {{ datetimeSpan(submission.reviewedAt)|safe }}，可以继续补充反馈。</p>{% else %}<p class="sc-submission-last-review">看完作品后，告诉孩子做得好的地方和下一步建议。</p>{% endif %}
     <form class="sc-form scb-review-form sc-submission-review-form" method="post">
+      {% if not bankProblem %}
+      <fieldset class="sc-mark-outcome sc-submission-review-result">
+        <legend>批改结果</legend>
+        <div>
+          {% for value, label in [['completed','已完成'], ['accepted','完全正确 · AC通过'], ['changes_requested','需修改']] %}
+          <label><input type="radio" name="reviewStatus" value="{{ value }}" required {% if value == resolvedReviewStatus %}checked{% endif %}><span>{{ label }}</span></label>
+          {% endfor %}
+        </div>
+        <small>选择「需修改」会把作业列为待完成，学员修改后需要重新提交。</small>
+      </fieldset>
+      {% else %}
       <label class="sc-field sc-submission-review-result"><span>批改结果</span><select name="reviewStatus" required aria-describedby="sc-submission-review-result-help"><option value="" disabled{% if not resolvedReviewStatus %} selected{% endif %}>请选择批改结果</option><option value="completed"{% if resolvedReviewStatus == 'completed' %} selected{% endif %}>已完成</option><option value="accepted"{% if resolvedReviewStatus == 'accepted' %} selected{% endif %}>完全正确 · AC通过</option><option value="changes_requested"{% if needsChanges %} selected{% endif %}>需修改</option></select><small id="sc-submission-review-result-help">完全正确才选择“AC通过”；普通完成请选择“已完成”。“需修改”会归入待完成，学员修改并重新提交后再批改。</small></label>
+      {% endif %}
       <label class="sc-field"><span>成绩 / 评价</span><input name="grade" maxlength="40" value="{{ submission.grade if submission.grade != null else '' }}" placeholder="例如：优秀、完成、95 分"></label>
       <label class="sc-field"><span>给学员的反馈</span><textarea name="feedback" maxlength="20000" rows="7" placeholder="作品的亮点是什么？还有哪里可以试着改进？">{{ submission.feedback or '' }}</textarea></label>
+      {% if not bankProblem %}
+      <div class="sc-mark-save">
+        <button class="sc-button sc-button-primary" type="submit">{{ '更新批改' if submission.reviewedAt else '完成批改' }}</button>
+        <button class="sc-button" type="submit" name="afterReview" value="next">保存并批改下一份 <span aria-hidden="true">→</span></button>
+      </div>
+      <p class="sc-mark-hint">保存后学员即可看到反馈。全部批完后返回本次作业。</p>
+      {% else %}
       <div class="sc-submission-save"><button class="sc-button sc-button-primary" type="submit">{{ '更新批改与反馈' if submission.reviewedAt else '完成批改，发送反馈' }}</button><span>保存后，学员即可看到反馈。</span></div>
+      {% endif %}
     </form>
     {% elif submission.reviewedAt %}
     <div class="sc-feedback-card sc-submission-message"><span class="sc-submission-kicker">老师给你的评价</span><h3>{{ submission.grade if submission.grade != null and submission.grade != '' else ('作品还需要修改' if needsChanges else '老师看过你的作品啦') }}</h3>{% if needsChanges %}<p class="sc-submission-request-note">老师希望你按下面的建议修改作品。这份作业还未完成，修改后需要重新提交。</p>{% endif %}<div class="sc-description">{{ submission.feedback or ('请按照作业要求完善作品，再交给老师看看。' if needsChanges else '老师已查看你的作品，继续加油！') }}</div><p class="sc-submission-feedback-time">批改于 {{ datetimeSpan(submission.reviewedAt)|safe }}</p></div>
@@ -60,4 +80,32 @@
 @media(max-width:760px){.scratch-app .sc-submission-layout,.scratch-app .sc-submission-student .sc-submission-layout{grid-template-columns:1fr;gap:17px}.scratch-app .sc-submission-teacher .sc-submission-feedback{position:static}.scratch-app .sc-submission-heading{gap:16px}.scratch-app .sc-submission-heading h1{font-size:24px}.scratch-app .sc-submission-status{padding:7px 11px;font-size:13px}.scratch-app .sc-submission-layout .sc-panel-head{padding:18px 18px 14px}.scratch-app .sc-submission-layout .sc-panel-body{padding:18px}.scratch-app .sc-submission-work-actions{gap:9px}.scratch-app .sc-submission-save .sc-button{width:100%}.scratch-app .sc-submission-save{align-items:stretch}}
 .scratch-app .sc-submission-status.needs-changes{background:#fff1df;border-color:#e9cfab;color:#956022}.scratch-app .sc-submission-feedback.needs-changes{border-color:#ead8bc}.scratch-app .sc-submission-feedback.needs-changes .sc-panel-head{background:#fffaf1;border-bottom-color:#efdfc5}.scratch-app .sc-submission-feedback.needs-changes .sc-submission-message h3{color:#956022}.scratch-app .sc-submission-request-note{margin:0 0 18px;padding:13px 15px;border-radius:11px;background:#fff6e7;color:#8d602b;font-size:14px;line-height:1.8}.scratch-app .sc-submission-review-result select{font-size:15px}
 </style>
+{% if isTeacher and not bankProblem and not assignmentDeleted %}
+<style>
+.scratch-app .sc-submission-teacher .sc-panel { border-radius:16px; border-color:#e1e9f3; box-shadow:none }
+.scratch-app .sc-submission-teacher .sc-panel-head { min-height:0; padding:17px 22px }
+.scratch-app .sc-submission-teacher .sc-panel-head h2 { font-size:18px }
+.scratch-app .sc-submission-teacher .sc-submission-heading h1 { font-size:26px; color:#192b46 }
+.scratch-app .sc-submission-teacher .sc-panel-body { padding:20px 22px }
+.scratch-app .sc-submission-teacher .sc-submission-review-form { gap:15px }
+.scratch-app .sc-submission-teacher .sc-field textarea { min-height:115px; height:132px; resize:vertical }
+.scratch-app .sc-submission-teacher .sc-field input { height:42px }
+.scratch-app .sc-submission-teacher .sc-button { border-radius:10px; min-height:40px; padding:9px 15px; font-size:14px }
+.scratch-app .sc-submission-teacher .sc-button-primary { background:#315fe9; border-color:#315fe9 }
+.scratch-app .sc-mark-outcome { min-width:0; padding:0; margin:0; border:0 }
+.scratch-app .sc-mark-outcome legend { background:none; padding:0; margin:0 0 7px; color:#192b46; font-size:14px; font-weight:650 }
+.sc-mark-outcome>div,.sc-mark-save { display:flex; gap:9px; flex-wrap:wrap }
+.sc-mark-outcome small { display:block; margin-top:6px; font-size:13px; color:#65758f }
+.scratch-app .sc-mark-outcome label { flex:1 0 auto; position:relative; margin:0; cursor:pointer }
+.scratch-app .sc-mark-outcome input { position:absolute; width:1px; height:1px; opacity:0 }
+.sc-mark-outcome span { display:block; padding:10px; font-size:14px; text-align:center; line-height:1.4; font-weight:600; border-radius:9px; border:1px solid #d8e1ef; color:#415776 }
+.sc-mark-outcome input:focus-visible+span { outline:3px solid #92b6ff; outline-offset:2px }
+.sc-mark-outcome label:hover span,.sc-mark-outcome input:checked+span { border-color:#315fe9; color:#315fe9; background:#edf3ff }
+.sc-mark-outcome input[value=accepted]:checked+span { border-color:#0b896c; color:#08735b; background:#eaf9f2 }
+.sc-mark-outcome input[value=changes_requested]:checked+span { border-color:#d6832c; color:#95561a; background:#fff5e8 }
+.sc-mark-save .sc-button { flex:auto }
+.scratch-app .sc-mark-hint { color:#65758f; font-size:13px; margin:0 }
+@media(max-width:480px){.scratch-app .sc-submission-teacher .sc-panel-body { padding:16px }.sc-mark-outcome span { padding-inline:6px; font-size:13px }}
+</style>
+{% endif %}
 {% endblock %}

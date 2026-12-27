@@ -35,13 +35,13 @@ before(async () => {
         res.setHeader('Content-Type', 'text/html; charset=utf-8');
         if (url.pathname === '/scratch-editor/editor.html') {
             res.end(`<!doctype html><html><body><p id="text">Scratch 画面</p>
-            <script>window.oversize=()=>{const n=document.createElement('div');n.id='oversize';n.textContent='x'.repeat(9*1024*1024);document.body.append(n)};
+            <script>window.oversize=()=>{const n=document.createElement('div');n.id='oversize';n.hidden=true;n.textContent='x'.repeat(9*1024*1024);document.body.append(n)};
             ${url.searchParams.has('large') ? 'oversize();' : ''}</script><script src="/capture.js"></script></body></html>`); return;
         }
         res.end(`<!doctype html><html><body><iframe id="source" sandbox="allow-scripts" style="width:700px;height:420px" src="/scratch-editor/editor.html${url.searchParams.has('large') ? '?large=1' : ''}#channel=recovery-frame-channel"></iframe>
           <script src="/parent.js"></script><script>window.packets=[];window.statuses=[];window.starts=[];window.failures=[];window.recoveryTimers=[];
           const nativeTimeout=window.setTimeout.bind(window);window.setTimeout=(fn,delay,...args)=>{const id=nativeTimeout(fn,delay,...args);
-          if([800,1600,3200,6400,60000].includes(delay))recoveryTimers.push({delay,run:()=>{clearTimeout(id);fn(...args)}});return id};
+          if([800,1600,3200,6400,8000].includes(delay))recoveryTimers.push({delay,run:()=>{clearTimeout(id);fn(...args)}});return id};
           addEventListener('message',e=>{if(e.data?.type==='live-share-frame-start')starts.push({id:e.data.id,at:Date.now()});});
           window.framesSource=Frames.attachSourceFrames({pageId:'outer-page',send:p=>packets.push(p),onStatus:s=>{statuses.push(s);failures.push({id:document.querySelector('#source').getAttribute('data-live-share-frame'),at:Date.now()})}});</script></body></html>`);
     });
@@ -107,25 +107,28 @@ it('ignores forged recovery requests and cancels a scheduled child restart when 
     assert.equal(await page.locator('#source').getAttribute('data-live-share-frame'), null);
 });
 
-it('cools repeated capture failures down for a minute and resets retries only after healthy capture', { timeout: 45000 }, async t => {
+it('caps capture recovery at eight seconds and resets retries only after healthy capture', { timeout: 45000 }, async t => {
     const { page, child } = await fixture(t, true);
-    await page.waitForFunction(() => recoveryTimers.some(timer => timer.delay === 60000), null, { timeout: 25000 });
+    await page.waitForFunction(() => recoveryTimers.some(timer => timer.delay === 8000), null, { timeout: 25000 });
+    assert.deepEqual(await page.evaluate(() => recoveryTimers.map(timer => timer.delay)), [800, 1600, 3200, 6400, 8000]);
     const stalledId = await page.locator('#source').getAttribute('data-live-share-frame');
     const failures = await page.evaluate(() => statuses.length);
-    await page.waitForTimeout(400);
+    const startsBefore = await page.evaluate(() => starts.length);
+    await page.evaluate(() => framesSource.snapshot());
+    await page.waitForTimeout(4200); // At least one real keepalive fires while the child is stopped.
+    assert.equal(await page.evaluate(() => starts.length), startsBefore, 'neither keepalive nor snapshot can restart a failed epoch');
     assert.equal(await page.locator('#source').getAttribute('data-live-share-frame'), stalledId);
     assert.equal(await page.evaluate(() => statuses.length), failures);
     const finishCooldown = async (text) => {
         await child.evaluate(text => { document.querySelector('#oversize').remove(); document.querySelector('#text').textContent = text; }, text);
-        // Exercise the minute timer's callback without making the suite sleep a minute.
-        await page.evaluate(() => recoveryTimers.filter(timer => timer.delay === 60000).at(-1).run());
+        await page.evaluate(() => recoveryTimers.at(-1).run());
         await page.waitForFunction(text => packets.some(p => p.type === 'frame' && p.packet.event?.type === 2
             && JSON.stringify(p.packet).includes(text)), text);
     };
     await finishCooldown('第一次冷却后恢复');
     await child.evaluate(() => oversize());
-    await page.waitForFunction(() => recoveryTimers.filter(timer => timer.delay === 60000).length === 2);
-    assert.equal(await page.evaluate(() => recoveryTimers.at(-1).delay), 60000, 'brief recovery does not reset the failure budget');
+    await page.waitForFunction(() => recoveryTimers.length === 6);
+    assert.equal(await page.evaluate(() => recoveryTimers.at(-1).delay), 8000, 'brief recovery does not reset the failure budget');
     await finishCooldown('第二次冷却后恢复');
     await page.evaluate(() => { window.originalNow = Date.now; Date.now = () => originalNow() + 31000; });
     await child.evaluate(() => { document.querySelector('#text').textContent = '稳定采集后的新更新'; });
@@ -135,4 +138,31 @@ it('cools repeated capture failures down for a minute and resets retries only af
     await page.waitForFunction(before => recoveryTimers.length > before, before);
     assert.equal(await page.evaluate(() => recoveryTimers.at(-1).delay), 800, 'healthy capture lasting 30 seconds restores the fast transient retry');
     await page.evaluate(() => { Date.now = originalNow; framesSource.dispose(); });
+});
+
+it('preserves the retry deadline when an editor is hidden and shown during recovery', { timeout: 20000 }, async t => {
+    const { page, child } = await fixture(t);
+    await page.waitForFunction(() => packets.some(p => p.type === 'frame' && p.packet.event?.type === 2));
+    const startsBefore = await page.evaluate(() => {
+        // Let the real scan run, while keeping its wall clock inside the retry window.
+        const now = Date.now();
+        window.originalNow = Date.now;
+        Date.now = () => now;
+        const timeout = window.setTimeout;
+        window.setTimeout = (fn, delay, ...args) => timeout(fn, delay === 800 ? 20000 : delay, ...args);
+        packets.length = 0;
+        return starts.length;
+    });
+    await child.evaluate(() => oversize());
+    await page.waitForFunction(() => failures.length > 0);
+    await child.evaluate(() => document.querySelector('#oversize').remove());
+    await page.evaluate(() => { document.querySelector('#source').style.display = 'none'; });
+    await page.waitForFunction(() => !document.querySelector('#source').hasAttribute('data-live-share-frame'));
+    await page.evaluate(() => { document.querySelector('#source').style.display = ''; });
+    await page.waitForTimeout(500);
+    assert.equal(await page.locator('#source').getAttribute('data-live-share-frame'), null);
+    assert.equal(await page.evaluate(() => starts.length), startsBefore, 'the next scan must not start early');
+    await page.evaluate(() => { Date.now = () => originalNow() + 2000; });
+    await page.waitForFunction(() => packets.some(p => p.type === 'frame' && p.packet.event?.type === 2));
+    assert.equal(await page.evaluate(() => starts.length), startsBefore + 1);
 });

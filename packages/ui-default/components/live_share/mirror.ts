@@ -22,6 +22,8 @@ const MAX_CHUNKS = 768;
 const CHUNK_CHARS = 16 * 1024;
 const FRAGMENT_IDLE_MS = 8000;
 const MIRROR_BYTES_PER_SECOND = 256 * 1024;
+const SCRATCH_PACKET_INTERVAL_MS = 40;
+const SCRATCH_BACKLOG_MS = 1500;
 const EDITOR_MARKER = 'data-live-share-editor';
 const FIELD_REVISION = 'data-live-share-field-revision';
 const FRAME_MARKER = 'data-live-share-frame';
@@ -32,6 +34,7 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
 type RREvent = { type: number; timestamp: number; data: any };
+type QueuedEvent = { event: RREvent; size: number; queuedAt: number };
 export interface MirrorCommand {
   id: string;
   pageId: string;
@@ -54,6 +57,7 @@ interface SourceOptions {
   inlineLocalImages?: boolean;
   showNonSensitiveInputs?: boolean;
   scratchControls?: boolean;
+  scratchFlow?: { blocked: boolean; sources: number };
   beforeRasterCapture?: (canvas: HTMLCanvasElement) => void;
   send: (data: any) => void | boolean;
   sendAck?: (data: MirrorAck) => void;
@@ -632,7 +636,10 @@ export function attachSourceMirror(options: SourceOptions) {
   let sequence = 0;
   let generation = 0;
   let queuedBytes = 0;
-  let queue: RREvent[] = [];
+  let queue: QueuedEvent[] = [];
+  let needsFreshSnapshot = false;
+  let refreshAfter = 0;
+  let snapshotWireBytes = 0;
   let pumping = false;
   let sendingSnapshot = false;
   let snapshotRequested = false;
@@ -805,6 +812,21 @@ export function attachSourceMirror(options: SourceOptions) {
     const safe = sanitizeMirrorEvent(event);
     if (!safe) return;
     const size = encoder.encode(JSON.stringify(safe)).length;
+    if (options.scratchControls && safe.type === 2 && size <= MAX_EVENT_BYTES) {
+      // A complete tree supersedes all *unsent* changes. Preserve its viewport
+      // metadata. In-flight fragments still finish first, in sequence order.
+      const meta = queue[queue.length - 1];
+      queue = meta?.event.type === 4 ? [meta] : [];
+      queuedBytes = queue[0]?.size || 0;
+      needsFreshSnapshot = false;
+    }
+    if (options.scratchControls && safe.type === 3 && size <= MAX_EVENT_BYTES
+      && (needsFreshSnapshot || queuedBytes + size > MAX_QUEUED_BYTES)) {
+      // The pump is busy or backpressured. Do not stop the recorder or send
+      // further DOM deltas against a discarded base.
+      queue = []; queuedBytes = 0; needsFreshSnapshot = true;
+      return;
+    }
     if (size > MAX_EVENT_BYTES || queuedBytes + size > MAX_QUEUED_BYTES) {
       connected = false;
       stop?.(); stop = undefined;
@@ -813,41 +835,69 @@ export function attachSourceMirror(options: SourceOptions) {
       return;
     }
     queuedBytes += size;
-    queue.push(safe);
+    queue.push({ event: safe, size, queuedAt: performance.now() });
     void pump();
   };
+  function packetDelay(bytes: number, minimum: number) {
+    const byteDelay = bytes * 1000 / MIRROR_BYTES_PER_SECOND;
+    return options.scratchControls
+      ? Math.max(SCRATCH_PACKET_INTERVAL_MS, byteDelay) * (options.scratchFlow?.sources || 1)
+      : Math.max(minimum, byteDelay);
+  }
+  const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
   async function pump() {
     if (pumping || disposed) return;
     pumping = true;
     const current = generation;
     try {
-      while (connected && !disposed && current === generation && queue.length) {
-        const event = queue.shift();
-        const size = encoder.encode(JSON.stringify(event)).length;
+      while (connected && !disposed && current === generation && (queue.length || needsFreshSnapshot)) {
+        if (options.scratchFlow?.blocked) { await wait(50); continue; }
+        const now = performance.now();
+        // After a brief stall, a few edits on a large project are much cheaper
+        // to finish than a fresh tree. Bound this exception even on huge projects.
+        const smallTail = queuedBytes < Math.min(snapshotWireBytes, 128 * 1024) && queue.length <= 128;
+        if (needsFreshSnapshot || (options.scratchControls && queue[0]?.event.type === 3 && !smallTail
+          && now >= refreshAfter && now - queue[0].queuedAt >= SCRATCH_BACKLOG_MS)) {
+          // rrweb emits metadata + a complete tree synchronously. Only refresh
+          // at an event boundary, never splice structural mutations or chunks.
+          (record as any).takeFullSnapshot(true);
+          if (!connected || disposed || current !== generation) break;
+          if (needsFreshSnapshot || !queue.some((item) => item.event.type === 2)) throw new Error('snapshot unavailable');
+        }
+        const { event, size } = queue.shift();
         queuedBytes -= size;
         if (event.type === 3 && size < 32 * 1024) {
           const events = [event];
           let batchBytes = size;
-          while (queue.length && events.length < 64 && queue[0].type === 3) {
-            const nextSize = encoder.encode(JSON.stringify(queue[0])).length;
+          while (queue.length && events.length < 64 && queue[0].event.type === 3) {
+            const nextSize = queue[0].size;
             if (batchBytes + nextSize > 32 * 1024) break;
-            events.push(queue.shift()); batchBytes += nextSize; queuedBytes -= nextSize;
+            events.push(queue.shift().event); batchBytes += nextSize; queuedBytes -= nextSize;
           }
           const firstSequence = sequence + 1;
           sequence += events.length;
           if (options.send({ type: 'rrweb-batch', sequence: firstSequence, events }) === false) throw new Error('transport unavailable');
-          await new Promise((resolve) => setTimeout(resolve, 150));
+          await wait(packetDelay(batchBytes + events.length + 64, 150));
           continue;
         }
         sendingSnapshot = event.type === 2;
         const packets = await mirrorPackets(event, ++sequence);
+        let wireBytes = 0;
         for (const packet of packets) {
+          while (options.scratchFlow?.blocked && connected && !disposed && current === generation) await wait(50);
           if (!connected || disposed || current !== generation) break;
           if (options.send(packet) === false) throw new Error('transport unavailable');
           // A chunk is measured in characters, but the socket limit is in bytes.
           // Chinese/emoji snapshots otherwise use nearly the entire socket budget.
-          const delay = Math.max(50, encoder.encode(JSON.stringify(packet)).length * 1000 / MIRROR_BYTES_PER_SECOND);
-          await new Promise((resolve) => setTimeout(resolve, delay));
+          const packetBytes = encoder.encode(JSON.stringify(packet)).length;
+          wireBytes += packetBytes;
+          await wait(packetDelay(packetBytes, 50));
+        }
+        // Even a large snapshot can take longer than the backlog threshold.
+        // Give its following deltas a turn before considering another capture.
+        if (sendingSnapshot) {
+          snapshotWireBytes = wireBytes;
+          refreshAfter = performance.now() + SCRATCH_BACKLOG_MS;
         }
         sendingSnapshot = false;
         if (snapshotRequested && current === generation && connected && !disposed) {
@@ -866,7 +916,7 @@ export function attachSourceMirror(options: SourceOptions) {
   }
   function requestSnapshot() {
     if (!connected || disposed || !stop) return;
-    if (sendingSnapshot || queue.some((event) => event.type === 2)) {
+    if (sendingSnapshot || queue.some((item) => item.event.type === 2)) {
       // A burst of late viewers/retry requests needs one follow-up snapshot,
       // not many copies of a large DOM filling the bounded transport queue.
       snapshotRequested = true; return;
@@ -915,7 +965,7 @@ export function attachSourceMirror(options: SourceOptions) {
   }
   function captureCanvases() {
     canvasFrame = 0;
-    if (disposed || !connected || !hasSnapshot || document.hidden) return;
+    if (disposed || !connected || !hasSnapshot || document.hidden || options.scratchFlow?.blocked) return;
     problemImages.capture();
     const now = performance.now();
     canvasBudget = Math.min(CANVAS_BYTES_PER_SECOND, canvasBudget + (now - canvasBudgetAt) * CANVAS_BYTES_PER_SECOND / 1000);
@@ -1166,6 +1216,7 @@ export function attachSourceMirror(options: SourceOptions) {
       problemImages.reset();
       stop?.(); stop = undefined;
       queue = []; queuedBytes = 0; snapshotRequested = false;
+      needsFreshSnapshot = false; refreshAfter = 0;
       if (value) start();
     },
     dispose() {

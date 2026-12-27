@@ -16,136 +16,266 @@
   .sc-assignment-caption
     font-size: 13px
 
-  .sc-assignment-modes
-    display: grid
-    grid-template-columns: repeat(3, minmax(0, 1fr))
-    gap: 13px
-    border: 0
-    padding: 0
-    margin: 0
-    min-width: 0
-
-  .sc-assignment-mode
-    position: relative
-    cursor: pointer
-    margin: 0
-    min-width: 0
-
-    input
-      position: absolute
-      top: 18px
-      right: 17px
-      margin: 0
-      width: 18px
-      height: 18px
-      accent-color: var(--sc-blue)
-      z-index: 1
-      cursor: pointer
-
-    & input:checked + .sc-assignment-mode-body
-      border-color: var(--sc-blue)
-      box-shadow: inset 0 0 0 1px var(--sc-blue)
-      background: var(--sc-soft)
-
-    & input:focus-visible + .sc-assignment-mode-body
-      outline: 3px solid #80aaff
-      outline-offset: 3px
-
-  .sc-assignment-mode-body
+  .sc-compose-heading
     display: flex
-    flex-direction: column
-    padding: 19px
-    border: 1px solid var(--sc-line)
-    border-radius: 17px
-    background: var(--sc-paper)
-    height: 100%
-    transition: background .15s, border-color .15s
+    justify-content: space-between
+    align-items: center
+    margin: 22px 0 18px
+    gap: 12px
 
-    strong
-      display: block
-      font-size: 17px
-      margin-top: 11px
+    h1
+      font-size: 26px
       color: var(--sc-ink)
+      letter-spacing: .02em
 
-    small
-      margin-top: 4px
-      font-size: 13px
-      line-height: 1.6
+    a
+      display: inline-flex
+      gap: 6px
+      align-items: center
       color: var(--sc-muted)
+      font-size: 14px
 
-  .sc-assignment-mode-icon
+      &:hover
+        color: var(--sc-blue)
+
+  .sc-compose-heading svg, .sc-assignment-mode-body svg
+    width: 18px
+    height: 18px
+    fill: none
+    stroke: currentColor
+    stroke-width: 1.8
+    stroke-linecap: round
+    stroke-linejoin: round
+
+  .sc-assignment-form
     display: grid
-    place-items: center
-    width: 38px
-    height: 38px
-    background: var(--sc-soft)
-    border-radius: 12px
-    color: var(--sc-blue)
-    font-size: 23px
-    font-weight: 700
+    grid-template-columns: minmax(0, 1fr) minmax(330px, 32%)
+    align-items: start
+    gap: 18px
+    margin: 0 0 32px
+    line-height: 1.5
+
+    .sc-compose-card
+      display: grid
+      gap: 17px
+      grid-template-columns: minmax(0, 1fr)
+      min-width: 0
+      padding: 22px
+      border: 1px solid var(--sc-line)
+      background: var(--sc-paper)
+      border-radius: 16px
+      box-shadow: 0 3px 10px rgba(30, 54, 92, .025)
+
+    h2
+      font-size: 18px
+      line-height: 1.35
+
+    h3
+      font-size: 15px
+
+    .sc-field > span:not(.sc-assignment-sr-only), .sc-compose-label, .sc-assignment-audience legend
+      display: flex
+      justify-content: space-between
+      align-items: center
+      flex-wrap: wrap
+      gap: 4px
+      margin: 0 0 7px
+      padding: 0
+      color: var(--sc-ink)
+      font-weight: 600
+      font-size: 14px
+      line-height: 1.5
+
+      label
+        margin: 0
+        color: inherit
+        font: inherit
+
+      small
+        margin: 0
+        color: var(--sc-muted)
+        font-size: 12px
+        font-weight: 400
+
+    .sc-field input:not([type=checkbox]), .sc-field textarea
+      display: block
+      min-height: 41px
+      margin: 0
+      padding: 9px 12px
+      border: 1px solid var(--sc-line)
+      border-radius: 9px
+      font-size: 14px
+      line-height: 1.55
+
+      &::placeholder
+        color: #8090a7
+
+      &:focus
+        outline: 0
+        border-color: var(--sc-blue)
+        box-shadow: 0 0 0 3px var(--sc-soft)
+
+    .sc-field textarea
+      min-height: 88px
+      resize: vertical
+
+    .sc-button
+      min-height: 36px
+      padding: 7px 13px
+      border-radius: 9px
+      font-size: 14px
+
+    .sc-button-soft
+      color: var(--sc-blue)
+      background: var(--sc-paper)
+      border: 1px solid var(--sc-line)
+
+      &:hover
+        border-color: var(--sc-blue)
+
+    .sc-assignment-modes
+      display: grid
+      grid-template-columns: repeat(3, minmax(0, 1fr))
+      gap: 8px
+      border: 0
+      padding: 0
+      margin: 0
+      min-width: 0
+
+    .sc-assignment-mode
+      position: relative
+      margin: 0
+      cursor: pointer
+      min-width: 0
+
+      input
+        position: absolute
+        width: 1px
+        height: 1px
+        opacity: 0
+        margin: 0
+
+      &:hover .sc-assignment-mode-body
+        color: var(--sc-blue)
+        border-color: #abc3ff
+
+      & input:checked + .sc-assignment-mode-body
+        color: var(--sc-blue)
+        background: var(--sc-soft)
+        border-color: var(--sc-blue)
+        font-weight: 650
+
+      & input:focus-visible + .sc-assignment-mode-body
+        outline: 3px solid #a6c2ff
+        outline-offset: 2px
+
+    .sc-assignment-mode .sc-assignment-mode-body
+      display: flex
+      gap: 7px
+      align-items: center
+      justify-content: center
+      padding: 9px 4px
+      color: var(--sc-ink)
+      font-size: 14px
+      line-height: 1.5
+      border: 1px solid var(--sc-line)
+      border-radius: 9px
+      min-height: 42px
+      height: 100%
+
+    .sc-assignment-audience .sc-assignment-audience-modes
+      grid-template-columns: repeat(2, minmax(0, 1fr))
+
+      .sc-assignment-mode-body
+        min-height: 38px
+        padding: 7px 4px
+
+    .sc-assignment-recipient-picker
+      margin-top: 9px
+      padding: 0
+      border: 0
+
+    .sc-assignment-recipient-heading, .sc-assignment-recipient-tools
+      margin: 3px 0
+      font-size: 13px
+
+    .sc-assignment-recipient-chips
+      max-height: 66px
+      margin-bottom: 7px
+
+    .sc-assignment-recipient-chip
+      padding: 4px 8px
+      line-height: 1.4
+
+    .sc-assignment-recipients
+      grid-template-columns: minmax(0, 1fr)
+      gap: 3px
+      max-height: 176px
+      scrollbar-gutter: auto
+
+    .sc-assignment-recipient
+      border-radius: 8px
+      padding: 6px 9px
+      gap: 8px
+
+      &:hover
+        border-color: #abc3ff
+
+    .sc-assignment-recipient-avatar
+      flex-basis: 30px
+      width: 30px
+      height: 30px
+      border-radius: 50%
+
+    .sc-assignment-recipient-fallback
+      font-size: 13px
+      font-weight: 600
+      color: var(--sc-blue)
+
+    .sc-assignment-recipient-copy small
+      margin-top: 0
+
+    .sc-assignment-text-button:disabled
+      opacity: .55
+      cursor: default
+      text-decoration: none
 
   .sc-assignment-section
+    min-width: 0
     border-top: 1px solid var(--sc-line)
-    padding-top: 24px
+    padding-top: 17px
 
   .sc-assignment-section-heading
     display: flex
     justify-content: space-between
     align-items: center
-    gap: 14px
+    gap: 10px
     flex-wrap: wrap
-    margin-bottom: 16px
-
-    .sc-button
-      min-height: 40px
-      font-size: 14px
-      padding: 8px 14px
+    margin-bottom: 12px
 
   .sc-assignment-project-choice
     display: flex
+    flex-wrap: wrap
     align-items: center
-    gap: 16px
-    padding: 19px
+    justify-content: space-between
+    gap: 10px
+    padding: 13px 15px
     background: var(--sc-soft)
-    border: 1px solid var(--sc-line)
-    border-radius: 16px
-
-    > .sc-actions
-      justify-content: flex-end
-      flex-wrap: wrap
-      flex: 0 0 auto
-
-  .sc-assignment-project-symbol
-    display: grid
-    place-items: center
-    flex: 0 0 auto
-    width: 44px
-    height: 44px
-    background: #eee7fc
-    color: #9064cf
-    border-radius: 14px
-    font-size: 26px
+    border-radius: 10px
 
   .sc-assignment-project-copy
-    flex: 1
+    flex: 1 1 180px
     min-width: 0
-
-    small
-      display: block
-      margin-bottom: 3px
-      color: var(--sc-blue)
-      font-size: 11px
-      font-weight: 700
 
     strong
       display: block
-      font-size: 16px
+      font-size: 15px
       overflow-wrap: anywhere
 
     p
-      margin-top: 5px
+      margin-top: 2px
       color: var(--sc-muted)
-      font-size: 12px
+      font-size: 13px
 
   .sc-assignment-text-button, .sc-assignment-text-link
     display: inline-flex
@@ -176,8 +306,8 @@
     line-height: 1.8
 
   .sc-assignment-project-picker
-    padding: 19px
-    margin-top: 15px
+    padding: 12px
+    margin-top: 12px
     border: 1px solid var(--sc-line)
     border-radius: 15px
     background: var(--sc-paper)
@@ -188,7 +318,7 @@
   .sc-assignment-project-list
     display: grid
     gap: 11px
-    max-height: 470px
+    max-height: 322px
     overflow-y: auto
     scrollbar-gutter: stable
     padding: 3px
@@ -256,14 +386,6 @@
       border: 1px solid var(--sc-line)
       border-radius: 12px
 
-  .sc-assignment-template
-    border-top: 1px dashed var(--sc-line)
-    margin-top: 22px
-    padding-top: 19px
-
-    .sc-field
-      margin-bottom: 0
-
   .sc-assignment-markdown
     min-width: 0
     white-space: normal
@@ -294,7 +416,7 @@
     align-items: center
     gap: 8px 16px
     flex-wrap: wrap
-    padding: 16px 0 13px
+    padding: 9px 0
     font-size: 14px
 
     strong
@@ -308,7 +430,7 @@
   .sc-assignment-papers
     display: grid
     gap: 9px
-    max-height: 430px
+    max-height: 298px
     overflow-y: auto
     padding: 3px
     margin: -3px
@@ -319,7 +441,7 @@
     display: flex
     align-items: flex-start
     gap: 13px
-    padding: 16px
+    padding: 11px 13px
     margin: 0
     border: 1px solid var(--sc-line)
     border-radius: 14px
@@ -366,7 +488,7 @@
     display: flex
     gap: 6px
     flex-wrap: wrap
-    margin-top: 9px
+    margin-top: 4px
 
     > span
       border: 1px solid var(--sc-line)
@@ -376,15 +498,6 @@
       color: var(--sc-muted)
       font-size: 12px
       overflow-wrap: anywhere
-
-  .sc-assignment-paper-check
-    visibility: hidden
-    color: var(--sc-blue)
-    font-size: 16px
-    font-weight: 700
-
-  .sc-assignment-paper input:checked ~ .sc-assignment-paper-check
-    visibility: visible
 
   .sc-assignment-no-papers
     background: var(--sc-soft)
@@ -397,19 +510,87 @@
     border-radius: 10px
     font-size: 14px
 
-  .sc-assignment-deadline
-    max-width: 400px
+  .sc-assignment-form
+    .sc-assignment-template
+      margin-top: 14px
 
-  .sc-assignment-footer
-    display: flex
-    align-items: center
-    justify-content: space-between
-    gap: 15px
-    flex-wrap: wrap
-    padding: 0 0 20px
+      .sc-field
+        display: grid
+        grid-template-columns: max-content minmax(0, 1fr)
+        align-items: center
+        gap: 3px 16px
 
-    > p
-      font-size: 14px
+        > span, > small
+          margin: 0
+
+        > small
+          grid-column: 2
+          font-size: 12px
+
+        input[type=file]
+          border: 0
+          padding: 0
+          min-height: 34px
+          font-size: 13px
+          color: var(--sc-muted)
+          cursor: pointer
+
+          &::file-selector-button
+            margin-right: 10px
+            background: var(--sc-paper)
+            color: var(--sc-ink)
+            border: 1px solid var(--sc-line)
+            border-radius: 8px
+            padding: 7px 12px
+            cursor: pointer
+
+    .sc-compose-presets
+      display: grid
+      grid-template-columns: repeat(4, minmax(0, 1fr))
+      gap: 6px
+      margin-bottom: 9px
+
+      button
+        padding: 6px 0
+        border: 1px solid var(--sc-line)
+        border-radius: 8px
+        background: var(--sc-paper)
+        color: var(--sc-ink)
+        font-size: 13px
+        cursor: pointer
+
+        &:hover, &[aria-pressed=true]
+          background: var(--sc-soft)
+          color: var(--sc-blue)
+          border-color: var(--sc-blue)
+
+    .sc-assignment-footer
+      display: grid
+      gap: 15px
+      border-top: 1px solid var(--sc-line)
+      padding-top: 15px
+
+      .sc-button-primary
+        width: 100%
+        font-size: 15px
+        min-height: 44px
+
+    .sc-compose-summary
+      display: grid
+      gap: 7px
+      color: var(--sc-muted)
+      font-size: 13px
+
+      > div
+        display: grid
+        grid-template-columns: max-content minmax(0, 1fr)
+        gap: 12px
+
+      strong
+        color: var(--sc-ink)
+        text-align: right
+        overflow-wrap: anywhere
+        font-weight: 550
 
   .sc-assignment-task
     padding: 19px
@@ -497,72 +678,90 @@
   .sc-assignment-results th, .sc-assignment-results td
     white-space: nowrap
 
+.scratch-app .sc-compose-heading, .scratch-app .sc-assignment-form
+  --sc-ink: #192b46
+  --sc-line: #dce5f1
+  --sc-blue: #315fe9
+  --sc-soft: #f1f5ff
+  --sc-muted: #62738d
+
+@media(min-width: 650px)
+  .scratch-app .sc-assignment-form .sc-assignment-papers
+    grid-template-columns: repeat(2, minmax(0, 1fr))
+    align-content: start
+
+@media(min-width: 901px)
+  .scratch-app .sc-compose-settings
+    position: sticky
+    top: 68px
+
+  .scratch-app .sc-compose-settings:has(.sc-assignment-recipient-picker:not([hidden]) #sc-compose-roster:not([hidden]))
+    position: static
+
+@media(max-width: 900px)
+  .scratch-app .sc-assignment-form
+    grid-template-columns: minmax(0, 1fr)
+    gap: 14px
+
+    .sc-assignment-recipients
+      grid-template-columns: repeat(2, minmax(0, 1fr))
+
 @media(max-width: 540px)
   .scratch-app
-    .sc-assignment-project-choice
-      flex-wrap: wrap
-      padding: 16px
-      gap: 12px
+    .sc-compose-heading
+      margin: 15px 0
 
-      > .sc-actions
-        width: 100%
-        justify-content: flex-start
-        padding-left: 56px
+      h1
+        font-size: 22px
 
-    .sc-assignment-project-picker
-      padding: 13px
+    .sc-assignment-form
+      .sc-compose-card
+        padding: 16px
+        gap: 14px
 
-    .sc-assignment-project-item
-      padding: 13px
+      .sc-assignment-modes
+        gap: 5px
+
+      .sc-assignment-mode .sc-assignment-mode-body
+        padding: 7px 1px
+        font-size: 13px
+
+        svg
+          display: none
+
+      .sc-assignment-recipients
+        grid-template-columns: minmax(0, 1fr)
+
+      .sc-assignment-template .sc-field
+        grid-template-columns: minmax(0, 1fr)
+        gap: 6px
+
+        > small
+          grid-column: 1
+
+    .sc-assignment-project-picker, .sc-assignment-project-item
+      padding: 11px
 
     .sc-assignment-project-item-top
       align-items: flex-start
       gap: 10px
 
-    .sc-assignment-modes
-      grid-template-columns: 1fr
-      gap: 9px
-
-    .sc-assignment-mode-body
-      display: grid
-      grid-template-columns: 39px minmax(0, 1fr)
-      column-gap: 12px
-      padding: 14px 42px 14px 15px
-
-      strong
-        margin-top: 0
-        font-size: 16px
-
-      small
-        grid-column: 2
-        margin-top: 1px
-
-    .sc-assignment-mode-icon
-      grid-row: 1 / 3
-      align-self: center
-
-    .sc-assignment-mode input
-      top: 26px
-      right: 15px
-
-    .sc-assignment-footer
-      align-items: stretch
-
-      > .sc-actions
-        width: 100%
-
-        .sc-button
-          flex: 1
-
     .sc-assignment-task
       padding: 17px
 
-@media(prefers-reduced-motion: reduce)
-  .scratch-app .sc-assignment-mode-body
-    transition: none
-
 .theme--dark .scratch-app
-  .sc-assignment-mode-icon, .sc-assignment-summary strong, .sc-assignment-stat strong, .sc-assignment-paper-check
+  .sc-compose-heading, .sc-assignment-form
+    --sc-ink: #e7eefb
+    --sc-line: #3b506d
+    --sc-blue: #a5c6ff
+    --sc-soft: #203958
+    --sc-muted: #b8c7dc
+
+  .sc-assignment-form .sc-button-primary
+    background: #315fe9
+    border-color: #315fe9
+
+  .sc-assignment-summary strong, .sc-assignment-stat strong
     color: #bdd7ff
 
   .sc-assignment-task-objective

@@ -4,34 +4,30 @@
 {% set selectedProjectId = selectedProjectProblemId or '' %}
 {% set hasQuestions = selectedPaperIds|length > 0 %}
 {% set hasProject = (assignment.projectRequired != false) if assignment else (selectedProjectId or not hasQuestions) %}
-{% set selectedRecipients = assignment.recipientIds or [] %}
-{% set selectedAudience = assignment.audience == 'selected' %}
-<div class="sc-heading">
-  <div><div class="sc-eyebrow">课堂教学 · 作业</div><h1>{{ '编辑作业' if assignment else '发布新作业' }}</h1><p class="sc-muted">搭积木，练知识，也可以放在同一份作业里。</p></div>
-  <a class="sc-button" href="{{ url('scratch_assignment', assignmentId=assignment._id) if assignment else url('scratch_assignments') }}">{{ '返回作业' if assignment else '返回作业列表' }}</a>
+{% set selectedRecipients = assignment.recipientIds or ([initialRecipientId] if not assignment and initialRecipientId else []) %}
+{% set selectedAudience = assignment.audience == 'selected' or (not assignment and initialRecipientId) %}
+<div class="sc-compose-heading">
+  <h1>{{ '编辑作业' if assignment else '布置作业' }}</h1>
+  <a href="{{ url('scratch_assignment', assignmentId=assignment._id) if assignment else url('scratch_assignments') }}"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m10 5-7 7 7 7M3 12h18"/></svg>{{ '返回作业' if assignment else '返回作业列表' }}</a>
 </div>
 <form class="sc-assignment-form" method="post" enctype="multipart/form-data" data-scratch-assignment-form data-editing="{{ 'true' if assignment else 'false' }}" data-original-project-id="{{ selectedProjectId }}" data-original-template="{{ 'true' if assignment.templateFileId else 'false' }}" data-initial-project="{{ selectedProjectProblem|json }}">
-  <section class="sc-panel">
-    <div class="sc-panel-head"><h2>先写清楚这次的任务</h2></div>
-    <div class="sc-panel-body sc-form">
-      <label class="sc-field"><span>作业标题</span><input name="title" value="{{ assignment.title if assignment else '' }}" maxlength="120" required placeholder="例如：小猫的方向挑战"></label>
-      <div class="sc-field"><span><label for="scratch-assignment-description">任务说明</label></span><textarea id="scratch-assignment-description" name="description" rows="5" maxlength="20000" aria-describedby="scratch-assignment-description-help" placeholder="告诉孩子这次要学什么、完成什么，以及需要注意的小细节。">{{ assignment.description if assignment else '' }}</textarea><small id="scratch-assignment-description-help">可以分步骤说明，也可以粘贴作品效果或积木截图。选择题库创作题后，说明会自动带入。</small><div data-assignment-description-image-status></div></div>
+  <section class="sc-compose-card sc-compose-content">
+    <h2>作业内容</h2>
+    <fieldset class="sc-assignment-modes"><legend class="sc-assignment-sr-only">作业形式</legend>
+      <label class="sc-assignment-mode"><input type="radio" name="assignmentMode" value="project" {% if not hasQuestions %}checked{% endif %}><span class="sc-assignment-mode-body"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 8h5a3 3 0 1 1 6 0h5v5a3 3 0 1 0 0 6v2H4v-5a3 3 0 0 0 0-6Z"/></svg>作品创作</span></label>
+      <label class="sc-assignment-mode"><input type="radio" name="assignmentMode" value="objective" {% if hasQuestions and not hasProject %}checked{% endif %}><span class="sc-assignment-mode-body"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="3"/><path d="m8 9 1.5 1.5L12 8m2 2h2m-8 5h8"/></svg>客观题练习</span></label>
+      <label class="sc-assignment-mode"><input type="radio" name="assignmentMode" value="mixed" {% if hasQuestions and hasProject %}checked{% endif %}><span class="sc-assignment-mode-body"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m12 3 10 5-10 5L2 8ZM2 12l10 5 10-5M2 16l10 5 10-5"/></svg>创作 + 练习</span></label>
+    </fieldset>
+    <label class="sc-field"><span>作业标题</span><input name="title" value="{{ assignment.title if assignment else '' }}" maxlength="120" required placeholder="输入标题，或选题后自动带入"></label>
+    <div class="sc-field">
+      <span><label for="scratch-assignment-description">任务说明</label><small id="scratch-assignment-description-help">选填，可粘贴图片</small></span>
+      <textarea id="scratch-assignment-description" name="description" rows="3" maxlength="20000" aria-describedby="scratch-assignment-description-help" placeholder="写下任务要求或操作步骤">{{ assignment.description if assignment else '' }}</textarea>
+      <div data-assignment-description-image-status></div>
     </div>
-  </section>
-  <section class="sc-panel">
-    <div class="sc-panel-head"><h2>选择作业内容</h2><span class="sc-muted sc-assignment-caption">选好方式，再准备内容</span></div>
-    <div class="sc-panel-body sc-form">
-      <fieldset class="sc-assignment-modes"><legend class="sc-assignment-sr-only">作业形式</legend>
-        <label class="sc-assignment-mode"><input type="radio" name="assignmentMode" value="project" {% if not hasQuestions %}checked{% endif %}><span class="sc-assignment-mode-body"><span class="sc-assignment-mode-icon" aria-hidden="true">✦</span><strong>作品创作</strong><small>用 Scratch 完成一个作品</small></span></label>
-        <label class="sc-assignment-mode"><input type="radio" name="assignmentMode" value="objective" {% if hasQuestions and not hasProject %}checked{% endif %}><span class="sc-assignment-mode-body"><span class="sc-assignment-mode-icon" aria-hidden="true">✓</span><strong>客观题练习</strong><small>通过选择题巩固知识</small></span></label>
-        <label class="sc-assignment-mode"><input type="radio" name="assignmentMode" value="mixed" {% if hasQuestions and hasProject %}checked{% endif %}><span class="sc-assignment-mode-body"><span class="sc-assignment-mode-icon" aria-hidden="true">＋</span><strong>创作 + 练习</strong><small>动手实践，也检验理解</small></span></label>
-      </fieldset>
       <div class="sc-assignment-section" data-assignment-project {% if not hasProject %}hidden{% endif %}>
-        <div class="sc-assignment-section-heading"><h3>创作任务</h3><span class="sc-badge">Scratch 创作</span></div>
         <input type="hidden" name="projectProblemId" value="{{ selectedProjectId }}" data-assignment-project-id {% if not hasProject %}disabled{% endif %}>
         <div class="sc-assignment-project-choice" data-assignment-project-choice>
-          <span class="sc-assignment-project-symbol" aria-hidden="true">✦</span>
-          <div class="sc-assignment-project-copy"><small data-assignment-project-kind>{{ '来自题库' if selectedProjectId else '自由创作' }}</small><strong data-assignment-project-title>{{ assignment.title if selectedProjectId and assignment else '按这次课堂的想法，布置一个作品' }}</strong><p data-assignment-project-copy>{{ '当前作业的任务说明和起始项目已保留。' if selectedProjectId and assignment else '直接填写上方任务，或从题库挑选已经准备好的创作题。' }}</p></div>
+          <div class="sc-assignment-project-copy"><strong data-assignment-project-title>{{ assignment.title if selectedProjectId and assignment else '自由创作' }}</strong><p data-assignment-project-copy>{{ '已保留任务说明和起始项目' if selectedProjectId and assignment else '也可从题库带入标题、说明和起始作品' }}</p></div>
           <div class="sc-actions"><button class="sc-button sc-button-soft" type="button" data-assignment-project-toggle aria-expanded="false" aria-controls="scratch-assignment-project-picker">{{ '更换题目' if selectedProjectId else '从题库选择' }}</button><button class="sc-assignment-text-button" type="button" data-assignment-project-clear {% if not selectedProjectId %}hidden{% endif %}>改为自由创作</button></div>
         </div>
         <div class="sc-assignment-project-notice" data-assignment-project-notice role="status" hidden><span data-assignment-project-notice-copy></span><button class="sc-assignment-text-button" type="button" data-assignment-project-apply hidden>改用题目标题与说明</button></div>
@@ -50,11 +46,11 @@
           <p class="sc-empty sc-empty-compact" data-assignment-project-no-results hidden>没有找到匹配的创作题，试试其他关键词。</p>
           {% else %}<div class="sc-empty sc-empty-compact"><strong>还没有创作题</strong><p>可以直接填写任务，也可以先把常用任务存入题库。</p><a class="sc-button sc-spaced" href="{{ url('scratch_problem_project_create') }}" target="_blank" rel="noopener">创建创作题 ↗</a></div>{% endif %}
         </div>
-        <div class="sc-assignment-template"><label class="sc-field"><span>起始项目（可选）</span><input type="file" name="template" accept=".sb3" {% if not hasProject %}disabled{% endif %}><small data-assignment-project-template-hint>上传 .sb3 文件，最大 20MB。{% if assignment.templateFileId %}不选择文件会保留现有起始项目。{% else %}没有起始项目时，孩子从空白作品开始。{% endif %}</small></label>
+        <div class="sc-assignment-template"><label class="sc-field"><span>起始项目</span><input type="file" name="template" accept=".sb3" {% if not hasProject %}disabled{% endif %}><small data-assignment-project-template-hint>上传 .sb3 文件，最大 20MB。{% if assignment.templateFileId %}不选择文件会保留现有起始项目。{% else %}没有起始项目时，孩子从空白作品开始。{% endif %}</small></label>
         {% if assignment.templateFileId %}<p data-assignment-original-template><a class="sc-assignment-text-link" href="{{ url('scratch_file', fileId=assignment.templateFileId) }}">↓ 下载当前起始项目</a></p>{% endif %}</div>
       </div>
       <div class="sc-assignment-section" data-assignment-objective {% if not hasQuestions %}hidden{% endif %}>
-        <div class="sc-assignment-section-heading"><div><h3>选择客观题卷</h3><p class="sc-muted sc-assignment-caption">从已经组好的题卷中选择，最多 10 份、合计 100 题。</p></div><div class="sc-actions"><button class="sc-button" type="button" data-assignment-refresh>刷新题卷</button><a class="sc-button sc-button-soft" href="{{ url('problem_objective') }}" target="_blank" rel="noopener">去组题 ↗</a></div></div>
+        <div class="sc-assignment-section-heading"><div><h3>选择客观题卷</h3><p class="sc-muted sc-assignment-caption">最多选 10 份，合计不超过 100 题。</p></div><div class="sc-actions"><button class="sc-button" type="button" data-assignment-refresh>刷新题卷</button><a class="sc-button sc-button-soft" href="{{ url('problem_objective') }}" target="_blank" rel="noopener">去组题 ↗</a></div></div>
         <p class="sc-muted sc-assignment-caption" data-assignment-refresh-status role="status"></p>
         <div data-assignment-library>
         {% if objectivePapers|length %}
@@ -64,9 +60,9 @@
         <div class="sc-assignment-papers" data-assignment-papers>
           {% for paper in objectivePapers %}
           <label class="sc-assignment-paper" data-assignment-paper data-search="{{ paper.title }} {{ paper.pid }} {{ paper.tags|join(' ') }}">
-            <input type="checkbox" name="objectivePaperIds" value="{{ paper.docId }}" data-question-count="{{ paper.questionCount }}" data-total-score="{{ paper.totalScore }}" {% if paper.docId in selectedPaperIds %}checked{% endif %} {% if not hasQuestions %}disabled{% endif %}>
+            <input type="checkbox" name="objectivePaperIds" value="{{ paper.docId }}" data-title="{{ paper.title }}" data-question-count="{{ paper.questionCount }}" data-total-score="{{ paper.totalScore }}" {% if paper.docId in selectedPaperIds %}checked{% endif %} {% if not hasQuestions %}disabled{% endif %}>
             <span class="sc-assignment-paper-body"><strong>{{ paper.title }}</strong><span class="sc-assignment-paper-meta">{{ paper.pid or paper.docId }} · {{ paper.questionCount }} 题 · {{ paper.totalScore }} 分</span>{% if paper.tags|length %}<span class="sc-assignment-paper-tags">{% for tag in paper.tags.slice(0, 4) %}<span>{{ tag }}</span>{% endfor %}</span>{% endif %}</span>
-            <span class="sc-assignment-paper-check" aria-hidden="true">✓</span>
+
           </label>
           {% endfor %}
         </div>
@@ -77,39 +73,49 @@
         </div>
         <p class="sc-assignment-validation" data-assignment-validation role="alert" tabindex="-1" hidden></p>
       </div>
-    </div>
   </section>
-  <section class="sc-panel sc-assignment-audience">
-    <div class="sc-panel-head"><h2>发送给谁</h2><span class="sc-muted sc-assignment-caption">按本次教学安排选择学员</span></div>
-    <div class="sc-panel-body sc-form">
-      <fieldset class="sc-assignment-modes sc-assignment-audience-modes"><legend class="sc-assignment-sr-only">作业发送对象</legend>
-        <label class="sc-assignment-mode"><input type="radio" name="audience" value="all" {% if not selectedAudience %}checked{% endif %}><span class="sc-assignment-mode-body"><strong>全体学员</strong><small>本课堂的所有学员都可以看到并完成</small></span></label>
-        <label class="sc-assignment-mode"><input type="radio" name="audience" value="selected" {% if selectedAudience %}checked{% endif %}><span class="sc-assignment-mode-body"><strong>指定学员</strong><small>选择一位或多位学员，其他学员不会看到</small></span></label>
+  <aside class="sc-compose-card sc-compose-settings">
+    <h2>发布设置</h2>
+    <section class="sc-assignment-audience">
+      <fieldset class="sc-assignment-modes sc-assignment-audience-modes"><legend>发送给</legend>
+        <label class="sc-assignment-mode"><input type="radio" name="audience" value="all" {% if not selectedAudience %}checked{% endif %}><span class="sc-assignment-mode-body">全体学员<span class="sc-assignment-sr-only">本课堂的所有学员</span></span></label>
+        <label class="sc-assignment-mode"><input type="radio" name="audience" value="selected" {% if selectedAudience %}checked{% endif %}><span class="sc-assignment-mode-body">指定学员</span></label>
       </fieldset>
       <input type="hidden" name="recipientIds" value="{{ (selectedRecipients if selectedAudience else [])|json }}" data-assignment-recipient-ids>
       <div class="sc-assignment-recipient-picker" data-assignment-recipient-picker {% if not selectedAudience %}hidden{% endif %}>
-        <div class="sc-assignment-recipient-heading"><strong data-assignment-recipient-count aria-live="polite">已选 {{ selectedRecipients|length }} 位学员</strong><button class="sc-assignment-text-button" type="button" data-assignment-recipient-clear>清空已选</button></div>
+        <div class="sc-assignment-recipient-heading"><strong data-assignment-recipient-count aria-live="polite">已选 {{ selectedRecipients|length }} 位学员</strong><div class="sc-actions"><button class="sc-assignment-text-button" type="button" data-assignment-recipient-clear>清空</button><button class="sc-assignment-text-button" type="button" aria-controls="sc-compose-roster" data-assignment-roster-toggle hidden>修改名单</button></div></div>
         <div class="sc-assignment-recipient-chips" data-assignment-recipient-chips aria-label="已选学员"></div>
-        <label class="sc-field sc-assignment-search"><span class="sc-assignment-sr-only">搜索学员姓名、账号或 UID</span><input type="search" data-assignment-recipient-search placeholder="搜索姓名、账号或 UID" autocomplete="off"></label>
-        <div class="sc-assignment-recipient-tools"><span class="sc-muted sc-assignment-caption" data-assignment-recipient-matches></span><button class="sc-assignment-text-button" type="button" data-assignment-recipient-select-all>全选当前名单</button></div>
-        <div class="sc-assignment-recipients">
-          {% for student in assignmentStudents %}
-          <label class="sc-assignment-recipient {% if student.unavailable %}is-unavailable{% endif %}" data-assignment-recipient-row data-search="{{ student.displayName }} {{ student.uname }} {{ student.uid }}">
-            <input type="checkbox" value="{{ student.uid }}" data-assignment-recipient data-label="{{ student.displayName or student.uname or student.uid }}" data-unavailable="{{ 'true' if student.unavailable else 'false' }}" {% if student.uid in selectedRecipients %}checked{% endif %} {% if student.unavailable and student.uid not in selectedRecipients %}disabled{% endif %}>
-            {% if student.avatarUrl %}<img class="sc-assignment-recipient-avatar" src="{{ student.avatarUrl }}" alt="" loading="lazy">{% else %}<span class="sc-assignment-recipient-avatar sc-assignment-recipient-fallback icon icon-user" aria-hidden="true"></span>{% endif %}
-            <span class="sc-assignment-recipient-copy"><strong>{{ student.displayName or student.uname or student.uid }}</strong><small>{% if student.unavailable %}<span>已离开课堂，请移除</span>{% else %}@{{ student.uname }} · UID {{ student.uid }}{% endif %}</small></span>
-          </label>
-          {% endfor %}
+        <div id="sc-compose-roster" {% if selectedAudience and selectedRecipients|length %}hidden{% endif %}>
+          <label class="sc-field sc-assignment-search"><span class="sc-assignment-sr-only">搜索学员姓名、账号或 UID</span><input type="search" data-assignment-recipient-search placeholder="搜索姓名、账号或 UID" autocomplete="off"></label>
+          <div class="sc-assignment-recipient-tools"><span class="sc-muted sc-assignment-caption" data-assignment-recipient-matches></span><button class="sc-assignment-text-button" type="button" data-assignment-recipient-select-all>全选当前名单</button></div>
+          <div class="sc-assignment-recipients">
+            {% for student in assignmentStudents %}
+            <label class="sc-assignment-recipient {% if student.unavailable %}is-unavailable{% endif %}" data-assignment-recipient-row data-search="{{ student.displayName }} {{ student.uname }} {{ student.uid }}">
+              <input type="checkbox" value="{{ student.uid }}" data-assignment-recipient data-label="{{ student.displayName or student.uname or student.uid }}" data-unavailable="{{ 'true' if student.unavailable else 'false' }}" {% if student.uid in selectedRecipients %}checked{% endif %} {% if student.unavailable and student.uid not in selectedRecipients %}disabled{% endif %}>
+              {% if student.avatarUrl %}<img class="sc-assignment-recipient-avatar" src="{{ student.avatarUrl }}" alt="" loading="lazy">{% else %}<span class="sc-assignment-recipient-avatar sc-assignment-recipient-fallback" aria-hidden="true">{{ (student.displayName or student.uname or (student.uid|string))|first }}</span>{% endif %}
+              <span class="sc-assignment-recipient-copy"><strong>{{ student.displayName or student.uname or student.uid }}</strong><small>{% if student.unavailable %}<span>已离开课堂，请移除</span>{% else %}@{{ student.uname }} · UID {{ student.uid }}{% endif %}</small></span>
+            </label>
+            {% endfor %}
+          </div>
+          <p class="sc-empty sc-empty-compact" data-assignment-recipient-empty {% if assignmentStudents|length %}hidden{% endif %}>{{ '没有匹配的学员，试试其他关键词。' if assignmentStudents|length else '课堂里还没有学员。学员加入后，就可以在这里指定作业。' }}</p>
         </div>
-        <p class="sc-empty sc-empty-compact" data-assignment-recipient-empty {% if assignmentStudents|length %}hidden{% endif %}>{{ '没有匹配的学员，试试其他关键词。' if assignmentStudents|length else '课堂里还没有学员。学员加入后，就可以在这里指定作业。' }}</p>
       </div>
       <p class="sc-assignment-validation" data-assignment-audience-error role="alert" tabindex="-1" hidden></p>
-    </div>
-  </section>
-  <section class="sc-panel">
-    <div class="sc-panel-head"><h2>安排完成时间</h2></div>
-    <div class="sc-panel-body"><label class="sc-field sc-assignment-deadline"><span>截止时间（可选）</span><input name="deadline" type="datetime-local" value="{{ deadlineInput }}"><small>时区：{{ timeZone or 'Asia/Shanghai' }}。留空表示不设置截止时间。</small></label></div>
-  </section>
-  <div class="sc-assignment-footer"><p class="sc-muted" data-assignment-publish-summary>发布后，孩子就能在课堂作业里看到这个任务。</p><div class="sc-actions"><a class="sc-button" href="{{ url('scratch_assignments') }}">取消</a><button class="sc-button sc-button-primary" type="submit">{{ '保存修改' if assignment else '发布作业' }}</button></div></div>
+    </section>
+    <section class="sc-assignment-deadline" data-time-zone="{{ timeZone or 'Asia/Shanghai' }}">
+      <div class="sc-compose-label"><label for="sc-deadline">截止时间</label><small>{{ '北京时间' if not timeZone or timeZone == 'Asia/Shanghai' else timeZone }}</small></div>
+      <div class="sc-compose-presets" role="group" aria-label="快捷设置截止时间">
+        <button type="button" data-deadline-days="">不限</button><button type="button" data-deadline-days="1">明天</button><button type="button" data-deadline-days="3">3 天后</button><button type="button" data-deadline-days="7">7 天后</button>
+      </div>
+      <div class="sc-field"><input id="sc-deadline" name="deadline" type="datetime-local" value="{{ deadlineInput }}"></div>
+    </section>
+    <footer class="sc-assignment-footer">
+      <div class="sc-compose-summary" aria-live="polite">
+        <div><span>提交内容</span><strong data-assignment-publish-summary></strong></div>
+        <div><span>接收学员</span><strong data-assignment-audience-summary></strong></div>
+      </div>
+      <button class="sc-button sc-button-primary" type="submit">{{ '保存修改' if assignment else '发布作业' }}</button>
+    </footer>
+  </aside>
 </form>
 {% endblock %}

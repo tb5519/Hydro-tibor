@@ -1,0 +1,227 @@
+{% macro symbol(name) %}
+<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+  {% if name == 'create' %}<path d="M12 5v14M5 12h14"/>
+  {% elif name == 'search' %}<circle cx="10" cy="10" r="6.8"/><path d="m15 15 6 6"/>
+  {% elif name == 'user' %}<circle cx="12" cy="7.5" r="4"/><path d="M4.5 21v-1.5a6 6 0 0 1 6-5.5h3a6 6 0 0 1 6 5.5V21"/>
+  {% elif name == 'down' %}<path d="m6 9 6 6 6-6"/>
+  {% elif name == 'edit' %}<path d="m14.5 5.5 4 4M4 16l12.5-12.5a2.8 2.8 0 0 1 4 4L8 20l-5 1z"/>
+  {% elif name == 'delete' %}<path d="M3.5 6h17M9 6V3h6v3m-10 0 1.2 14a1 1 0 0 0 1 1h9.6a1 1 0 0 0 1-1L19 6m-9 4v7m4-7v7"/>
+  {% elif name == 'quiz' %}<rect x="4" y="4" width="16" height="17" rx="3"/><path d="M9 3h6v3H9zM8 11h8m-8 5h5"/>
+  {% elif name == 'mixed' %}<path d="m2 8 10-5 10 5-10 5zM2 12l10 5 10-5M2 16l10 5 10-5"/>
+  {% elif name == 'project' %}<path d="M9 4H5a1 1 0 0 0-1 1v5a2.7 2.7 0 1 1 0 5v4a1 1 0 0 0 1 1h5a2.7 2.7 0 1 1 5 0h4a1 1 0 0 0 1-1v-5a2.7 2.7 0 1 0 0-5V5a1 1 0 0 0-1-1h-5a2.7 2.7 0 1 1-5 0z"/>
+  {% endif %}
+</svg>
+{% endmacro %}
+{% macro tab(key, label, amount) %}
+<a href="{{ url('scratch_assignments', query={filter:key, q:q or '', student:selectedStudent or ''}) }}" {% if (filter or '') == key %}aria-current="page"{% endif %}>{{ label }} <span>{{ amount or 0 }}</span></a>
+{% endmacro %}
+<section class="saw" aria-label="教师作业管理">
+  <header class="saw-heading">
+    <div><h1>作业管理</h1>{% if not showDeleted and assignmentSummary.pendingReview %}<a class="saw-pending" href="{{ url('scratch_assignments', query={filter:'pending', q:q or '', student:selectedStudent or ''}) }}">{{ assignmentSummary.pendingReview }} 份作品待批改</a>{% endif %}</div>
+    <a class="saw-primary" href="{{ url('scratch_assignment_create', query={student:selectedStudent}) if selectedStudent else url('scratch_assignment_create') }}">{{ symbol('create') }}<span>{{ ('给' ~ selectedName ~ '布置作业') if selectedStudent else '布置作业' }}</span></a>
+  </header>
+  <p class="sc-assignment-action-status" data-assignment-action-status role="status" aria-live="polite"></p>
+  <div class="saw-desk">
+    <div class="saw-tools">
+      <nav class="sc-assignment-list-tabs" aria-label="作业状态">
+        {% if showDeleted %}<a href="{{ url('scratch_assignments') }}">当前作业</a>
+        {% else %}
+          {{ tab('', '全部', assignmentSummary.total) }}
+          {{ tab('pending', '待批改', assignmentSummary.pendingAssignments) }}
+          {{ tab('incomplete', '未完成', assignmentSummary.incomplete) }}
+          {{ tab('changes_requested', '需修改', assignmentSummary.returnedAssignments) }}
+          {{ tab('completed', '已完成', assignmentSummary.completed) }}
+        {% endif %}
+        <a class="saw-trash" href="{{ url('scratch_assignments', query={status:'deleted'}) }}" {% if showDeleted %}aria-current="page"{% endif %}>已删除</a>
+      </nav>
+      <div class="saw-fields">
+        {% if not showDeleted and studentOptions|length %}
+        <details class="saw-people" data-saw-people>
+          <summary>{{ symbol('user') }}<span>{{ selectedName or '全部学员' }}</span>{{ symbol('down') }}</summary>
+          <div class="saw-popover">
+            <input type="search" data-saw-find aria-label="搜索学员" placeholder="姓名、账号或 UID" autocomplete="off">
+            <div class="saw-options">
+              <a href="{{ url('scratch_assignments', query={filter:filter or '', q:q or ''}) }}" {% if not selectedStudent %}aria-current="true"{% endif %}>全部学员</a>
+              {% for person in studentOptions %}
+              <a href="{{ url('scratch_assignments', query={filter:filter or '', q:q or '', student:person.uid}) }}" data-saw-person="{{ person.name }} {{ person.uname }} {{ person.uid }}" {% if selectedStudent == person.uid %}aria-current="true"{% endif %}><span>{{ person.name }}</span><small>#{{ person.uid }}</small></a>
+              {% endfor %}
+              <p hidden data-saw-no-person>没有匹配的学员</p>
+            </div>
+          </div>
+        </details>
+        {% endif %}
+        <form class="saw-search" action="{{ url('scratch_assignments') }}" method="get" role="search">
+          {% if filter %}<input type="hidden" name="filter" value="{{ filter }}">{% endif %}
+          {% if showDeleted %}<input type="hidden" name="status" value="deleted">{% endif %}
+          {% if selectedStudent %}<input type="hidden" name="student" value="{{ selectedStudent }}">{% endif %}
+          <button type="submit" aria-label="搜索作业">{{ symbol('search') }}</button>
+          <input type="search" name="q" maxlength="120" value="{{ q }}" placeholder="搜索作业名称" aria-label="搜索作业名称" autocomplete="off">
+          {% if q %}<a aria-label="清除搜索" href="{{ url('scratch_assignments', query={filter:filter or '', student:selectedStudent or '', status:'deleted' if showDeleted else ''}) }}">×</a>{% endif %}
+        </form>
+      </div>
+    </div>
+    {% if showDeleted %}<p class="sc-assignment-archive-note">已删除作业对学员不可见。作品、答题与批改记录已保留，恢复后按原发送范围开放。</p>{% endif %}
+    {% if assignments|length %}
+    <div class="saw-columns" aria-hidden="true"><span>作业 / 发送范围</span><span>截止时间</span><span>{{ '个人进度' if selectedStudent else '完成进度' }}</span><span>操作</span></div>
+    <ul class="saw-list">
+      {% for item in assignments %}
+      {% set state = assignmentStates[item._id] %}
+      {% set kind = 'quiz' if item.projectRequired == false else ('mixed' if item.objectiveQuiz.total else 'project') %}
+      {% set detail = url('scratch_assignment', assignmentId=item._id) %}
+      {% set roster = url('scratch_assignment', assignmentId=item._id, query={student:selectedStudent}) if selectedStudent else detail %}
+      {% set done = state.total and state.completed == state.total %}
+      <li class="sc-list-item saw-row">
+        <div class="saw-name">
+          <i class="saw-type saw-{{ kind }}">{{ symbol(kind) }}</i>
+          <div><h3><a href="{{ roster }}">{{ item.title }}</a></h3>
+            <div class="saw-meta">{{ '知识练习' if kind == 'quiz' else ('练习 + 创作' if kind == 'mixed' else '作品创作') }} · <span class="sc-assignment-audience-label">{{ ('指定 ' ~ (item.recipientIds|length) ~ ' 位学员') if item.audience == 'selected' else '全体学员' }}</span>{% if item.audience == 'selected' and item.recipientIds|length == 1 and udict[item.recipientIds[0]] %} · {{ udict[item.recipientIds[0]].displayName or udict[item.recipientIds[0]].uname }}{% endif %}</div>
+          </div>
+        </div>
+        <div class="saw-date">{% if item.deadline %}{{ datetimeSpan(item.deadline)|safe }}{% if item.deadline < now %}<small>已截止</small>{% endif %}{% else %}不限时{% endif %}</div>
+        <div class="saw-progress">
+          {% if selectedStudent %}
+          <a href="{{ roster }}#student-progress" class="{{ 'is-done' if done }}">{{ '已完成' if done else ('已提交，待批改' if state.pendingReview else ('需修改' if state.changesRequested else ('未开始' if state.notStarted else '进行中'))) }}</a>
+          {% elif state.total %}
+          <a class="saw-ratio {{ 'is-done' if done }}" href="{{ detail }}#student-progress" title="查看全员进度"><strong>{{ state.completed or 0 }}</strong> / {{ state.total }} 人 <progress aria-label="{{ item.title }}完成进度" max="{{ state.total }}" value="{{ state.completed or 0 }}"></progress></a>
+          {% if not showDeleted and not done %}<div class="saw-sub">
+            {% if state.changesRequested %}<a href="{{ url('scratch_assignment', assignmentId=item._id, query={progress:'changes_requested'}) }}#student-progress">{{ state.changesRequested }} 人需修改</a>{% else %}<a href="{{ url('scratch_assignment', assignmentId=item._id, query={progress:'incomplete'}) }}#student-progress">{{ state.total - state.completed }} 人未完成</a>{% endif %}
+          </div>{% endif %}
+          {% else %}<span>暂无学员</span>{% endif %}
+        </div>
+        <div class="saw-actions">
+          {% if showDeleted %}
+            <a class="saw-action" href="{{ detail }}">查看记录</a>
+            <button class="saw-action" type="button" data-assignment-action="restore" data-assignment-url="{{ detail }}" data-assignment-title="{{ item.title }}">恢复作业</button>
+          {% else %}
+            {% if state.pendingReview and state.firstPendingId %}
+            <a class="saw-action is-review" href="{{ url('scratch_submission', submissionId=state.firstPendingId) }}">去批改 · {{ state.pendingReview }}</a>
+            {% else %}<a class="saw-action" href="{{ roster }}#student-progress">查看进度</a>{% endif %}
+            <a class="saw-icon" href="{{ url('scratch_assignment_edit', assignmentId=item._id) }}" title="编辑作业" aria-label="编辑「{{ item.title }}」">{{ symbol('edit') }}</a>
+            <button class="saw-icon saw-remove" type="button" title="删除作业" aria-label="删除「{{ item.title }}」" data-assignment-action="delete" data-assignment-url="{{ detail }}" data-assignment-title="{{ item.title }}">{{ symbol('delete') }}</button>
+          {% endif %}
+        </div>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <div class="sc-empty saw-empty"><strong>{{ '没有匹配的作业' if q or selectedStudent else ('没有已删除的作业' if showDeleted else ('这个分类下暂无作业' if filter else '尚未布置作业')) }}</strong>
+      {% if q or filter or selectedStudent %}<a href="{{ url('scratch_assignments', query={status:'deleted'}) if showDeleted else url('scratch_assignments') }}">清除筛选</a>{% endif %}
+    </div>
+    {% endif %}
+    {% if numPages > 1 %}<div class="sc-pagination">{{ paginator.render(page, numPages, add_qs=utils.buildQueryString(status='deleted' if showDeleted else '', filter=filter or '', student=selectedStudent or '', q=q or '')) }}</div>{% endif %}
+  </div>
+</section>
+{% include "partials/scratch_assignment_delete_dialog.html" %}
+<style>
+.scratch-app .saw {
+  --ink:#192b46; --sub:#65758f; --line:#e3eaf4; --accent:#315fe9; --good:#0b896c;
+  color:var(--ink); margin:22px 0 40px; font-size:14px; font-variant-numeric:tabular-nums
+}
+.scratch-app .saw svg { display:block; flex:none }
+.scratch-app .saw button { background:none; border:0; cursor:pointer; padding:0; color:inherit }
+.scratch-app .saw button:disabled { opacity:.5; cursor:wait }
+.scratch-app .saw a { color:inherit }
+.scratch-app .saw a:hover { color:var(--accent) }
+.saw-heading,.saw-heading>div,.saw-tools,.saw-fields,.saw-actions,.saw-name,.saw-ratio,.saw-people summary,.saw-search { display:flex; align-items:center }
+.saw-heading,.saw-tools { justify-content:space-between; gap:16px; flex-wrap:wrap }
+.saw-heading { margin-bottom:20px }
+.saw-heading>div { gap:14px }
+.scratch-app .saw-heading h1 { font-size:27px; color:var(--ink); letter-spacing:-.5px }
+.scratch-app .saw .saw-pending { color:#99500b; background:#fff1dd; border-radius:16px; font-size:13px; padding:4px 11px; font-weight:600 }
+.scratch-app .saw .saw-primary { display:inline-flex; align-items:center; gap:6px; justify-content:center; background:var(--accent); border-radius:10px; color:#fff; padding:11px 19px; font-weight:650; font-size:15px; line-height:1.45; box-shadow:0 3px 7px #315fe921; max-width:100% }
+.saw-primary span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.scratch-app .saw .saw-primary:hover,.scratch-app .saw .is-review:hover { color:#fff; background:#234ed3 }
+.saw-desk { border:1px solid var(--line); background:#fff; border-radius:16px; box-shadow:0 6px 20px #20385906 }
+.saw-tools { padding:16px 22px }
+.scratch-app .saw .sc-assignment-list-tabs { display:flex; gap:3px; margin:0; border:0; flex-wrap:wrap }
+.scratch-app .saw .sc-assignment-list-tabs a { display:flex; align-items:center; gap:6px; font-weight:550; padding:8px 11px; border:0; border-radius:8px; color:#53647d; white-space:nowrap; line-height:1.5 }
+.saw .sc-assignment-list-tabs a span { font-size:12px; opacity:.8 }
+.scratch-app .saw .sc-assignment-list-tabs a:is(:hover,[aria-current]) { background:#edf3ff; color:var(--accent) }
+.scratch-app .saw .sc-assignment-list-tabs a[aria-current] { font-weight:700 }
+.scratch-app .saw .sc-assignment-list-tabs .saw-trash { margin-left:5px; color:var(--sub) }
+.saw-fields { gap:10px; min-width:0 }
+.saw-search,.saw-people summary { border:1px solid #d6dfec; border-radius:9px; height:38px; color:var(--sub) }
+.saw-search:focus-within,.saw-people[open] summary { border-color:var(--accent); box-shadow:0 0 0 3px #315fe913 }
+.saw-search { width:188px; padding:0 10px; gap:7px }
+.scratch-app .saw input[type=search] { margin:0; font:inherit; box-shadow:none; width:100%; min-width:0; border:0; color:var(--ink); background:none; padding:0 2px; height:34px; outline:0 }
+.saw-search input::-webkit-search-cancel-button { display:none }
+.saw-search a { font-size:20px }
+.saw-people { position:relative; min-width:0 }
+.scratch-app .saw-people>summary { cursor:pointer; list-style:none; min-height:38px; height:38px; padding:0 11px; font-size:14px; gap:7px; color:#415572 }
+.scratch-app .saw input[type=search] { box-sizing:border-box }
+.saw-people summary::-webkit-details-marker { display:none }
+.saw-people summary span { overflow:hidden; white-space:nowrap; max-width:108px; text-overflow:ellipsis }
+.saw-people summary svg:last-child { width:14px; margin-left:auto }
+.saw-popover { position:absolute; z-index:20; top:calc(100% + 7px); left:0; width:min(268px,calc(100vw - 60px)); border:1px solid var(--line); padding:8px; border-radius:12px; background:#fff; box-shadow:0 10px 26px #152d5221 }
+.scratch-app .saw .saw-popover input[type=search] { background:#f4f7fb; padding:7px 10px; border-radius:7px; margin:0 0 6px }
+.scratch-app .saw .saw-popover input:focus { box-shadow:0 0 0 1px var(--accent) }
+.saw-options { overflow:auto; max-height:min(300px,46vh); overscroll-behavior:contain }
+.saw-options a:not([hidden]) { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:7px 10px; border-radius:6px; overflow-wrap:anywhere }
+.scratch-app .saw-options a:is(:hover,[aria-current]) { background:#edf3ff; color:var(--accent) }
+.saw-options small,.saw-options p { color:var(--sub) }
+.saw-options small { font-size:12px }
+.saw-columns,.scratch-app .saw .saw-row { display:grid; grid-template-columns:minmax(0,1.9fr) minmax(145px,.9fr) minmax(148px,.9fr) 186px; align-items:center; gap:20px; padding:17px 26px }
+.saw-columns { font-size:13px; color:var(--sub); background:#f7f9fc; padding-block:10px; border-block:1px solid var(--line) }
+.saw-columns span:last-child { text-align:right; padding-right:10px }
+.scratch-app .saw-list { list-style:none; margin:0; padding:0 }
+.scratch-app .saw .saw-row { border-bottom:1px solid var(--line); margin:0; min-height:92px }
+.scratch-app .saw .saw-row:last-child { border:0; border-radius:0 0 16px 16px }
+.saw-row:hover { background:#fafcff }
+.saw-name { gap:14px; min-width:0 }
+.saw-name>div { min-width:0 }
+.scratch-app .saw-name h3 { color:var(--ink); font-size:16px; font-weight:680; line-height:1.4; margin-bottom:5px }
+.saw-type { display:grid; place-items:center; width:42px; height:44px; border-radius:12px; flex:none; color:#3465dd; background:#edf3ff }
+.saw-type svg { width:23px; height:23px; stroke-width:1.65 }
+.saw-quiz { color:#0b896c; background:#e7f7f1 }
+.saw-mixed { color:#7455c4; background:#f2efff }
+.scratch-app .saw .saw-meta,.scratch-app .saw .sc-assignment-audience-label,.saw-date small,.saw-sub { color:var(--sub); font-size:13px; line-height:1.55; overflow-wrap:anywhere }
+.scratch-app .saw .sc-assignment-audience-label { background:none; padding:0; font-weight:400 }
+.saw-date,.saw-progress { color:#425671; font-size:14px }
+.saw-date small { display:block }
+.saw-ratio { gap:5px; white-space:nowrap; font-size:13px }
+.saw-ratio strong { font-size:15px }
+.saw-ratio progress { appearance:none; height:6px; width:min(40%,82px); margin:0 0 0 5px; padding:0; border:none; border-radius:5px; background:#e8eef6; overflow:hidden; color:var(--accent) }
+.saw-ratio progress::-webkit-progress-bar { background:#e8eef6 }
+.saw-ratio progress::-webkit-progress-value { border-radius:5px; background:currentColor }
+.saw-ratio progress::-moz-progress-bar { border-radius:5px; background:currentColor }
+.scratch-app .saw .is-done,.is-done.saw-ratio progress { color:var(--good) }
+.saw-actions { gap:6px; justify-content:flex-end }
+.scratch-app .saw .saw-action,.scratch-app .saw .saw-icon { display:inline-flex; flex:none; align-items:center; justify-content:center; height:36px; border-radius:8px; color:var(--sub) }
+.scratch-app .saw .saw-action { padding:0 12px; min-width:88px; color:var(--accent); background:#edf3ff; font-weight:600; white-space:nowrap }
+.scratch-app .saw .saw-action:hover { background:#e1ebff }
+.scratch-app .saw .saw-action.is-review { background:var(--accent); color:#fff }
+.scratch-app .saw .saw-icon { width:34px }
+.scratch-app .saw .saw-icon:hover { background:#eaf1ff; color:var(--accent) }
+.scratch-app .saw .saw-remove:hover { color:#bd3341; background:#ffeded }
+.scratch-app .saw .saw-empty { margin:10px 22px 22px; padding:54px 16px; background:#f8fafe; border:0 }
+.scratch-app .saw .saw-empty a { color:var(--accent) }
+.scratch-app .saw .sc-assignment-archive-note { padding:0 24px 16px; margin:0; color:var(--sub); font-size:14px }
+@media(max-width:1040px) {
+  .saw-tools { gap:10px; padding:13px 15px }
+  .saw-columns,.scratch-app .saw .saw-row { gap:12px; padding-inline:18px; grid-template-columns:minmax(0,1.6fr) minmax(128px,1fr) minmax(120px,.9fr) 176px }
+  .saw-type { display:none }
+}
+@media(max-width:800px) {
+  .saw-columns { display:none }
+  .saw-fields { width:100% }
+  .saw-search { flex:1; min-width:0 }
+  .scratch-app .saw .saw-row { grid-template-columns:1fr auto; padding:17px; gap:9px; border-bottom:0; border-top:1px solid var(--line) }
+  .saw-name,.saw-date { grid-column:1/-1 }
+  .saw-name { gap:10px }
+  .saw-type { display:grid }
+  .saw-date { display:flex; align-items:center; gap:6px; font-size:13px; color:var(--sub) }
+  .saw-date::before { content:'截止时间' }
+  .saw-ratio progress { display:none }
+  .saw-actions { gap:3px }
+  .scratch-app .saw .saw-action { padding-inline:9px; min-width:76px }
+  .scratch-app .saw .sc-assignment-list-tabs a { padding:6px 9px }
+  .saw-heading>div { gap:8px }
+  .scratch-app .saw-heading h1 { font-size:22px }
+  .scratch-app .saw .saw-primary { padding:9px 12px; font-size:14px }
+  .scratch-app .saw .saw-pending { font-size:12px; padding:3px 7px }
+}
+@media(max-width:385px) {
+  .saw-progress,.saw-actions { grid-column:1/-1 }
+  .saw-actions { justify-content:flex-start }
+}
+</style>

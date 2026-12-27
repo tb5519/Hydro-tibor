@@ -927,6 +927,7 @@ export async function reviewSubmission(actor: ScratchActor, submissionId: Object
         $set: { grade, feedback: feedback.trim(), reviewStatus: outcome, reviewer: actor.uid, reviewedAt: now, updatedAt: now,
             ...(!Object.hasOwn(submission, 'sourceProblemId') && reviewStatus === 'accepted' ? { sourceProblemId: assignment?.sourceProblemId || null } : {}) },
     }));
+    return submission.assignmentId;
 }
 
 async function requirePublicWork(actor: ScratchActor, work: ScratchWork) {

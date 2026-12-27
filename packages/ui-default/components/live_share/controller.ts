@@ -10,7 +10,7 @@ export interface LiveShareConfig {
   enabled: boolean; uid: number; canTeach: boolean; socketUrl: string; pageGrant?: string; domainId?: string;
 }
 type Controllers<Identity = number> = {
-  dispose(): void; setConnected(connected: boolean): void; getPendingDrafts?(): any[];
+  dispose(): void; setConnected(connected: boolean): void; snapshot?(): void; getPendingDrafts?(): any[];
   receive?(data: any): void; receiveCommand?(data: any): any;
   getEditorRect?(id: string): { x: number; y: number; width: number; height: number } | null;
   getFrameRect?(id: string): { x: number; y: number; width: number; height: number } | null;
@@ -578,6 +578,13 @@ export function installLiveShare(config: LiveShareConfig, options: {
       const annotationId = lessonLink?.owns && !lessonLink.cancelled && lessonLink.studentUid === next.studentUid
         ? `classroom:${uid}:${lessonLink.lessonId}` : next.connectionId || next.sessionId;
       const annotationScope = next.pageUrl ? { sessionId: `${annotationId}:assist:${next.studentUid}`, url: next.pageUrl } : undefined;
+      const onViewerStatus = (message: string) => {
+        if (!message || disposed || currentGeneration !== generation || viewing !== next || !ready || !assistActive) return;
+        if (!message.includes('同步中断')) { setStatus(message); return; }
+        // Both the page and its Scratch replayer stop accepting updates after
+        // a broken sequence. Freeze once before closing, even if both fail.
+        ready = false; connected(false); socket?.close();
+      };
       viewerMirror = adapters.attachViewerMirror({ pageId: next.pageId, container: mirrorRoot,
         annotationScope, onDocument: adapters.attachIdeCapacityMirror,
         sendCommand: (data) => relay(next, 'command', data),
@@ -586,16 +593,12 @@ export function installLiveShare(config: LiveShareConfig, options: {
           studentWidth = Math.max(320, Math.min(7680, size.width || 1440));
           studentHeight = Math.max(240, Math.min(4320, size.height || 900)); sizeStage();
           if (ready && assistActive && viewing === next) { setStatus(''); overlay?.classList.remove('is-disconnected'); }
-        }, onStatus: (message: string) => {
-          if (!message || viewing !== next) return;
-          setStatus(message);
-          if (message.includes('同步中断')) { ready = false; connected(false); socket?.close(); }
-        },
+        }, onStatus: onViewerStatus,
       });
       viewerFrames = adapters.attachViewerFrames?.({ pageId: next.pageId, container: frameRoot,
         getNodeRect: (id) => viewerMirror?.getFrameRect?.(id) || null,
         sendCommand: (data) => relay(next, 'command', data), onViewZoom: wheelZoom, onViewPan: panView,
-        onStatus: (message: string) => { if (message && viewing === next) setStatus(message); },
+        onStatus: onViewerStatus,
       }) || null;
       viewerEditors = adapters.attachViewerEditors({ pageId: next.pageId, container: editorRoot,
         annotationScope,
@@ -644,10 +647,15 @@ export function installLiveShare(config: LiveShareConfig, options: {
       closedSessions.add(next.sessionId); send({ type: 'stop', sessionId: next.sessionId }); return;
     }
     if (!contentReady || next.pageId !== pageId || !config.pageGrant) return;
-    assistActive = true;
     if (source?.sessionId === next.sessionId && source.pageId === next.pageId && sourceMirror && sourceEditors) {
-      connected(true); return;
+      // A teacher-only reconnect clears the teacher's child mirrors while the
+      // learner's capture keeps running. A paused learner restarts them itself.
+      const stillCapturing = assistActive;
+      connected(true);
+      if (stillCapturing) sourceFrames?.snapshot?.();
+      return;
     }
+    assistActive = true;
     clearSource(); source = next; updateLocalDrawing();
     notice = el('div', 'live-share-notice'); notice.dataset.liveSharePrivate = '';
     notice.setAttribute('role', 'status'); notice.append(el('i', 'live-share-dot'), el('span', '', `${next.teacherName || '老师'}正在协助`));
@@ -666,6 +674,7 @@ export function installLiveShare(config: LiveShareConfig, options: {
         onStatus: (status: any) => { if (status.error) sourceStatus(status.error); },
       });
       sourceFrames = adapters.attachSourceFrames?.({ pageId,
+        getBufferedAmount: () => socket?.bufferedAmount || 0,
         send: (data) => relay(next, 'mirror', data), sendAck: (data) => relay(next, 'ack', data), onStatus: sourceStatus,
       }) || null;
       if (adapters.attachTemporaryDrawing) {

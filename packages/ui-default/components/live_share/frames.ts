@@ -5,11 +5,13 @@ import { DrawingAnchor, DrawingAnchorMode, DrawingGeometry, DrawingNodeIdentity,
 
 const MARKER = 'data-live-share-frame';
 const MAX_FRAMES = 4;
+const RETRY_DELAYS_MS = [800, 1600, 3200, 6400, 8000];
+const HEALTHY_CAPTURE_MS = 30000;
 const validId = (id: unknown): id is string => typeof id === 'string' && /^[a-zA-Z0-9_-]{8,96}$/.test(id);
 const randomId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (value) => value.toString(16).padStart(2, '0')).join('');
 type Rect = { x: number; y: number; width: number; height: number };
 export interface FrameCommand { id: string; pageId: string; nodeId: number; action: 'frame'; frameId: string; command: MirrorCommand }
-interface SourceOptions { pageId: string; send: (data: any) => void | boolean; sendAck?: (data: MirrorAck) => void; sendDrawing?: (data: DrawingPacket) => void; onStatus?: (message: string) => void }
+interface SourceOptions { pageId: string; send: (data: any) => void | boolean; getBufferedAmount?: () => number; sendAck?: (data: MirrorAck) => void; sendDrawing?: (data: DrawingPacket) => void; onStatus?: (message: string) => void }
 interface SourceFrame { id: string; frame: HTMLIFrameElement; channel: string; href: string; previousMarker: string | null; started?: boolean; retryTimer?: number; loaded: () => void }
 
 /** Only our opaque-origin Scratch runtime implements this authenticated bridge. */
@@ -30,14 +32,29 @@ function controlledFrame(frame: HTMLIFrameElement, allowOffscreen = false) {
 
 export function attachSourceFrames(options: SourceOptions) {
   const bindings = new Map<HTMLIFrameElement, SourceFrame>();
-  const retries = new WeakMap<HTMLIFrameElement, { count: number; stableSince: number }>();
+  const retries = new WeakMap<HTMLIFrameElement, { href: string; count: number; stableSince: number; retryAt: number }>();
   const geometry = new Map<string, { frameId: string; nodeId: number; mode: DrawingAnchorMode; requested: number; received: number; value: DrawingGeometry | null }>();
   const pending = new Map<string, { outerId: string; frameId: string; at: number }>();
   const inkFrames = new Map<string, { frameId: string; matrix: DrawingMatrix; expires: number }>();
   let connected = true;
   let disposed = false;
-  const post = (binding: SourceFrame, action: 'start' | 'stop' | 'snapshot') => {
-    binding.frame.contentWindow?.postMessage({ type: 'live-share-capture', action, channel: binding.channel, id: binding.id }, '*');
+  let blocked = false;
+  let sources = 1;
+  const post = (binding: SourceFrame, action: 'start' | 'stop' | 'snapshot' | 'flow') => {
+    // Both start (including keepalive) and snapshot can start a new child recorder.
+    if (binding.retryTimer && action !== 'stop') return;
+    binding.frame.contentWindow?.postMessage({ type: 'live-share-capture', action, channel: binding.channel, id: binding.id,
+      blocked, sources }, '*');
+  };
+  // Keep unsent changes in the recorder, where a fresh tree can supersede
+  // them. Once in the WebSocket they would have to be delivered in order.
+  const updateFlow = () => {
+    const buffered = options.getBufferedAmount?.() || 0;
+    const nextBlocked = buffered > (blocked ? 32 : 128) * 1024;
+    const count = Math.max(1, bindings.size);
+    if (nextBlocked === blocked && sources === count) return;
+    blocked = nextBlocked; sources = count;
+    for (const binding of bindings.values()) post(binding, 'flow');
   };
   const remove = (binding: SourceFrame) => {
     clearTimeout(binding.retryTimer);
@@ -66,6 +83,11 @@ export function attachSourceFrames(options: SourceOptions) {
       if (bindings.has(frame)) continue;
       const info = controlledFrame(frame);
       if (!info) continue;
+      // A hidden frame loses its binding, but showing it again must respect
+      // the same retry deadline. A new project/channel starts fresh.
+      const retry = retries.get(frame);
+      if (retry && retry.href !== info.href) retries.delete(frame);
+      else if (retry && Date.now() < retry.retryAt) continue;
       const binding: SourceFrame = { frame, id: randomId(), ...info, previousMarker: frame.getAttribute(MARKER),
         loaded: () => { retries.delete(frame); remove(binding); scan(); } };
       bindings.set(frame, binding);
@@ -73,26 +95,30 @@ export function attachSourceFrames(options: SourceOptions) {
       frame.addEventListener('load', binding.loaded);
       post(binding, 'start');
     }
+    updateFlow();
   };
   const receive = (event: MessageEvent) => {
     if (disposed || !connected || event.origin !== 'null' || !['live-share-frame', 'live-share-frame-start', 'live-share-frame-status', 'live-share-frame-ack', 'live-share-frame-geometry', 'live-share-frame-drawing'].includes(event.data?.type)) return;
     const binding = [...bindings.values()].find((item) => event.source === item.frame.contentWindow
       && event.data.channel === item.channel && event.data.id === item.id);
-    if (!binding || !controlledFrame(binding.frame, true)) return;
+    if (!binding || binding.retryTimer || !controlledFrame(binding.frame, true)) return;
     if (event.data.type === 'live-share-frame-status') {
-      if (event.data.code !== 'RECORDER_STOPPED' || binding.retryTimer) return;
+      if (event.data.code !== 'RECORDER_STOPPED') return;
       const previous = retries.get(binding.frame);
-      const stable = previous?.stableSince && Date.now() - previous.stableSince >= 30000;
-      const count = previous && !stable ? Math.min(5, previous.count + 1) : 1;
-      retries.set(binding.frame, { count, stableSince: 0 });
-      options.onStatus?.('Scratch 画面正在重新同步…');
-      // Retry locally so a Scratch issue does not interrupt the rest of the
-      // classroom. After five consecutive failures, cool down for a minute.
-      // Idle failed time cannot reset the counter: only healthy capture can.
+      const stable = previous?.stableSince && Date.now() - previous.stableSince >= HEALTHY_CAPTURE_MS;
+      const count = previous && !stable ? Math.min(RETRY_DELAYS_MS.length, previous.count + 1) : 1;
+      const delay = RETRY_DELAYS_MS[count - 1];
+      const retry = { href: binding.href, count, stableSince: 0, retryAt: Date.now() + delay };
+      retries.set(binding.frame, retry);
+      // Bound repeated expensive captures without leaving a live class frozen
+      // for a minute. Only healthy capture can reset the backoff.
       binding.retryTimer = window.setTimeout(() => {
         if (disposed || !connected || bindings.get(binding.frame) !== binding) return;
+        retry.retryAt = 0;
         remove(binding); scan();
-      }, count >= 5 ? 60000 : 800 * 2 ** (count - 1));
+      }, delay);
+      post(binding, 'stop');
+      options.onStatus?.('Scratch 画面正在重新同步…');
       return;
     }
     if (event.data.type === 'live-share-frame-drawing') {
@@ -164,11 +190,12 @@ export function attachSourceFrames(options: SourceOptions) {
     try {
       if (JSON.stringify(packet).length > 350 * 1024) return;
       const previous = retries.get(binding.frame);
-      if (previous && !binding.retryTimer) {
+      if (previous) {
         if (!previous.stableSince) previous.stableSince = Date.now();
-        else if (Date.now() - previous.stableSince >= 30000) retries.delete(binding.frame);
+        else if (Date.now() - previous.stableSince >= HEALTHY_CAPTURE_MS) retries.delete(binding.frame);
       }
       options.send({ type: 'frame', id: binding.id, packet });
+      updateFlow();
     } catch { options.onStatus?.('Scratch 画面同步暂时中断，正在等待连接恢复。'); }
   };
   window.addEventListener('message', receive);
@@ -183,7 +210,7 @@ export function attachSourceFrames(options: SourceOptions) {
       if (disposed || !connected || anchor?.kind !== 'dom' || !validId(anchor.frameId)
         || !Number.isSafeInteger(anchor.nodeId) || anchor.nodeId < 1 || !['element', 'scroll', 'svg'].includes(anchor.mode)) return null;
       const binding = [...bindings.values()].find((item) => item.id === anchor.frameId);
-      if (!binding?.started || !controlledFrame(binding.frame, true)) return null;
+      if (!binding?.started || binding.retryTimer || !controlledFrame(binding.frame, true)) return null;
       const key = `${binding.id}:${anchor.nodeId}:${anchor.mode}`;
       let entry = geometry.get(key);
       if (!entry) {
@@ -218,7 +245,7 @@ export function attachSourceFrames(options: SourceOptions) {
       if (connected === value) return;
       connected = value;
       if (!value) { for (const binding of [...bindings.values()]) remove(binding); pending.clear(); geometry.clear(); }
-      if (value) { scan(); for (const binding of bindings.values()) post(binding, 'start'); }
+      if (value) scan();
     },
     dispose() {
       if (disposed) return;

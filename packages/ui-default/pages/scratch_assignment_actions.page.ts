@@ -1,6 +1,33 @@
 import { NamedPage } from 'vj/misc/Page';
 
 export default new NamedPage(['scratch_assignments', 'scratch_assignment'], () => {
+  const people = document.querySelector<HTMLDetailsElement>('[data-saw-people]');
+  if (people) {
+    const search = people.querySelector<HTMLInputElement>('[data-saw-find]');
+    const rows = [...people.querySelectorAll<HTMLAnchorElement>('[data-saw-person]')];
+    const empty = people.querySelector<HTMLElement>('[data-saw-no-person]');
+    const filter = () => {
+      const value = search.value.trim().toLowerCase();
+      for (const row of rows) row.hidden = !row.dataset.sawPerson.toLowerCase().includes(value);
+      empty.hidden = rows.some((row) => !row.hidden);
+    };
+    people.addEventListener('toggle', () => {
+      if (!people.open) return;
+      search.value = ''; filter(); search.focus();
+    });
+    search.addEventListener('input', filter);
+    people.addEventListener('keydown', (event) => {
+      if (event.isComposing) return;
+      if (event.key === 'Escape') { people.open = false; people.querySelector('summary').focus(); }
+      if (event.target !== search) return;
+      const matches = rows.filter((row) => !row.hidden);
+      if (event.key === 'Enter' && matches.length === 1) matches[0].click();
+      if (event.key === 'ArrowDown') { event.preventDefault(); matches[0]?.focus(); }
+    });
+    document.addEventListener('pointerdown', (event) => {
+      if (people.open && !people.contains(event.target as Node)) people.open = false;
+    });
+  }
   const dialog = document.querySelector<HTMLDialogElement>('[data-assignment-delete-dialog]');
   if (!dialog) return;
   const name = dialog.querySelector<HTMLElement>('[data-assignment-delete-name]');

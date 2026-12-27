@@ -4,17 +4,39 @@
 {% from "partials/scratch_assignment_status.html" import badge %}
 {% set hasProject = assignment.projectRequired != false %}
 {% set hasQuestions = assignment.objectiveQuiz.total > 0 %}
-<div class="sc-heading">
-  <div><div class="sc-eyebrow">{{ '课堂作业' if isTeacher else '老师的小任务' }}</div><h1>{{ assignment.title }}</h1><p class="sc-muted">{% if assignment.deadline %}截止时间 {{ datetimeSpan(assignment.deadline)|safe }}{% else %}{{ '未设置截止时间' if isTeacher else '没有截止时间，可以慢慢试一试' }}{% endif %}</p></div>
-  <div class="sc-actions">{% if isTeacher %}{% if not assignment.deletedAt %}<a class="sc-button" href="{{ url('scratch_assignment_edit', assignmentId=assignment._id) }}">编辑作业</a>{% endif %}<button class="sc-button {{ 'sc-button-primary' if assignment.deletedAt else 'sc-assignment-delete-button' }}" type="button" data-assignment-action="{{ 'restore' if assignment.deletedAt else 'delete' }}" data-assignment-url="{{ url('scratch_assignment', assignmentId=assignment._id) }}" data-assignment-title="{{ assignment.title }}">{{ '恢复作业' if assignment.deletedAt else '删除作业' }}</button>{% endif %}<a class="sc-button" href="{{ url('scratch_assignments') }}">所有作业 →</a></div>
-</div>
 {% if isTeacher %}
-<div class="sc-assignment-detail-audience"><span class="sc-badge">{{ ('指定 ' ~ (assignment.recipientIds|length) ~ ' 位学员') if assignment.audience == 'selected' else '全体学员' }}</span><span class="sc-muted">{{ '恢复后仍使用这个发送范围' if assignment.deletedAt else '仅本课堂符合范围的学员可见' }}</span></div>
-{% if assignment.deletedAt %}<p class="sc-note sc-assignment-archive-note">这份作业已删除，学员无法访问。以下内容和记录仅供查看，恢复后可以继续编辑与批改。</p>{% endif %}
-<p class="sc-assignment-action-status" data-assignment-action-status role="status" aria-live="polite"></p>
-{% endif %}
-{% if isTeacher %}{% include "partials/scratch_assignment_roster.html" %}
+{% include "partials/scratch_assignment_teacher_style.html" %}
+<div class="scd-teacher">
+  <a class="scd-back" href="{{ url('scratch_assignments') }}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 6-6 6 6 6"/></svg>所有作业</a>
+  <header class="scd-header">
+    <div>
+      <h1>{{ assignment.title }}</h1>
+      <div class="scd-meta">
+        <span><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2 20v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2M16 5a3.5 3.5 0 0 1 0 6.5M18 14a5 5 0 0 1 4 5v1"/></svg>{{ ('指定 ' ~ (assignment.recipientIds|length) ~ ' 位学员') if assignment.audience == 'selected' else '全体学员' }}</span>
+        <span><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>{% if assignment.deadline %}截止 {{ datetimeSpan(assignment.deadline)|safe }}{% else %}不限截止时间{% endif %}</span>
+      </div>
+    </div>
+    <div class="scd-actions">
+      {% if not assignment.deletedAt %}<a class="sc-button" href="{{ url('scratch_assignment_edit', assignmentId=assignment._id) }}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 16-1 5 5-1L21 7l-4-4L4 16Zm10-10 4 4"/></svg>编辑作业</a>{% endif %}
+      <button class="sc-button {{ 'sc-button-primary' if assignment.deletedAt else 'sc-assignment-delete-button' }}" type="button" data-assignment-action="{{ 'restore' if assignment.deletedAt else 'delete' }}" data-assignment-url="{{ url('scratch_assignment', assignmentId=assignment._id) }}" data-assignment-title="{{ assignment.title }}">{{ '恢复作业' if assignment.deletedAt else '删除作业' }}</button>
+    </div>
+  </header>
+  {% if assignment.deletedAt %}<p class="sc-note sc-assignment-archive-note">作业已删除，学员无法访问。记录仅供查看，恢复后可继续编辑与批改。</p>{% endif %}
+  <p class="sc-assignment-action-status" data-assignment-action-status role="status" aria-live="polite"></p>
+  <details class="sct-secondary-details scd-brief">
+    <summary>作业内容<span>{% if hasProject %}Scratch 作品{% endif %}{% if hasQuestions %}{{ ' · ' if hasProject }}客观题 {{ assignment.objectiveQuiz.total }} 道{% endif %}{% if materials|length %} · 素材 {{ materials|length }} 份{% endif %}</span></summary>
+    <div class="scd-description">
+      <div class="sc-description typo sc-assignment-markdown">{{ (assignment.description or ('发挥你的想象力，完成一个有趣的 Scratch 作品。' if hasProject else '认真读题，选出你的答案。每一道题，都是一次小小的进步。'))|markdown|safe }}</div>
+      {% if hasProject and assignment.templateFileId %}<a class="sc-button" href="{{ url('scratch_file', fileId=assignment.templateFileId) }}">下载起始项目</a>{% endif %}
+      {% if materials|length %}<ul class="sc-list">{% for item in materials %}<li class="sc-list-item"><div><h3>{{ item.title }}</h3><p>{{ item.fileName }}</p></div><a class="sc-button" href="{{ url('scratch_file', fileId=item.fileId) }}">下载素材</a></li>{% endfor %}</ul>{% endif %}
+    </div>
+  </details>
+  {% include "partials/scratch_assignment_roster.html" %}
 {% else %}
+<div class="sc-heading">
+  <div><div class="sc-eyebrow">老师的小任务</div><h1>{{ assignment.title }}</h1><p class="sc-muted">{% if assignment.deadline %}截止时间 {{ datetimeSpan(assignment.deadline)|safe }}{% else %}没有截止时间，可以慢慢试一试{% endif %}</p></div>
+  <div class="sc-actions"><a class="sc-button" href="{{ url('scratch_assignments') }}">所有作业 →</a></div>
+</div>
 <section class="sct-student-progress {{ 'sct-student-needs-changes' if assignmentProgress.changesRequested }}" aria-label="我的完成情况">
   <div><div class="sct-section-kicker">我的进度</div><h2>{{ '老师希望你再修改一下' if assignmentProgress.changesRequested else ('作品已提交，等待老师批改' if assignmentProgress.status == 'submitted' else ('这份作业已完成，做得真棒！' if assignmentProgress.completed else '一步一步，把这次任务完成吧')) }}</h2><p>{{ '这份作业还未完成。请先看老师的建议，修改作品后重新提交。' if assignmentProgress.changesRequested else ('作品已经送达，老师确认后会记录为已完成。' if assignmentProgress.status == 'submitted' else (('所有任务已完成，可以查看结果或继续完善作品。' if hasProject else '知识练习已完成，可以回顾答案和解析。') if assignmentProgress.completed else ('作品已提交，还需要完成知识练习。' if assignmentProgress.projectSubmitted else ('作品已保存，完成后记得在编辑器里提交作业。' if assignmentProgress.hasSavedWork else '完成下方的任务清单，就能记录这次进步。')))) }}</p></div>{{ badge(assignmentProgress) }}
 </section>
@@ -22,50 +44,39 @@
 {% if assignmentProgress.hasFeedback %}
 <section class="sct-feedback-panel {{ 'sct-feedback-needs-changes' if assignmentProgress.feedbackReviewStatus == 'changes_requested' }}" aria-labelledby="teacher-feedback-title"><div class="sct-feedback-heading"><div><div class="sct-section-kicker">{{ '老师要求修改' if assignmentProgress.feedbackReviewStatus == 'changes_requested' else '老师批改' }}{% if not assignmentProgress.reviewed %} · 上一次提交{% endif %}</div><h2 id="teacher-feedback-title">{{ assignmentProgress.grade or ('修改后再提交给老师' if assignmentProgress.feedbackReviewStatus == 'changes_requested' else '老师看过你的作品啦') }}</h2></div><a class="sc-button" href="{{ url('scratch_submission', submissionId=assignmentProgress.feedbackSubmissionId) }}">查看完整批改 →</a></div><p class="sct-feedback-body">{{ assignmentProgress.feedback or ('请按照作业要求修改作品，然后重新提交。' if assignmentProgress.feedbackReviewStatus == 'changes_requested' else '老师已查看你的作品，继续加油！') }}</p><p class="sct-feedback-date">批改于 {{ datetimeSpan(assignmentProgress.reviewedAt)|safe }}{% if not assignmentProgress.reviewed %} · 新提交的版本正在等待老师批改{% endif %}</p></section>
 {% elif assignmentProgress.projectSubmitted %}<div class="sct-submitted-note"><span aria-hidden="true">◷</span><div><strong>作品已送达，等待老师批改</strong><p>提交于 {{ datetimeSpan(assignmentProgress.submittedAt)|safe }}。老师的评价会显示在这里。</p></div><a href="{{ url('scratch_submission', submissionId=assignmentProgress.submissionId) }}">查看提交 →</a></div>{% endif %}
-{% endif %}
 <div class="sc-columns">
   <div><section class="sc-panel">
-    <div class="sc-panel-head"><h2>{{ '任务说明' if isTeacher else '这次要做什么？' }}</h2></div>
+    <div class="sc-panel-head"><h2>这次要做什么？</h2></div>
     <div class="sc-panel-body">
       <div class="sc-description typo sc-assignment-markdown">{{ (assignment.description or ('发挥你的想象力，完成一个有趣的 Scratch 作品。' if hasProject else '认真读题，选出你的答案。每一道题，都是一次小小的进步。'))|markdown|safe }}</div>
       {% if hasProject and assignment.templateFileId %}<div class="sc-spaced"><a class="sc-button" href="{{ url('scratch_file', fileId=assignment.templateFileId) }}">下载起始项目</a></div>{% endif %}
     </div>
   </section></div>
   <div><section class="sc-panel">
-    <div class="sc-panel-head"><h2>{{ '课堂进度' if isTeacher else '我的任务清单' }}</h2></div>
+    <div class="sc-panel-head"><h2>我的任务清单</h2></div>
     <div class="sc-panel-body">
       {% if hasQuestions %}
-      <div class="sc-assignment-task sc-assignment-task-objective {% if objectiveQuiz.completed and not isTeacher %}sc-assignment-task-complete{% endif %}">
-        <h3>{{ '知识小练习' if not isTeacher else '客观题练习' }}</h3>
-        {% if isTeacher %}
-        <div class="sc-assignment-stat"><strong>{{ assignment.objectiveQuiz.total }}</strong><span class="sc-muted">道题</span></div>
-        <p class="sc-muted">在下方查看 {{ objectiveResults|length }} 位学员的完成进度和具体作答。</p>
-        {% else %}
+      <div class="sc-assignment-task sc-assignment-task-objective {% if objectiveQuiz.completed %}sc-assignment-task-complete{% endif %}">
+        <h3>知识小练习</h3>
         <p class="sc-muted">{{ '认真思考的你，真棒！' if objectiveQuiz.completed else ('上次的答案已保存，接着来吧。' if objectiveQuiz.answered else '读一读，想一想，选出你的答案。') }}</p>
         <progress class="sc-assignment-progress" value="{{ objectiveQuiz.answered or 0 }}" max="{{ objectiveQuiz.total }}" aria-label="客观题完成进度"></progress>
         <div class="sc-assignment-progress-copy"><span>{{ '已完成' if objectiveQuiz.completed else '已回答' }} {{ objectiveQuiz.answered or 0 }} / {{ objectiveQuiz.total }} 题</span>{% if objectiveQuiz.completed %}<span>答对 {{ objectiveQuiz.correct }} 题</span>{% endif %}</div>
         <a class="sc-button sc-button-primary" href="{{ objectiveQuiz.url }}">{{ '查看答题结果' if objectiveQuiz.completed else ('继续答题' if objectiveQuiz.answered else '开始答题') }}<span class="icon icon-chevron_right" aria-hidden="true"></span></a>
-        {% endif %}
       </div>
       {% endif %}
       {% if hasProject %}
       <div class="sc-assignment-task">
         <h3>Scratch 作品</h3>
-        {% if isTeacher %}
-        <p>已有 <strong>{{ works|length }}</strong> 份作品、<strong>{{ submissions|length }}</strong> 次提交。</p>
-        <p class="sc-muted sc-spaced">在下方查看学生作品和提交记录。</p>
-        {% else %}
         <div class="sct-project-state {{ 'needs-changes' if assignmentProgress.changesRequested else ('is-done' if assignmentProgress.projectSubmitted and assignmentProgress.reviewed and not assignmentProgress.hasUnsubmittedChanges) }}">{{ '↺ 作品需修改，尚未完成' if assignmentProgress.changesRequested else ('◐ 有新的修改还未提交' if assignmentProgress.hasUnsubmittedChanges else (('✓ 老师已确认完成' if assignmentProgress.reviewed else '◷ 已提交 · 等待老师批改') if assignmentProgress.projectSubmitted else ('◐ 已保存 · 还未提交' if assignmentProgress.hasSavedWork else '○ 还未提交作品'))) }}</div>
         <p class="sc-muted">{{ ('作业已截止，请联系老师调整截止时间后再提交修改版。仍可继续保存作品。' if assignmentProgress.changesRequested else '作业已截止，可以继续保存作品，但不能再次提交。') if assignmentProgress.deadlinePassed else ('请按老师的建议修改作品，并在编辑器里重新提交。仅保存还不会交给老师。' if assignmentProgress.changesRequested else ('有新的修改还未提交，老师目前看到的是上一次提交的版本。' if assignmentProgress.hasUnsubmittedChanges else ('继续修改后，需要再次提交，老师才会收到新版本。' if assignmentProgress.projectSubmitted else ('保存作品后，还要点击“提交作业”才算完成。' if work else '打开积木小天地，把你的想法做出来。')))) }}</p>
         <form method="post"><button class="sc-button {% if not hasQuestions or assignmentProgress.changesRequested %}sc-button-primary{% endif %}" type="submit">{{ '按建议修改作品' if assignmentProgress.changesRequested else ('继续修改作品' if assignmentProgress.projectSubmitted else ('继续创作' if work else '开始创作')) }}</button></form>
         {% if work %}<a class="sc-button sc-button-soft" href="{{ url('scratch_work', workId=work._id) }}">查看我的作品</a>{% endif %}
-        {% endif %}
       </div>
       {% endif %}
     </div>
   </section></div>
 </div>
-{% if hasProject and not isTeacher %}
+{% if hasProject %}
 <ol class="sc-steps" aria-label="完成作业的三个步骤">
   <li><span class="sc-step-number">1</span><div><strong>搭一搭积木</strong><p class="sc-muted">试试老师的小任务。</p></div></li>
   <li><span class="sc-step-number">2</span><div><strong>保存作品</strong><p class="sc-muted">让新点子留在这里。</p></div></li>
@@ -74,9 +85,10 @@
 {% endif %}
 {% if materials|length %}
 <section class="sc-panel">
-  <div class="sc-panel-head"><h2>{{ '作业素材' if isTeacher else '老师准备的小帮手' }}</h2></div>
+  <div class="sc-panel-head"><h2>老师准备的小帮手</h2></div>
   <div class="sc-panel-body"><ul class="sc-list">{% for item in materials %}<li class="sc-list-item"><div><h3>{{ item.title }}</h3><p>{{ item.fileName }}</p></div><a class="sc-button" href="{{ url('scratch_file', fileId=item.fileId) }}">下载素材</a></li>{% endfor %}</ul></div>
 </section>
+{% endif %}
 {% endif %}
 {% if isTeacher and hasQuestions %}
 <details class="sct-secondary-details"><summary>客观题详细成绩 <span>{{ objectiveResults|length }} 位学员</span></summary>
@@ -107,5 +119,6 @@
 </section>
 </details>
 {% endif %}
+{% if isTeacher %}</div>{% endif %}
 {% include "partials/scratch_assignment_delete_dialog.html" %}
 {% endblock %}

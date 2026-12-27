@@ -10,10 +10,47 @@ interface ProjectProblem {
   url: string;
 }
 
+function attachDeadlinePresets(form: HTMLFormElement) {
+  const deadline = form.querySelector<HTMLInputElement>('input[name=deadline]');
+  const buttons = [...form.querySelectorAll<HTMLButtonElement>('[data-deadline-days]')];
+  if (!deadline || !buttons.length) return;
+  const timeZone = form.querySelector<HTMLElement>('[data-time-zone]')?.dataset.timeZone || 'Asia/Shanghai';
+  let calendar: Intl.DateTimeFormat;
+  try {
+    calendar = new Intl.DateTimeFormat('en', { timeZone, year: 'numeric', month: 'numeric', day: 'numeric' });
+  } catch {
+    // An unknown account time zone must not break the custom deadline or the rest of the form.
+    buttons.forEach((button) => { button.hidden = true; });
+    return;
+  }
+  const refresh = (choose?: HTMLButtonElement) => {
+    // Work with calendar days in the teacher's account zone, even when travelling or crossing DST.
+    const parts = calendar.formatToParts(new Date());
+    const part = (name: string) => Number(parts.find((item) => item.type === name)?.value);
+    for (const button of buttons) {
+      const days = Number(button.dataset.deadlineDays);
+      const date = new Date(Date.UTC(part('year'), part('month') - 1, part('day') + days));
+      button.value = days ? `${date.toISOString().slice(0, 10)}T23:59` : '';
+      if (choose === button) deadline.value = button.value;
+    }
+    buttons.forEach((button) => button.setAttribute('aria-pressed', String(button.value === deadline.value)));
+  };
+  buttons.forEach((button) => button.addEventListener('click', () => refresh(button)));
+  deadline.addEventListener('input', () => refresh());
+  deadline.addEventListener('change', () => refresh());
+  refresh();
+}
+
 export default new NamedPage(['scratch_assignment_create', 'scratch_assignment_edit'], () => {
   const form = document.querySelector<HTMLFormElement>('[data-scratch-assignment-form]');
   if (!form) return;
+  attachDeadlinePresets(form);
+  // Enter in a search box must never publish an assignment.
+  form.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.isComposing && (event.target as HTMLElement).matches('input[type=search]')) event.preventDefault();
+  });
   const audienceModes = [...form.querySelectorAll<HTMLInputElement>('input[name=audience]')];
+  const audienceSummary = form.querySelector<HTMLElement>('[data-assignment-audience-summary]');
   const recipientIds = form.querySelector<HTMLInputElement>('[data-assignment-recipient-ids]');
   const recipientPicker = form.querySelector<HTMLElement>('[data-assignment-recipient-picker]');
   const recipientInputs = [...form.querySelectorAll<HTMLInputElement>('[data-assignment-recipient]')];
@@ -25,6 +62,18 @@ export default new NamedPage(['scratch_assignment_create', 'scratch_assignment_e
   const recipientEmpty = form.querySelector<HTMLElement>('[data-assignment-recipient-empty]');
   const recipientClear = form.querySelector<HTMLButtonElement>('[data-assignment-recipient-clear]');
   const recipientSelectAll = form.querySelector<HTMLButtonElement>('[data-assignment-recipient-select-all]');
+  const roster = form.querySelector<HTMLElement>('#sc-compose-roster');
+  const rosterToggle = form.querySelector<HTMLButtonElement>('[data-assignment-roster-toggle]');
+  const showRoster = (open: boolean) => {
+    if (!roster || !rosterToggle) return;
+    roster.hidden = !open;
+    rosterToggle.setAttribute('aria-expanded', String(open));
+    rosterToggle.textContent = open ? '收起名单' : '修改名单';
+  };
+  rosterToggle?.addEventListener('click', () => {
+    showRoster(roster.hidden);
+    if (!roster.hidden) recipientSearch?.focus({ preventScroll: true });
+  });
   const audienceError = form.querySelector<HTMLElement>('[data-assignment-audience-error]');
   const isSelectedAudience = () => audienceModes.some((input) => input.checked && input.value === 'selected');
   const selectedRecipients = () => recipientInputs.filter((input) => input.checked);
@@ -61,8 +110,15 @@ export default new NamedPage(['scratch_assignment_create', 'scratch_assignment_e
   const updateRecipients = () => {
     const checked = selectedRecipients();
     const selected = isSelectedAudience();
+    if (audienceSummary) {
+      const names = checked.slice(0, 2).map((item) => item.dataset.label || item.value).join('、');
+      audienceSummary.textContent = !selected ? '全体学员' : !checked.length ? '请选择学员'
+        : checked.length > 2 ? `${names} 等 ${checked.length} 人` : names;
+    }
     if (recipientIds) recipientIds.value = JSON.stringify(selected ? checked.map((input) => Number(input.value)) : []);
     if (recipientPicker) recipientPicker.hidden = !selected;
+    if (rosterToggle) rosterToggle.hidden = !checked.length;
+    showRoster(!checked.length || !roster?.hidden);
     if (recipientCount) recipientCount.textContent = `已选 ${checked.length} 位学员`;
     if (recipientClear) recipientClear.disabled = !checked.length;
     recipientInputs.forEach((input) => { input.disabled = input.dataset.unavailable === 'true' && !input.checked; });
@@ -88,7 +144,13 @@ export default new NamedPage(['scratch_assignment_create', 'scratch_assignment_e
     filterRecipients();
     if (audienceError && !audienceError.hidden) showAudienceError(recipientError());
   };
-  audienceModes.forEach((input) => input.addEventListener('change', updateRecipients));
+  audienceModes.forEach((input) => input.addEventListener('change', () => {
+    updateRecipients();
+    if (isSelectedAudience()) {
+      showRoster(true);
+      recipientSearch?.focus({ preventScroll: true });
+    }
+  }));
   recipientInputs.forEach((input) => input.addEventListener('change', updateRecipients));
   recipientSearch?.addEventListener('input', filterRecipients);
   recipientClear?.addEventListener('click', () => {
@@ -118,7 +180,6 @@ export default new NamedPage(['scratch_assignment_create', 'scratch_assignment_e
   const projectClear = form.querySelector<HTMLButtonElement>('[data-assignment-project-clear]');
   const projectSearch = form.querySelector<HTMLInputElement>('[data-assignment-project-search]');
   const projectTitle = form.querySelector<HTMLElement>('[data-assignment-project-title]');
-  const projectKind = form.querySelector<HTMLElement>('[data-assignment-project-kind]');
   const projectCopy = form.querySelector<HTMLElement>('[data-assignment-project-copy]');
   const projectNotice = form.querySelector<HTMLElement>('[data-assignment-project-notice]');
   const projectNoticeCopy = form.querySelector<HTMLElement>('[data-assignment-project-notice-copy]');
@@ -178,11 +239,10 @@ export default new NamedPage(['scratch_assignment_create', 'scratch_assignment_e
   const updateProject = () => {
     const id = projectId?.value || '';
     const row = projectRow(id);
-    if (projectTitle) projectTitle.textContent = row?.dataset.title || (id ? title.value || '已布置的创作题' : '按这次课堂的想法，布置一个作品');
-    if (projectKind) projectKind.textContent = id ? '来自题库' : '自由创作';
+    if (projectTitle) projectTitle.textContent = row?.dataset.title || (id ? title.value || '已布置的创作题' : '自由创作');
     if (projectCopy) projectCopy.textContent = id
-      ? '标题和任务说明可在上方调整，修改只影响这份作业。'
-      : '直接填写上方任务，或从题库挑选已经准备好的创作题。';
+      ? '修改仅对本次作业生效'
+      : '也可从题库带入标题、说明和起始作品';
     if (projectToggle) projectToggle.textContent = id ? '更换题目' : '从题库选择';
     if (projectClear) projectClear.hidden = !id;
     if (projectPreview) projectPreview.hidden = !row;
@@ -198,11 +258,11 @@ export default new NamedPage(['scratch_assignment_create', 'scratch_assignment_e
     if (originalTemplate) originalTemplate.hidden = !keepsTemplate;
     if (projectTemplateHint) {
       projectTemplateHint.textContent = template?.files?.length
-        ? '将使用你上传的 .sb3 文件作为起始项目，优先于题库中的起始作品。'
-        : keepsTemplate ? '已保留这份作业现有的起始项目；上传新的 .sb3 文件可替换，最大 20MB。'
+        ? '已选文件优先于题库中的起始作品。'
+        : keepsTemplate ? '沿用当前起始项目，可上传 .sb3 替换，最大 20 MB。'
           : (selectedProject?.id === id ? !!selectedProject.templateFileId : row?.dataset.template === 'true')
-            ? '将沿用这道创作题的起始作品；也可以上传 .sb3 文件替换，最大 20MB。'
-            : '孩子将从空白作品开始。也可以上传 .sb3 文件作为起点，最大 20MB。';
+            ? '沿用题库起始作品，可上传 .sb3 替换，最大 20 MB。'
+            : '默认从空白作品开始，可上传 .sb3 文件，最大 20 MB。';
     }
   };
   const loadProject = (row: HTMLElement) => {
@@ -264,8 +324,7 @@ export default new NamedPage(['scratch_assignment_create', 'scratch_assignment_e
       filled.push('任务说明（含图片）');
     } else kept.push('任务说明');
     const message = [filled.length ? `已将${filled.join('、')}带入上方。` : '',
-      kept.length ? `已保留你填写的${kept.join('、')}。` : '',
-      data.templateFileId ? '起始作品会一起用于这份作业。' : '这道题从空白作品开始。'].filter(Boolean).join('');
+      kept.length ? `已保留你填写的${kept.join('、')}。` : ''].join('');
     setProjectNotice(message, kept.length > 0);
   };
   const selectProject = async (row: HTMLElement) => {
@@ -320,15 +379,25 @@ export default new NamedPage(['scratch_assignment_create', 'scratch_assignment_e
     }
     papers.forEach((input) => { input.disabled = !includesObjective; });
     const chosen = selected();
+    if (!title.value.trim() || title.value === autoTitle) {
+      const projectName = includesProject && projectId?.value && (selectedProject?.title || projectRow(projectId.value)?.dataset.title);
+      const paperName = includesObjective && chosen.find((input) => !input.dataset.unavailable)?.dataset.title;
+      const suggestion = projectName || paperName || '';
+      if (suggestion || autoTitle !== undefined) {
+        title.value = suggestion.slice(0, title.maxLength);
+        autoTitle = title.value || undefined;
+      }
+    }
     const score = chosen.reduce((total, input) => total + Number(input.dataset.totalScore || 0), 0);
     if (summary) summary.textContent = chosen.length ? `已选 ${chosen.length} 份 · ${questionCount()} 题 · ${score} 分` : '请选择题卷';
-    if (hint) hint.textContent = chosen.length ? '发布后，每位孩子都会收到这份练习。' : '可组合多份题卷，组成这次的小练习。';
+    if (hint) hint.textContent = chosen.length ? '按列表顺序作答' : '可多选';
     if (publishSummary) {
-      const content = includesObjective ? `${includesProject ? '一份 Scratch 作品 + ' : ''}${questionCount()} 道客观题` : '一份 Scratch 作品';
-      publishSummary.textContent = `本次作业：${content}。`;
+      const quiz = chosen.length ? `${questionCount()} 道客观题` : '待选题卷';
+      publishSummary.textContent = includesObjective ? `${includesProject ? '一份 Scratch 作品 + ' : ''}${quiz}` : '一份 Scratch 作品';
     }
     showError(chosen.length ? selectionError() : '');
   };
+  title.addEventListener('input', () => { autoTitle = undefined; });
   form.addEventListener('change', (event) => {
     const input = event.target as HTMLInputElement;
     if (['assignmentMode', 'objectivePaperIds'].includes(input.name)) update();

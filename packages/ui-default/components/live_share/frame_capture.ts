@@ -11,6 +11,7 @@ export function installFrameCapture() {
   let id = '';
   let lease = 0;
   let capture: ReturnType<typeof attachSourceMirror> | undefined;
+  const scratchFlow = { blocked: false, sources: 1 };
   let drawing: ReturnType<typeof attachTemporaryDrawing> | undefined;
   let drawingRoot: HTMLElement | undefined;
   let drawingLease = 0;
@@ -78,14 +79,21 @@ export function installFrameCapture() {
       publishGeometry();
       return;
     }
-    if (!['start', 'snapshot'].includes(message.action)) return;
+    if (!['start', 'snapshot', 'flow'].includes(message.action)) return;
+    if (message.action === 'flow' && (!capture || id !== message.id || Date.now() >= lease)) return;
+    scratchFlow.blocked = message.blocked === true;
+    scratchFlow.sources = Number.isInteger(message.sources) && message.sources >= 1 && message.sources <= 4 ? message.sources : 1;
+    if (message.action === 'flow') return;
+    // A sleeping tab can deliver a renewal before its cleanup timer, after
+    // the expired recorder has already rejected a send. Never revive that epoch.
+    if (capture && Date.now() >= lease) stop();
     lease = Date.now() + 12000;
     if (capture && id === message.id) { if (message.action === 'snapshot') { capture.snapshot(); drawing?.snapshot(); } return; }
     stop(); id = message.id;
     const capturedId = id;
     let failed = false;
     parent.postMessage({ type: 'live-share-frame-start', channel, id }, parentOrigin);
-    capture = attachSourceMirror({ pageId: id, inlineLocalImages: true, showNonSensitiveInputs: true, scratchControls: true,
+    capture = attachSourceMirror({ pageId: id, inlineLocalImages: true, showNonSensitiveInputs: true, scratchControls: true, scratchFlow,
       onStatus: (status) => {
         if (failed || id !== capturedId || Date.now() >= lease
           || !/(?:同步中断|已暂停.*重新连接)/.test(status)) return;

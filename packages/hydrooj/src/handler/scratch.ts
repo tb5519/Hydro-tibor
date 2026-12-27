@@ -41,6 +41,19 @@ const DEFAULT_SCRATCH_EDITOR_LOCALE = 'zh-cn';
 export class ScratchHandler extends Handler {
     actor: scratch.ScratchActor;
 
+    async assignmentLearners(members: { uid: number, role?: string }[], historical: number[] = []) {
+        const roles = new Map(members.map((member) => [member.uid, member.role]));
+        const ids = [...new Set([...roles.keys(), ...historical])];
+        const accounts = this.actor.isTeacher && ids.length ? await user.coll.find({ _id: { $in: ids } })
+            .project<{ _id: number, priv: number }>({ _id: 1, priv: 1 }).toArray() : [];
+        return new Set(accounts.filter((account) => {
+            if (!(account.priv & PRIV.PRIV_USER_PROFILE) || (account.priv & PRIV.PRIV_MANAGE_ALL_DOMAIN)) return false;
+            const role = roles.get(account._id) || 'default';
+            const permission = BigInt(this.domain.roles?.[role] ?? BUILTIN_ROLES?.[role] ?? 0);
+            return (permission & PERM.PERM_EDIT_DOMAIN) !== PERM.PERM_EDIT_DOMAIN;
+        }).map((account) => account._id));
+    }
+
     async prepare() {
         if (!isScratchDomain(this.domain)) throw new NotFoundError('Scratch 域');
         this.checkPriv(PRIV.PRIV_USER_PROFILE);
@@ -95,11 +108,11 @@ export class ScratchHandler extends Handler {
         };
     }
 
-    async assignmentProgress(assignments: scratch.ScratchAssignment[], includeRows = true) {
-        if (!assignments.length) return { assignmentStates: {}, learnerRows: {} };
+    async assignmentProgress(assignments: scratch.ScratchAssignment[], includeRows = true, selectedStudent = 0) {
+        if (!assignments.length && !this.actor.isTeacher) return { assignmentStates: {}, learnerRows: {}, currentLearners: [] as number[] };
         const ids = assignments.map((assignment) => assignment._id);
         const scope = { domainId: this.actor.domainId, assignmentId: { $in: ids },
-            ...(!this.actor.isTeacher ? { owner: this.actor.uid } : {}) };
+            ...(!this.actor.isTeacher ? { owner: this.actor.uid } : selectedStudent ? { owner: selectedStudent } : {}) };
         // Only the latest submission and latest reviewed snapshot are needed, regardless of how many versions exist.
         const [works, latest, feedback, results, members] = await Promise.all([
             scratch.works.find(scope).project<scratch.ScratchWork>({ _id: 1, owner: 1, assignmentId: 1, currentFileId: 1, revision: 1 }).toArray(),
@@ -125,15 +138,7 @@ export class ScratchHandler extends Handler {
         ]);
         const memberMap = new Map(members.map((member) => [member.uid, member]));
         const historicalIds = [...works.map((work) => work.owner), ...latest.map((item) => item._id.owner), ...results.map((item) => item.owner)];
-        const accountIds = [...new Set([...members.map((member) => member.uid), ...historicalIds])];
-        const accounts = this.actor.isTeacher && accountIds.length ? await user.coll.find({ _id: { $in: accountIds } })
-            .project<{ _id: number, priv: number }>({ _id: 1, priv: 1 }).toArray() : [];
-        const learners = new Set(accounts.filter((account) => {
-            if (!(account.priv & PRIV.PRIV_USER_PROFILE) || (account.priv & PRIV.PRIV_MANAGE_ALL_DOMAIN)) return false;
-            const role = memberMap.get(account._id)?.role || 'default';
-            const permission = BigInt(this.domain.roles?.[role] ?? BUILTIN_ROLES?.[role] ?? 0);
-            return (permission & PERM.PERM_EDIT_DOMAIN) !== PERM.PERM_EDIT_DOMAIN;
-        }).map((account) => account._id));
+        const learners = await this.assignmentLearners(members, historicalIds);
         const currentLearners = [...learners].filter((uid) => {
             const member = memberMap.get(uid);
             return member?.join && !member.blockedByStudentManagement;
@@ -154,7 +159,7 @@ export class ScratchHandler extends Handler {
         for (const assignment of assignments) {
             const id = assignment._id.toHexString();
             const assigned = (uid: number) => assignment.audience !== 'selected' || assignment.recipientIds?.includes(uid);
-            const current = new Set(currentLearners.filter(assigned));
+            const current = new Set(currentLearners.filter((uid) => (!selectedStudent || uid === selectedStudent) && assigned(uid)));
             const historical = this.actor.isTeacher ? [...(historicalByAssignment.get(id) || [])].filter((uid) => learners.has(uid)
                 && (workMap.has(key(id, uid)) || latestMap.has(key(id, uid)) || resultMap.has(`${key(id, uid)}:${assignment.objectiveQuiz?.revision}`))) : [];
             const uids = this.actor.isTeacher ? [...new Set([...current, ...historical])] : [this.actor.uid];
@@ -167,7 +172,7 @@ export class ScratchHandler extends Handler {
             if (includeRows) learnerRows[id] = sortAssignmentLearners(rows);
             assignmentStates[id] = this.actor.isTeacher ? teacherAssignmentSummary(rows) : rows[0];
         }
-        return { assignmentStates, learnerRows };
+        return { assignmentStates, learnerRows, currentLearners };
     }
 
     upload(name = 'file', required = true) {
@@ -337,22 +342,39 @@ export class ScratchWorkHandler extends ScratchHandler {
 }
 export class ScratchAssignmentsHandler extends ScratchHandler {
     async get() {
-        const page = Math.max(1, Math.floor(+this.request.query.page || 1));
+        const requestedPage = Math.max(1, Math.floor(+this.request.query.page || 1));
         const showDeleted = this.request.query.status === 'deleted';
         if (showDeleted) scratch.requireTeacher(this.actor);
-        const filter = (this.actor.isTeacher ? ['pending', 'incomplete', 'changes_requested'] : ['todo', 'completed', 'feedback'])
+        const teacher = this.actor.isTeacher;
+        const q = teacher ? String(this.request.query.q || '').trim().slice(0, 120) : '';
+        const selectedStudent = teacher && !showDeleted && this.request.query.student ? Number(this.request.query.student) : 0;
+        if (!Number.isSafeInteger(selectedStudent) || selectedStudent < 0) throw new ValidationError('student');
+        const filter = !showDeleted && (teacher ? ['pending', 'incomplete', 'changes_requested', 'completed'] : ['todo', 'completed', 'feedback'])
             .includes(`${this.request.query.filter || ''}`) ? `${this.request.query.filter}` : '';
-        const allAssignments = await scratch.listAssignments(this.actor, showDeleted).project<scratch.ScratchAssignment>({
+        const available = await scratch.listAssignments(this.actor, showDeleted).project<scratch.ScratchAssignment>({
             _id: 1, domainId: 1, owner: 1, title: 1, deadline: 1, createdAt: 1, updatedAt: 1, audience: 1, recipientIds: 1,
             deletedAt: 1, projectRequired: 1, 'objectiveQuiz.revision': 1, 'objectiveQuiz.paperIds': 1,
             'objectiveQuiz.items.id': 1, 'objectiveQuiz.items.score': 1,
         }).toArray();
-        const { assignmentStates: allStates } = await this.assignmentProgress(allAssignments, false);
+        const allAssignments = available.filter((item) => (!q || item.title.toLowerCase().includes(q.toLowerCase()))
+            && (!selectedStudent || item.audience !== 'selected' || item.recipientIds?.includes(selectedStudent)));
+        const { assignmentStates: allStates, currentLearners } = await this.assignmentProgress(allAssignments, false, selectedStudent);
+        if (selectedStudent && !currentLearners.includes(selectedStudent)) throw new ValidationError('student', null, '请选择当前域的学员。');
+        const studentOptions: { uid: number, name: string, uname: string }[] = [];
+        if (teacher && !showDeleted && currentLearners.length) {
+            const names = await user.getListForRender(this.domain._id, currentLearners, false);
+            for (const uid of currentLearners) studentOptions.push({
+                uid, name: names[uid]?.displayName || names[uid]?.uname || String(uid), uname: names[uid]?.uname || '',
+            });
+            studentOptions.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
+        }
         const states = Object.values(allStates);
         const assignmentSummary = this.actor.isTeacher ? {
             total: allAssignments.length,
             pendingReview: states.reduce((sum, state: any) => sum + state.pendingReview, 0),
             changesRequested: states.reduce((sum, state: any) => sum + state.changesRequested, 0),
+            pendingAssignments: states.filter((state: any) => state.pendingReview).length,
+            returnedAssignments: states.filter((state: any) => state.changesRequested).length,
             incomplete: states.filter((state: any) => state.completed < state.total).length,
             completed: states.filter((state: any) => state.total > 0 && state.completed === state.total).length,
         } : {
@@ -367,15 +389,18 @@ export class ScratchAssignmentsHandler extends ScratchHandler {
             if (filter === 'changes_requested') return state.changesRequested > 0;
             if (filter === 'incomplete') return state.completed < state.total;
             if (filter === 'todo') return !state.completed;
-            if (filter === 'completed') return state.completed;
+            if (filter === 'completed') return teacher ? state.total > 0 && state.completed === state.total : state.completed;
             if (filter === 'feedback') return state.hasFeedback;
             return true;
         });
         const count = filtered.length;
         const numPages = Math.max(1, Math.ceil(count / 30));
+        const page = teacher ? Math.min(requestedPage, numPages) : requestedPage;
         const assignments = filtered.slice((page - 1) * 30, page * 30);
         const assignmentStates = Object.fromEntries(assignments.map((assignment) => [assignment._id.toHexString(), allStates[assignment._id.toHexString()]]));
-        await this.renderScratch('scratch_assignments.html', { assignments, assignmentStates, assignmentSummary, filter, page, numPages, count, showDeleted });
+        await this.renderScratch('scratch_assignments.html', { assignments, assignmentStates, assignmentSummary, filter, page, numPages, count, showDeleted,
+            ...(teacher ? { q, studentOptions, selectedStudent, selectedName: studentOptions.find((s) => s.uid === selectedStudent)?.name,
+                now: new Date() } : {}) });
     }
 }
 
@@ -689,8 +714,10 @@ export class ScratchAssignmentEditHandler extends ScratchHandler {
             previewUrl: this.url('scratch_assignment_project_preview', { problemId: problem._id }),
         });
         const members = await domain.collUser.find({ domainId: this.actor.domainId, join: true, blockedByStudentManagement: { $ne: true } })
-            .project<{ uid: number }>({ uid: 1 }).toArray();
-        const memberIds = new Set(members.map((member) => member.uid));
+            .project<{ uid: number, role?: string }>({ uid: 1, role: 1 }).toArray();
+        const memberIds = await this.assignmentLearners(members);
+        const initialRecipientId = !assignment && this.request.query.student ? Number(this.request.query.student) : null;
+        if (initialRecipientId !== null && !memberIds.has(initialRecipientId)) throw new ValidationError('student', null, '该学员已不在本课堂，请重新选择。');
         const ids = [...new Set([...memberIds, ...(assignment?.recipientIds || [])])];
         const names = await user.getListForRender(this.actor.domainId, ids, false);
         const assignmentStudents = ids.map((uid) => ({
@@ -698,7 +725,7 @@ export class ScratchAssignmentEditHandler extends ScratchHandler {
             avatarUrl: '', unavailable: !memberIds.has(uid),
         })).sort((a, b) => a.displayName.localeCompare(b.displayName, 'zh-CN'));
         await this.renderScratch('scratch_assignment_edit.html', {
-            assignment, assignmentStudents, deadlineInput, timeZone: this.user.timeZone || 'Asia/Shanghai',
+            assignment, assignmentStudents, initialRecipientId, deadlineInput, timeZone: this.user.timeZone || 'Asia/Shanghai',
             objectivePapers,
             projectProblems: projectProblems.map(projectInfo),
             selectedProjectProblemId: (assignment?.sourceProblemId || selectedProjectProblem?._id)?.toHexString() || '',
@@ -876,8 +903,19 @@ export class ScratchSubmissionHandler extends ScratchHandler {
 
     async post() {
         const grade = this.request.body.grade === '' || this.request.body.grade === undefined ? null : `${this.request.body.grade}`.trim();
-        await scratch.reviewSubmission(this.actor, this.routeId('submissionId'), grade, `${this.request.body.feedback || ''}`, this.request.body.reviewStatus);
-        this.response.redirect = this.url('scratch_submission', { submissionId: this.routeId('submissionId') });
+        const submissionId = this.routeId('submissionId');
+        const assignmentId = await scratch.reviewSubmission(this.actor, submissionId, grade, `${this.request.body.feedback || ''}`, this.request.body.reviewStatus);
+        this.response.redirect = this.url('scratch_submission', { submissionId });
+        if (this.request.body.afterReview !== 'next') return;
+        // Resolve the queue after saving, so another teacher's review, a new
+        // revision or an audience change cannot send us to a stale submission.
+        const assignment = await scratch.getAssignment(this.actor, assignmentId);
+        if (assignment.kind === 'problem' || assignment.deletedAt) return;
+        const { assignmentStates } = await this.assignmentProgress([assignment], false);
+        const state = assignmentStates[assignmentId.toHexString()];
+        this.response.redirect = state && 'firstPendingId' in state && state.firstPendingId
+            ? this.url('scratch_submission', { submissionId: String(state.firstPendingId) })
+            : this.url('scratch_assignment', { assignmentId }) + '#student-progress';
     }
 }
 export class ScratchEditorHandler extends ScratchHandler {
