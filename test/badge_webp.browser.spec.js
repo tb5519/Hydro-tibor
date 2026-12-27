@@ -26,16 +26,17 @@ const still = Buffer.from('UklGRhwAAABXRUJQVlA4TA8AAAAvD8ABAAdQwIj+ByKi/wEA', 'b
 const mediaUrl = '/badge/7/background-video?v=v2';
 const pageHtml = templates.renderString(`${styles}<style>.profile-header { position:relative; width:160px; height:80px }</style>
     ${header}</div>${form}`, {
-    assetUrl: () => '', badge: { backgroundVideo: mediaUrl, backgroundVideoIsWebp: true },
+    assetUrl: () => '', badge: { backgroundVideo: mediaUrl, backgroundVideoIsWebp: true, backgroundWebpUploadUrl: '/badge/7/background-webp' },
     profileBackgroundStill: '/still', badgeProfileBackground: { video: mediaUrl, videoIsWebp: true },
 });
 
 const engines = process.env.BADGE_MAC_BROWSERS === '1' ? { chromium, webkit } : { chromium };
 for (const [name, engine] of Object.entries(engines)) {
     it(`${name} preserves WebP frames, transparency, upload bytes and still fallback`, async (t) => {
-        let uploaded, broken = false;
+        let uploaded, uploadUrl, broken = false;
         const server = http.createServer(async (req, res) => {
             if (req.method === 'POST') {
+                uploadUrl = req.url;
                 const chunks = [];
                 for await (const chunk of req) chunks.push(chunk);
                 uploaded = await new Response(Buffer.concat(chunks), { headers: { 'Content-Type': req.headers['content-type'] } }).formData();
@@ -63,6 +64,7 @@ for (const [name, engine] of Object.entries(engines)) {
         await input.setInputFiles({ name: '封面.WeBp', mimeType: 'image/webp', buffer: motion });
         await page.locator('button', { hasText: '替换动态背景' }).click();
         await page.waitForSelector('body[data-uploaded]', { timeout: 5000 });
+        assert.equal(uploadUrl, '/badge/7/background-webp');
         assert.equal(uploaded.get('operation'), 'upload_background_video');
         assert.equal(uploaded.has('poster'), false);
         assert.deepEqual(Buffer.from(await uploaded.get('file').arrayBuffer()), motion);

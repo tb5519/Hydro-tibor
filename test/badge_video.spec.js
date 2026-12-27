@@ -125,10 +125,38 @@ it('switches from video to WebP without a poster, retains the still image and cl
     assert.deepEqual(state.deletions[0].paths, ['old.mp4', 'old.jpg']);
     await handler.get('system', 7);
     assert.equal(handler.response.body.badge.backgroundVideoIsWebp, true);
+    assert.equal(handler.response.body.badge.backgroundWebpUploadUrl, '/badge_background_webp_upload/7');
     assert.equal(handler.response.body.badge.backgroundVideoPoster, '');
     await handler.postClearBackgroundVideo('system', 7);
     assert.deepEqual(state.deletions[1].paths, ['badge/7/profile-video-new.webp']);
     assert.equal(state.badge.backgroundImagePath, 'original.jpg');
+});
+
+it('restricts the larger WebP endpoint to one image, with the same badge owner and domain permissions', async () => {
+    const domain = { _id: 'A', workspaceId: 'teacher' };
+    const url = '/domain/badge/7/background-webp';
+    const Upload = addon.BadgeBackgroundWebpUploadHandler;
+    setup({ domainId: 'A' });
+    await assert.rejects(new Upload(domain, url, 9).prepare(), PermissionError);
+    await assert.rejects(new Upload({ _id: 'system' }, '/badge/7/background-webp', 9).prepare(), PermissionError);
+    const edit = new addon.BadgeEditHandler(domain, '/domain/badge/7/edit');
+    await edit.get('A', 7);
+    assert.equal(edit.response.body.badge.backgroundWebpUploadUrl, '/domain_badge_background_webp_upload/7');
+    const handler = new Upload(domain, url);
+    await handler.prepare();
+    const file = { originalFilename: 'loop.webp' };
+    for (const files of [undefined, {}, { file: { originalFilename: 'movie.mp4' } }, { file, poster: file }, { file: [file, file] }]) {
+        handler.request.files = files;
+        await assert.rejects(handler.postUploadBackgroundVideo('A', 7), ValidationError);
+    }
+    const other = new Upload({ ...domain, _id: 'B' }, url);
+    other.request.files = { file };
+    await assert.rejects(other.postUploadBackgroundVideo('B', 7), NotFoundError);
+    assert.equal(state.uploads.length, 0);
+    handler.request.files = { file: [file] };
+    await handler.postUploadBackgroundVideo('A', 7);
+    assert.equal(state.badge.backgroundVideoPath, 'domain/A/badge/7/profile-video-new.webp');
+    assert.equal(handler.response.body.url, '/domain_badge_edit/7');
 });
 
 it('rolls back only the new WebP when another editor has already changed the background', async () => {

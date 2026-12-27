@@ -368,6 +368,57 @@ export class BadgeAddHandler extends Handler {
     }
 }
 
+async function saveBadgeBackgroundMedia(handler: Handler, id: number) {
+    const domainId = getBadgeDomainScope(handler);
+    const badge = await BadgeModel.badgeGet(handler.ctx, id, domainId);
+    if (!badge) throw new NotFoundError(`Badge ${id} is not exist!`);
+    const file = getRequestFile(handler.request.files, 'file');
+    const poster = getRequestFile(handler.request.files, 'poster');
+    const prefix = domainId ? `domain/${domainId}/badge/${id}/profile-video` : `badge/${id}/profile-video`;
+    const media = await storeBackgroundVideo(file, poster, handler.user._id, prefix);
+    try {
+        const result = await handler.ctx.db.collection('badge').updateOne({
+            _id: id,
+            ...(domainId ? { domainId } : { domainId: { $exists: false } }),
+            backgroundVideoPath: badge.backgroundVideoPath || { $exists: false },
+        }, {
+            $set: {
+                backgroundVideoPath: media.videoPath,
+                backgroundVideoUpdatedAt: media.videoUpdatedAt,
+                ...(media.videoPosterPath && { backgroundVideoPosterPath: media.videoPosterPath }),
+            },
+            ...(!media.videoPosterPath && { $unset: { backgroundVideoPosterPath: '' } }),
+        });
+        if (!result.matchedCount) throw new ValidationError('backgroundVideo');
+    } catch (error) {
+        await deleteBackgroundVideo([media.videoPath, media.videoPosterPath].filter(Boolean), handler.user._id).catch(() => {});
+        throw error;
+    }
+    await deleteBackgroundVideo(
+        [badge.backgroundVideoPath, badge.backgroundVideoPosterPath].filter(Boolean) as string[], handler.user._id,
+    ).catch(() => {});
+    handler.response.body = { success: true, url: handler.url(getBadgeManageRoutes(handler).editRoute, { id }) };
+}
+
+// This dedicated route has a larger request limit at the reverse proxy. Keep
+// the normal edit operations and video uploads on the existing, smaller route.
+export class BadgeBackgroundWebpUploadHandler extends Handler {
+    async prepare() {
+        await checkBadgeManageAccess(this);
+    }
+
+    @param('id', Types.PositiveInt, true)
+    async postUploadBackgroundVideo(_: string, id: number) {
+        const files = this.request.files;
+        if (!/\.webp$/i.test(getRequestFile(files, 'file')?.originalFilename || '')
+            || Object.keys(files).some((key) => key !== 'file')
+            || (Array.isArray(files.file) && files.file.length !== 1)) {
+            throw new ValidationError('file', null, '请只上传一张 WebP 图片。');
+        }
+        await saveBadgeBackgroundMedia(this, id);
+    }
+}
+
 export class BadgeEditHandler extends Handler {
     async prepare() {
         await checkBadgeManageAccess(this);
@@ -385,6 +436,8 @@ export class BadgeEditHandler extends Handler {
                 backgroundImage: getBadgeBackgroundImageUrl(this, badge),
                 backgroundVideo: getBadgeBackgroundVideoUrl(this, badge),
                 backgroundVideoIsWebp: badge.backgroundVideoPath?.endsWith('.webp'),
+                backgroundWebpUploadUrl: this.url(isDomainBadgeManage(this)
+                    ? 'domain_badge_background_webp_upload' : 'badge_background_webp_upload', { id }),
                 backgroundVideoPoster: getBadgeBackgroundVideoUrl(this, badge, true),
                 acImage: getBadgeAcImageUrl(this, badge),
                 themeSound: getBadgeThemeSoundUrl(this, badge),
@@ -535,35 +588,7 @@ export class BadgeEditHandler extends Handler {
 
     @param('id', Types.PositiveInt, true)
     async postUploadBackgroundVideo(_: string, id: number) {
-        const domainId = getBadgeDomainScope(this);
-        const badge = await BadgeModel.badgeGet(this.ctx, id, domainId);
-        if (!badge) throw new NotFoundError(`Badge ${id} is not exist!`);
-        const file = getRequestFile(this.request.files, 'file');
-        const poster = getRequestFile(this.request.files, 'poster');
-        const prefix = domainId ? `domain/${domainId}/badge/${id}/profile-video` : `badge/${id}/profile-video`;
-        const media = await storeBackgroundVideo(file, poster, this.user._id, prefix);
-        try {
-            const result = await this.ctx.db.collection('badge').updateOne({
-                _id: id,
-                ...(domainId ? { domainId } : { domainId: { $exists: false } }),
-                backgroundVideoPath: badge.backgroundVideoPath || { $exists: false },
-            }, {
-                $set: {
-                    backgroundVideoPath: media.videoPath,
-                    backgroundVideoUpdatedAt: media.videoUpdatedAt,
-                    ...(media.videoPosterPath && { backgroundVideoPosterPath: media.videoPosterPath }),
-                },
-                ...(!media.videoPosterPath && { $unset: { backgroundVideoPosterPath: '' } }),
-            });
-            if (!result.matchedCount) throw new ValidationError('backgroundVideo');
-        } catch (error) {
-            await deleteBackgroundVideo([media.videoPath, media.videoPosterPath].filter(Boolean), this.user._id).catch(() => {});
-            throw error;
-        }
-        await deleteBackgroundVideo(
-            [badge.backgroundVideoPath, badge.backgroundVideoPosterPath].filter(Boolean) as string[], this.user._id,
-        ).catch(() => {});
-        this.response.body = { success: true, url: this.url(getBadgeManageRoutes(this).editRoute, { id }) };
+        await saveBadgeBackgroundMedia(this, id);
     }
 
     @param('id', Types.PositiveInt, true)
@@ -769,6 +794,8 @@ export async function apply(ctx: Context) {
     ctx.Route('domain_badge_manage', '/domain/badge', BadgeManageHandler);
     ctx.Route('domain_badge_add', '/domain/badge/add', BadgeAddHandler);
     ctx.Route('domain_badge_edit', '/domain/badge/:id/edit', BadgeEditHandler);
+    ctx.Route('badge_background_webp_upload', '/badge/:id/background-webp', BadgeBackgroundWebpUploadHandler);
+    ctx.Route('domain_badge_background_webp_upload', '/domain/badge/:id/background-webp', BadgeBackgroundWebpUploadHandler);
     ctx.Route('badge_background_image', '/badge/:id/background', BadgeBackgroundImageHandler);
     ctx.Route('badge_background_video', '/badge/:id/background-video', BadgeBackgroundVideoHandler);
     ctx.Route('badge_background_video_poster', '/badge/:id/background-video-poster', BadgeBackgroundVideoPosterHandler);

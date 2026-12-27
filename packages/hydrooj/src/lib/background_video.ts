@@ -6,12 +6,12 @@ import storage from '../model/storage';
 import { tryRedirectAsset } from './asset_delivery';
 import assetStorage from './asset_storage';
 import {
-    BACKGROUND_POSTER_MAX_SIZE, BACKGROUND_VIDEO_MAX_SIZE, backgroundVideoMediaType, isBackgroundVideoPrefix,
+    BACKGROUND_POSTER_MAX_SIZE, BACKGROUND_VIDEO_MAX_SIZE, BACKGROUND_WEBP_MAX_SIZE, backgroundVideoMediaType, isBackgroundVideoPrefix,
 } from './background_video_path';
 import { isQuickTimeAvcBackground } from './quicktime_background';
 import { isWebpBackground } from './webp_background';
 
-export { BACKGROUND_VIDEO_MAX_SIZE, isBackgroundVideoPath } from './background_video_path';
+export { BACKGROUND_VIDEO_MAX_SIZE, BACKGROUND_WEBP_MAX_SIZE, isBackgroundVideoPath } from './background_video_path';
 interface Upload { filepath: string; originalFilename?: string; size?: number }
 
 async function uploadHeader(file: Upload, maxBytes: number, webp = false) {
@@ -36,7 +36,7 @@ export async function storeBackgroundVideo(file: Upload, poster: Upload, owner: 
     if (!isBackgroundVideoPrefix(prefix)) throw new ValidationError('video', null, '无效的视频背景位置。');
     const extension = extname(file?.originalFilename || '').toLowerCase();
     const webp = extension === '.webp' && prefix.endsWith('/profile-video');
-    const video = await uploadHeader(file, BACKGROUND_VIDEO_MAX_SIZE, webp);
+    const video = await uploadHeader(file, webp ? BACKGROUND_WEBP_MAX_SIZE : BACKGROUND_VIDEO_MAX_SIZE, webp);
     let mp4 = false;
     if (extension === '.mp4' && video.toString('latin1', 4, 8) === 'ftyp') {
         const typeSize = video.readUInt32BE(0);
@@ -83,7 +83,8 @@ export async function redirectBackgroundVideo(handler: any, path: string, versio
     const type = backgroundVideoMediaType(path);
     if (!type) throw new NotFoundError(path);
     const meta = await storage.getMeta(path);
-    const limit = type === 'image/jpeg' ? BACKGROUND_POSTER_MAX_SIZE : BACKGROUND_VIDEO_MAX_SIZE;
+    const limit = type === 'image/jpeg' ? BACKGROUND_POSTER_MAX_SIZE
+        : type === 'image/webp' ? BACKGROUND_WEBP_MAX_SIZE : BACKGROUND_VIDEO_MAX_SIZE;
     if (!meta?.remoteAsset || meta['Content-Type'] !== type || meta.remoteAsset.contentType !== type
         || meta.size < 1 || meta.size > limit || meta.remoteAsset.size !== meta.size) throw new NotFoundError(path);
     handler.response.type = 'application/json';

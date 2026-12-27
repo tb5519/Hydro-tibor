@@ -18,9 +18,11 @@ class Handler {
     constructor(domain, query = {}) {
         this.domain = domain;
         this.ctx = {};
-        this.request = { query };
+        this.request = { query, path: '/badge/1/edit' };
         this.response = { headers: {}, addHeader(name, value) { this.headers[name] = value; } };
     }
+
+    url(name, args) { return `/${name}/${args.id}`; }
 }
 class NotFoundError extends Error {}
 const badgeModel = {

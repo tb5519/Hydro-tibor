@@ -166,7 +166,33 @@ describe('object-storage-only background upload', () => {
             assert.equal(options.remoteOnly, true);
         }
     });
-    it('rejects fake, malformed, truncated and oversized WebP and never accepts WebP on home pages', async (t) => {
+    it('allows exactly 100 MiB for badge WebP only and checks the real size even if the form claims one byte', async (t) => {
+        const f = fixture(t);
+        const limit = 100 * 1024 * 1024;
+        assert.equal(f.helper.BACKGROUND_WEBP_MAX_SIZE, limit);
+        assert.equal(paths.BACKGROUND_VIDEO_MAX_SIZE, 40 * 1024 * 1024);
+        assert.equal(paths.BACKGROUND_POSTER_MAX_SIZE, 8 * 1024 * 1024);
+        // Extend a valid animation with a sparse metadata chunk so boundary cases need no large allocation.
+        function sparseWebp(size) {
+            const head = riff(extended(0x06, 2), animation, frame(lossless, 2), frame(), riffChunk('XMP '));
+            head.writeUInt32LE(size - 8, 4);
+            head.writeUInt32LE(size - head.length, head.length - 4);
+            const image = f.file(`large-${size}.webp`, head);
+            fs.truncateSync(image.filepath, size);
+            return { ...image, size: 1 };
+        }
+        const image = sparseWebp(limit);
+        const saved = await f.helper.storeBackgroundVideo(image, undefined, 20, badgePrefix);
+        assert.equal(saved.videoPosterPath, '');
+        assert.equal(f.calls.put[0][1], image.filepath);
+        assert.equal(f.calls.put[0][3].remoteOnly, true);
+        // +2 is also rejected even though its RIFF chunks have valid even lengths.
+        for (const extra of [1, 2]) {
+            await assert.rejects(f.helper.storeBackgroundVideo(sparseWebp(limit + extra), undefined, 20, badgePrefix), ValidationError);
+        }
+        assert.equal(f.calls.put.length, 1);
+    });
+    it('rejects fake, malformed and truncated WebP and never accepts WebP on home pages', async (t) => {
         const f = fixture(t);
         const altered = (data, offset, byte) => { const copy = Buffer.from(data); copy[offset] = byte; return copy; };
         for (const data of [
@@ -181,9 +207,6 @@ describe('object-storage-only background upload', () => {
         ]) await assert.rejects(f.helper.storeBackgroundVideo(f.file('invalid.webp', data), undefined, 20, badgePrefix), ValidationError);
         const file = f.file('image.webp', animated);
         await assert.rejects(f.helper.storeBackgroundVideo(file, f.file('poster.jpg', f.jpeg), 20, prefix), ValidationError);
-        fs.truncateSync(file.filepath, paths.BACKGROUND_VIDEO_MAX_SIZE + 1);
-        file.size = 1;
-        await assert.rejects(f.helper.storeBackgroundVideo(file, undefined, 20, badgePrefix), ValidationError);
         assert.equal(f.calls.put.length, 0);
     });
     it('cleans only the generated WebP on a write failure or replacement', async (t) => {
@@ -304,8 +327,8 @@ describe('object-storage-only background upload', () => {
 });
 
 describe('background remote delivery', () => {
-    it('signs WebP larger than a JPEG poster privately, with the current version and matching metadata only', async (t) => {
-        const size = paths.BACKGROUND_VIDEO_MAX_SIZE;
+    it('signs 100 MiB WebP privately, with the current version and matching metadata only', async (t) => {
+        const size = paths.BACKGROUND_WEBP_MAX_SIZE;
         const meta = { 'Content-Type': 'image/webp', size, remoteAsset: { size, contentType: 'image/webp' } };
         const f = fixture(t, { meta, publicCopy: true, queryVersion: 'current' });
         await f.helper.redirectBackgroundVideo(f.handler, webpPath, 'current', true);
@@ -409,6 +432,10 @@ describe('background remote delivery', () => {
         await f.helper.redirectBackgroundVideo(f.handler, framePath);
         assert.equal(f.calls.signed[0].contentType, 'image/jpeg');
         assert.deepEqual(f.calls.meta, [framePath]);
+        const size = paths.BACKGROUND_POSTER_MAX_SIZE + 1;
+        const large = fixture(t, { meta: { 'Content-Type': 'image/jpeg', size, remoteAsset: { size, contentType: 'image/jpeg' } } });
+        await assert.rejects(large.helper.redirectBackgroundVideo(large.handler, framePath), NotFoundError);
+        assert.equal(large.calls.signed.length, 0);
         const g = fixture(t);
         await assert.rejects(g.helper.redirectBackgroundVideo(g.handler, 'user/1/private.jpg'), NotFoundError);
         assert.equal(g.calls.meta.length, 0);
@@ -445,7 +472,7 @@ it('the real CDN signer accepts verified badge WebP and MP4/WebM objects and nev
     let networkCalls = 0;
     const delivery = new AssetDelivery({ configPath, publicRoot: temporary, client: () => ({ send: async () => { networkCalls++; throw Error('No upload allowed'); } }) });
     const webpHandler = { response: { addHeader: () => {} } };
-    const size = paths.BACKGROUND_VIDEO_MAX_SIZE;
+    const size = paths.BACKGROUND_WEBP_MAX_SIZE;
     const remoteAsset = { key: `media/v1/${'a'.repeat(64)}.webp`, sha256: 'b'.repeat(64), size, contentType: 'image/webp',
         bucket: 'test-media', region: 'cn-wulanchabu' };
     assert.equal(delivery.tryRedirectAsset(webpHandler, { path: webpPath, meta: {

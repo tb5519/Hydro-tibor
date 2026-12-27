@@ -2,6 +2,7 @@ import { rememberBackgroundVideoReady } from '../utils/background-video-warmup';
 import { createSeamlessVideoLoop } from '../utils/seamless-video-loop';
 
 const MAX_VIDEO_BYTES = 40 * 1024 * 1024;
+const MAX_BADGE_WEBP_BYTES = 100 * 1024 * 1024;
 const POSTER_MAX_EDGE = 1920;
 const bindings = new WeakMap<Element, { dispose: () => void }>();
 
@@ -208,10 +209,11 @@ export function bindLoopBackground(root: HTMLElement, win = root.ownerDocument.d
 }
 
 function validateBackgroundFile(file: File, allowWebP = false) {
-  if (!file.size || file.size > MAX_VIDEO_BYTES) {
-    throw new Error(allowWebP ? '请选择不超过 40 MB 的视频或 WebP 图片。' : '请选择不超过 40 MB 的视频。');
+  if (allowWebP && /\.webp$/i.test(file.name)) {
+    if (!file.size || file.size > MAX_BADGE_WEBP_BYTES) throw new Error('请选择不超过 100 MB 的 WebP 图片。');
+    return 'webp';
   }
-  if (allowWebP && /\.webp$/i.test(file.name)) return 'webp';
+  if (!file.size || file.size > MAX_VIDEO_BYTES) throw new Error('请选择不超过 40 MB 的视频。');
   const quickTimeMp4 = /\.mp4$/i.test(file.name) && file.type === 'video/quicktime';
   if (!/\.(mp4|webm)$/i.test(file.name) || (file.type && !['video/mp4', 'video/webm'].includes(file.type) && !quickTimeMp4)) {
     throw new Error(allowWebP ? '请选择 MP4、WebM 视频或 WebP 图片。' : '请选择 MP4 或 WebM 视频。');
@@ -353,10 +355,11 @@ export function bindBackgroundVideoUpload(
     }
     const file = input.files?.[0];
     if (!file) { showStatus(allowWebP ? '请先选择视频或 WebP 图片。' : '请先选择一个视频。', true); input.focus(); return; }
-    const endpoint = httpUrl(form.action || win.location.href, win, true);
-    if (!endpoint) { showStatus('上传地址无效，请刷新页面后重试。', true); return; }
     let isWebP: boolean;
     try { isWebP = validateBackgroundFile(file, allowWebP) === 'webp'; } catch (error) { showStatus(error.message, true); return; }
+    const webpUrl = isWebP && form.dataset.webpUploadUrl?.trim();
+    const endpoint = httpUrl(webpUrl || form.action || win.location.href, win, true);
+    if (!endpoint) { showStatus('上传地址无效，请刷新页面后重试。', true); return; }
     const media = isWebP ? 'WebP 图片' : '视频';
     const controller = new win.AbortController();
     request = controller;

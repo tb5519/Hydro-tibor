@@ -3,6 +3,7 @@ const badgePattern = '(?:domain/[^/]+/)?badge/[0-9]+/profile-video';
 const prefixPattern = `(?:domain/[^/]+/home-video|${badgePattern})`;
 const stampPattern = '[0-9]+-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}';
 export const BACKGROUND_VIDEO_MAX_SIZE = 40 * 1024 * 1024;
+export const BACKGROUND_WEBP_MAX_SIZE = 100 * 1024 * 1024;
 export const BACKGROUND_POSTER_MAX_SIZE = 8 * 1024 * 1024;
 const safe = (path: unknown): path is string => typeof path === 'string' && !/[\\\u0000-\u001f?#%]/.test(path)
     && path.split('/').every((part) => part && part !== '.' && part !== '..');
