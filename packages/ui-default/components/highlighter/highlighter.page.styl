@@ -57,6 +57,9 @@ code
     border-radius: 0px !important
     background: none !important
 
+div.code-toolbar > .toolbar:empty
+  display: none
+
 div.code-toolbar.sample-with-pretest
   display: flex
   flex-direction: column
@@ -77,6 +80,17 @@ div.code-toolbar.sample-with-pretest
     padding: rem(5px) rem(8px)
     background: transparent
     box-shadow: none
+  &.sample
+    flex-flow: row wrap
+    align-items: baseline
+    > h2
+      flex: 1 1 auto
+    > .toolbar
+      align-self: baseline
+      margin-left: auto
+    > pre
+      flex: 0 0 100%
+      min-width: 0
 
 .token.tab:not(:empty),
 .token.cr,

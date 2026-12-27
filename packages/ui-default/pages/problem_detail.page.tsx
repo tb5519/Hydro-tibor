@@ -803,7 +803,7 @@ const page = new NamedPage(['problem_detail', 'contest_detail_problem', 'homewor
     if (!extender.isExtended || !store) return;
     store.dispatch({ type: 'SCRATCHPAD_PRETEST_DATA_CHANGE', payload: { type: 'input', value: input } });
     store.dispatch({ type: 'SCRATCHPAD_UI_SET_VISIBILITY', payload: { uiElement: 'pretest', visibility: true } });
-    Notification.success(input ? '本组输入已复制到自测。' : '本组无需输入，已清空自测输入。', 1600);
+    Notification.success('本组输入已复制到自测。', 1600);
   });
   $(document).on('click', '[name="problem-sidebar__open-scratchpad"]', (ev) => {
     enterScratchpadMode();

@@ -1,5 +1,6 @@
 type Part = { kind: string; id: string; code: HTMLElement };
 const fillValues = new WeakMap<HTMLElement, string>();
+const displayOnly = new WeakSet<HTMLElement>();
 const boundaries = new WeakSet<HTMLElement>();
 
 function identify(code: HTMLElement): Part | null {
@@ -30,11 +31,10 @@ export function prepareSamples(statement: HTMLElement, canFill: boolean) {
       pending.push(part);
       continue;
     }
+    // Expected output is a reference, never a source of pretest data.
+    displayOnly.add(code);
     const inputIndex = pending.map((p) => p.id).lastIndexOf(part.id);
-    if (inputIndex < 0) {
-      if (canFill && noInput && !pending.length) fillValues.set(code, '');
-      continue;
-    }
+    if (inputIndex < 0) continue;
     const [input] = pending.splice(inputIndex, 1);
     for (const block of [input.code, code]) {
       if (boundaries.has(block)) continue;
@@ -44,17 +44,22 @@ export function prepareSamples(statement: HTMLElement, canFill: boolean) {
         block.textContent = raw.replace(/^\n+/, '').replace(/\n+$/, '\n');
       }
     }
-    if (!canFill) continue;
     // Markdown contributes the closing line ending. Preserve an actual blank line.
     const value = input.code.textContent.replace(/\n$/, '');
-    const data = /^(无|无输入|无需输入|无输入数据|没有输入|no input)[。.]?$/i.test(value)
-      && noInput ? '' : value;
-    fillValues.set(input.code, data);
-    fillValues.set(code, data);
+    if ((noInput && (!value.trim() || /^(无|无输入|无需输入|无输入数据|没有输入|no input)[。.]?$/i.test(value.trim())))
+      || (!value && !keep)) {
+      displayOnly.add(input.code);
+    } else if (canFill) {
+      fillValues.set(input.code, value);
+    }
   }
 }
 
 export function sampleValue(code: HTMLElement) {
   return fillValues.get(code);
+}
+
+export function isDisplayOnlySample(code: HTMLElement) {
+  return displayOnly.has(code);
 }
 
