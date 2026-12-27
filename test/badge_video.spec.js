@@ -39,6 +39,9 @@ const helpers = {
     async storeBackgroundVideo(file, poster, owner, prefix) {
         state.uploads.push({ file, poster, owner, prefix });
         if (state.storageFailure) throw new Error('OSS unavailable');
+        if (file.originalFilename === 'loop.webp') {
+            return { videoPath: `${prefix}-new.webp`, videoPosterPath: '', videoUpdatedAt: 'v2' };
+        }
         return { videoPath: `${prefix}-new.mp4`, videoPosterPath: `${prefix}-new.jpg`, videoUpdatedAt: 'v2' };
     },
     async deleteBackgroundVideo(paths, owner) { state.deletions.push({ paths: [...paths], owner }); },
@@ -64,6 +67,7 @@ try {
             if (request === 'hydrooj') return { Handler, PermissionError, NotFoundError, ValidationError,
                 param: () => () => {}, Types: {}, PRIV: {}, PERM: { PERM_EDIT_DOMAIN: 7 }, STATUS: {} };
             if (request === 'hydrooj/src/lib/background_video') return helpers;
+            if (request === 'hydrooj/src/lib/badge_image') return { getBadgeIconUrl: () => '', getBadgeAcCelebrationUrl: () => '' };
             if (request === 'hydrooj/src/model/workspace') return { LEGACY_WORKSPACE_ID: 'tang',
                 resolveDomainWorkspaceId: (domain) => domain?.workspaceId || 'tang',
                 getLegacyWorkspace: async () => ({ ownerUid: 2 }) };
@@ -107,6 +111,35 @@ it('stores video and first frame together while retaining a separately uploaded 
     assert.deepEqual(state.updates[0].query.domainId, { $exists: false });
     assert.equal(state.updates[0].query.backgroundVideoPath, 'old.mp4');
     assert.equal(handler.response.body.url, '/badge_edit/7');
+});
+
+it('switches from video to WebP without a poster, retains the still image and cleans up only superseded files', async () => {
+    setup();
+    const handler = new addon.BadgeEditHandler();
+    handler.request.files = { file: { originalFilename: 'loop.webp' } };
+    await handler.postUploadBackgroundVideo('system', 7);
+    assert.equal(state.uploads[0].poster, undefined);
+    assert.equal(state.badge.backgroundVideoPath, 'badge/7/profile-video-new.webp');
+    assert.equal(state.badge.backgroundVideoPosterPath, undefined);
+    assert.equal(state.badge.backgroundImagePath, 'original.jpg');
+    assert.deepEqual(state.deletions[0].paths, ['old.mp4', 'old.jpg']);
+    await handler.get('system', 7);
+    assert.equal(handler.response.body.badge.backgroundVideoIsWebp, true);
+    assert.equal(handler.response.body.badge.backgroundVideoPoster, '');
+    await handler.postClearBackgroundVideo('system', 7);
+    assert.deepEqual(state.deletions[1].paths, ['badge/7/profile-video-new.webp']);
+    assert.equal(state.badge.backgroundImagePath, 'original.jpg');
+});
+
+it('rolls back only the new WebP when another editor has already changed the background', async () => {
+    setup({ domainId: 'A' });
+    state.concurrentChange = true;
+    const handler = new addon.BadgeEditHandler({ _id: 'A', workspaceId: 'teacher' }, '/domain/badge/7/edit');
+    handler.request.files = { file: { originalFilename: 'loop.webp' } };
+    await assert.rejects(handler.postUploadBackgroundVideo('A', 7), ValidationError);
+    assert.deepEqual(state.deletions[0].paths, ['domain/A/badge/7/profile-video-new.webp']);
+    assert.equal(state.badge.backgroundVideoPath, 'old.mp4');
+    assert.equal(state.badge.backgroundVideoPosterPath, 'old.jpg');
 });
 
 it('keeps modern-domain assets and updates scoped to the owning domain', async () => {

@@ -216,29 +216,31 @@
         </form>
         <section class="badge-background-video" aria-labelledby="badge-background-video-title">
           <h2 class="badge-profile-background-upload__title" id="badge-background-video-title">个人主页动态背景</h2>
-          <p class="badge-profile-background-upload__hint">图片与视频可以同时保留。进入主页时先显示背景图，视频准备好后静音循环播放；没有背景图时，先显示自动提取的视频首帧。</p>
-          {% if badge.backgroundVideo %}
+          <p class="badge-profile-background-upload__hint">动态背景加载前先显示原背景图。WebP 保留原图动画和透明效果，视频静音循环播放。</p>
+          {% if badge.backgroundVideo and badge.backgroundVideoIsWebp %}
+            <img class="badge-profile-background-upload__preview" src="{{ badge.backgroundVideo }}" alt="当前 WebP 动态背景预览">
+          {% elif badge.backgroundVideo %}
             <video class="badge-profile-background-upload__preview" controls muted playsinline preload="none"
               src="{{ badge.backgroundVideo }}" poster="{{ badge.backgroundImage or badge.backgroundVideoPoster }}"
               aria-label="当前背景视频预览"></video>
           {% endif %}
-          <form method="post" enctype="multipart/form-data" data-background-video-upload data-background-video-watch-form="#badge-details-form">
+          <form method="post" enctype="multipart/form-data" data-background-video-upload data-allow-webp data-background-video-watch-form="#badge-details-form">
             <input type="hidden" name="operation" value="upload_background_video">
             <label>
-              <span class="badge-profile-background-upload__hint">选择背景视频</span>
-              <input type="file" name="file" accept="video/mp4,video/webm" required aria-label="选择背景视频">
+              <span class="badge-profile-background-upload__hint">选择动态背景</span>
+              <input type="file" name="file" accept="image/webp,.webp,video/mp4,video/webm" required aria-label="选择动态背景">
             </label>
-            <p class="badge-profile-background-upload__hint">支持 MP4、WebM，最大 40 MB。建议使用首尾衔接的短视频，画面比例与背景图一致。</p>
-            <p class="badge-profile-background-upload__hint">视频单独保存，请先保存上方已修改的徽章信息。</p>
+            <p class="badge-profile-background-upload__hint">支持 WebP（动图或静图）、MP4、WebM，最大 40 MB。建议与背景图保持相同比例。</p>
+            <p class="badge-profile-background-upload__hint">动态背景单独保存，请先保存上方已修改的徽章信息。</p>
             <div class="badge-background-video__actions">
-              <button type="submit" class="rounded primary button">{{ '替换背景视频' if badge.backgroundVideo else '上传背景视频' }}</button>
+              <button type="submit" class="rounded primary button">{{ '替换动态背景' if badge.backgroundVideo else '上传动态背景' }}</button>
             </div>
             <p class="badge-background-video__status" data-video-upload-status role="status" aria-live="polite"></p>
           </form>
           {% if badge.backgroundVideo %}
             <form method="post" class="badge-background-video__remove">
               <input type="hidden" name="operation" value="clear_background_video">
-              <button type="submit" class="rounded button">移除视频，保留图片</button>
+              <button type="submit" class="rounded button">移除动态背景，保留背景图</button>
             </form>
           {% endif %}
         </section>

@@ -112,6 +112,53 @@ it('selects the same eligible background for preloading, ignoring an AC-only bad
     assert.match((await g.run()).items[1].url, /badge\/8\/background-video/);
 });
 
+it('selects a WebP background on the profile without warming it or a previous badge video', async () => {
+    const source = fs.readFileSync(path.join(root, 'packages/hydrooj/src/handler/user.ts'), 'utf8');
+    const helpers = source.slice(source.indexOf('function normalizeBadgeColor'), source.indexOf('async function successfulAuth'));
+    const module = { exports: {} };
+    vm.runInNewContext(transformSync(`${helpers}\nexport { getOwnedProfileBadges, getBadgeProfileBackground };`, {
+        loader: 'ts', format: 'cjs',
+    }).code, { module, exports: module.exports, Date, ...gallery, ...profile, ...load('packages/hydrooj/src/lib/badge_image.ts') });
+    const { getOwnedProfileBadges, getBadgeProfileBackground } = module.exports;
+    const owned = [{ badgeId: 7, getAt: new Date('2026-10-10') }, { badgeId: 8, getAt: new Date('2026-10-11') }];
+    for (const legacy of [false, true]) {
+        const scope = legacy ? undefined : 'class-a';
+        const webp = badge(8, legacy);
+        webp.backgroundVideoPath = webp.backgroundVideoPath.replace('.mp4', '.webp');
+        const badges = [badge(7, legacy), webp];
+        const f = fixture({ legacy, owned, badges });
+        const cards = await getOwnedProfileBadges(f.ctx, 42, 'class-a', scope);
+        assert.equal(cards[0].backgroundVideoIsWebp, true);
+        assert.equal(cards[0].backgroundVideoPoster, '', 'a stale poster from an earlier MP4 is ignored');
+        assert.equal(cards[0].isTheme, true);
+        assert.equal(cards[1].backgroundVideoIsWebp, false);
+        const active = getBadgeProfileBackground(cards);
+        assert.equal(active.selectedId, 8);
+        assert.equal(active.video, `/d/class-a/badge/8/background-video?v=${encodeURIComponent(version)}`);
+        assert.equal(active.videoIsWebp, true);
+        assert.equal(active.currentTheme.videoIsWebp, true);
+        assert.equal(active.themes[0].videoIsWebp, true);
+        assert.equal(active.videoPoster, '');
+        assert.equal((await f.run()).items.length, 1, 'only the homepage video is warmed');
+        const choice = { id: 7, after: { id: 8, at: owned[1].getAt.getTime() } };
+        const manual = getBadgeProfileBackground(cards, choice);
+        assert.equal(manual.selectedId, 7);
+        assert.ok(!manual.videoIsWebp);
+        assert.match(manual.videoPoster, /badge\/7\/background-video-poster/);
+        assert.equal(manual.themes[0].videoIsWebp, true, 'a non-selected WebP can be switched back to');
+        const account = { badgeProfileBackgroundChoices: { [profile.profileBackgroundScopeKey(scope)]: choice } };
+        const warm = await fixture({ legacy, owned, badges, account }).run();
+        assert.equal(warm.items.length, 2);
+        assert.equal(warm.items[1].url, manual.video);
+        webp.backgroundVideoPath = `domain/class-b/badge/8/profile-video-${stamp}.webp`;
+        const invalid = await getOwnedProfileBadges(f.ctx, 42, 'class-a', scope);
+        assert.equal(invalid[0].backgroundVideoIsWebp, false);
+        assert.equal(invalid[0].backgroundVideo, '');
+        assert.equal(invalid[0].isTheme, false);
+        assert.equal(getBadgeProfileBackground(invalid).selectedId, 7);
+    }
+});
+
 it('prewarms the saved background until a later eligible award and ignores old badges that gain artwork', async () => {
     const at = new Date('2026-10-11T09:00:00Z');
     const owned = [{ badgeId: 7, getAt: new Date('2026-10-10') }, { badgeId: 8, getAt: new Date('2026-10-11T08:00:00Z') }];

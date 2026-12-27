@@ -4,7 +4,9 @@ import { PERM, PRIV } from '../model/builtin';
 import workspace from '../model/workspace';
 import { isBackgroundVideoPath } from './background_video_path';
 import { getHomePosterConfig } from './home_poster';
-import { profileBackgroundChoice, profileBackgroundProjection, selectProfileBackground, validProfileVideo } from './profile_badge_background';
+import {
+    profileBackgroundChoice, profileBackgroundProjection, profileVideoKind, selectProfileBackground, validProfileVideo,
+} from './profile_badge_background';
 import { badgeGrantProjection, badgeOwnershipDates, resolveBadgeLifetimes } from './user_badge_gallery';
 
 interface WarmVideo { url: string; poster: string; desktopOnly?: boolean }
@@ -71,7 +73,8 @@ export async function getBackgroundVideoWarmup(
         backgrounds, profileBackgroundChoice(account, badgeDomainId),
     );
     const theme = selected?.badge;
-    if (theme && validProfileVideo(theme, badgeDomainId)) {
+    // Keep WebP in theme selection so it never causes an older movie to be warmed instead.
+    if (theme && profileVideoKind(theme, badgeDomainId) === 'video') {
         items.push({
             url: routeUrl('badge_background_video', { id: theme._id, query: { v: theme.backgroundVideoUpdatedAt || '' } }),
             poster: validProfileVideo(theme, badgeDomainId, true)

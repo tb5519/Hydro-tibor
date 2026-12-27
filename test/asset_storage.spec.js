@@ -677,6 +677,9 @@ it('accepts generated backgrounds and classroom video media only with matching M
     for (const prefix of ['domain/class-a/home-video', 'badge/12/profile-video', 'domain/class-a/badge/12/profile-video']) {
         assert.equal(eligibleAsset(`${prefix}-${backgroundStamp}.mp4`, 'video/mp4'), true);
         assert.equal(eligibleAsset(`${prefix}-${backgroundStamp}.webm`, 'video/webm'), true);
+        assert.equal(eligibleAsset(`${prefix}-${backgroundStamp}.webp`, 'image/webp'), prefix.endsWith('/profile-video'));
+        assert.equal(eligibleAsset(`${prefix}-${backgroundStamp}.webp`, 'video/webm'), false);
+        assert.equal(eligibleAsset(`${prefix}-poster-${backgroundStamp}.webp`, 'image/webp'), false);
         assert.equal(eligibleAsset(`${prefix}-poster-${backgroundStamp}.jpg`, 'image/jpeg'), true);
         assert.equal(eligibleAsset(`${prefix}-${backgroundStamp}.mp4`, 'image/jpeg'), false);
         assert.equal(eligibleAsset(`${prefix}-${backgroundStamp}.webm`, 'video/mp4'), false);
@@ -697,6 +700,21 @@ it('accepts generated backgrounds and classroom video media only with matching M
         `domain/class-a/home-video-${backgroundStamp}.mp4/extra`, `domain/class-a/home-video-${backgroundStamp}.mp4?key=x`,
         `domain/class-a/../home-video-${backgroundStamp}.mp4`,
     ]) assert.equal(eligibleAsset(filename, filename.endsWith('.webm') ? 'video/webm' : 'video/mp4'), false, filename);
+});
+
+it('stores badge WebP with the owner and image/webp metadata on the remote object alone', async () => {
+    const target = `domain/class-a/badge/12/profile-video-${backgroundStamp}.webp`;
+    const data = Buffer.from('UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA', 'base64');
+    await model.put(target, data, 20, { remoteOnly: true });
+    const doc = await model.coll.findOne({ path: target });
+    assert.equal(doc.owner, 20);
+    assert.match(doc.remoteAsset.key, /\.webp$/);
+    assert.equal(doc.remoteAsset.contentType, 'image/webp');
+    assert.equal((await model.getMeta(target))['Content-Type'], 'image/webp');
+    assert.equal(calls.find(call => call.kind === 'PutObjectCommand').input.ContentType, 'image/webp');
+    assert.equal(local.size, 0);
+    assert.equal(objects.size, 1);
+    assert.deepEqual(await bytes(await model.get(target)), data);
 });
 
 it('remote-only video and first-frame writes persist verified remote descriptors without local duplicates', async () => {

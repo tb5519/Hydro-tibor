@@ -207,15 +207,128 @@ test('blocked autoplay keeps the image and retries on ordinary interaction witho
 });
 
 const formMarkup = '<form action="/manage/media" data-background-video-upload><input name="operation" value="upload_video" type="hidden"><input type="file" name="file"><button type="submit">保存视频</button><p data-video-upload-status></p></form>';
-function setupUpload(h, fetcher, services = {}) {
+const badgeFormMarkup = formMarkup.replace('data-background-video-upload', 'data-background-video-upload data-allow-webp');
+function setupUpload(h, fetcher, services = {}, selectedFile) {
     const form = h.doc.querySelector('form');
     const input = form.querySelector('[type=file]');
-    const file = new h.win.File(['video-data'], 'seamless.mp4', { type: 'video/mp4' });
+    const file = selectedFile || new h.win.File(['video-data'], 'seamless.mp4', { type: 'video/mp4' });
     Object.defineProperty(input, 'files', { configurable: true, value: [file] });
     h.win.fetch = fetcher;
     const binding = h.api.bindBackgroundVideoUpload(form, h.win, services);
     return { form, input, file, binding, submit() { form.dispatchEvent(new h.win.Event('submit', { bubbles: true, cancelable: true })); }, status() { return form.querySelector('[data-video-upload-status]').textContent; } };
 }
+
+test('badge WebP waits for local decoding and uploads the original file once, without a video poster', async () => {
+    for (const [name, type] of [['静态.webp', 'image/webp'], ['动态.WeBp', '']]) {
+        const h = harness(badgeFormMarkup.replace('</form>', '<input name="poster" type="hidden" value="old"></form>'));
+        const decode = deferred(); const requests = []; const redirects = [];
+        const file = new h.win.File(['webp-data'], name, { type });
+        let image; let captures = 0;
+        try {
+            h.win.HTMLImageElement.prototype.decode = function () {
+                image = this;
+                Object.defineProperties(image, { naturalWidth: { value: 800 }, naturalHeight: { value: 240 } });
+                return decode.promise;
+            };
+            const u = setupUpload(h, async (_url, init) => {
+                requests.push(init);
+                return { ok: true, status: 200, json: async () => ({ saved: true, url: '/manage/badge' }) };
+            }, { capture: () => { captures++; }, navigate: (url) => redirects.push(url) }, file);
+            u.submit(); u.submit();
+            assert.match(u.status(), /检查 WebP/);
+            assert.equal(image.src, 'blob:local-video');
+            assert.equal(requests.length, 0);
+            assert.equal(u.input.disabled, true);
+            decode.resolve(); await flush();
+            assert.equal(captures, 0);
+            assert.equal(requests.length, 1);
+            assert.equal(requests[0].credentials, 'same-origin');
+            assert.equal(requests[0].body.get('operation'), 'upload_video');
+            assert.equal(requests[0].body.get('file'), file);
+            assert.equal(requests[0].body.has('poster'), false);
+            assert.equal(image.hasAttribute('src'), false);
+            assert.deepEqual(h.counters.revoked, ['blob:local-video']);
+            assert.deepEqual(redirects, ['https://example.test/manage/badge']);
+            assert.match(u.status(), /WebP 图片已保存/);
+            assert.equal(u.input.disabled, false);
+            u.binding.dispose();
+        } finally { h.close(); }
+    }
+});
+
+test('WebP requires an opted-in form, the correct extension and a nonempty file up to 40 MB', async () => {
+    for (const [markup, name, size, expected] of [
+        [formMarkup, 'home.webp', 20, /MP4 或 WebM/],
+        [badgeFormMarkup, 'image.webp.png', 20, /MP4、WebM.*WebP/],
+        [badgeFormMarkup, 'empty.webp', 0, /40 MB/],
+        [badgeFormMarkup, 'large.webp', 40 * 1024 * 1024 + 1, /40 MB/],
+    ]) {
+        const h = harness(markup); let requests = 0;
+        try {
+            const u = setupUpload(h, () => { requests++; }, {}, { name, type: 'image/webp', size });
+            u.submit(); await flush();
+            assert.match(u.status(), expected);
+            assert.equal(requests, 0);
+            assert.deepEqual(h.counters.revoked, []);
+            assert.equal(u.input.disabled, false);
+            u.binding.dispose();
+        } finally { h.close(); }
+    }
+});
+
+test('unreadable, stalled and cancelled WebP decodes release their URL and never upload', async () => {
+    for (const reason of ['decode', 'dimensions', 'timeout', 'cancel']) {
+        const h = harness(badgeFormMarkup); const decode = deferred(); let requests = 0; let timeout;
+        try {
+            const timer = h.win.setTimeout.bind(h.win);
+            h.win.setTimeout = (callback, ms) => {
+                if (ms === 30000) { timeout = callback; return 0; }
+                return timer(callback, ms);
+            };
+            h.win.HTMLImageElement.prototype.decode = function () {
+                if (reason === 'decode') return Promise.reject(new Error('EncodingError'));
+                if (reason === 'dimensions') return Promise.resolve();
+                Object.defineProperties(this, { naturalWidth: { value: 800 }, naturalHeight: { value: 240 } });
+                return decode.promise;
+            };
+            const file = new h.win.File(['webp-data'], 'test.webp', { type: 'image/webp' });
+            const u = setupUpload(h, () => { requests++; }, {}, file);
+            u.submit();
+            if (reason === 'cancel') u.binding.dispose();
+            if (reason === 'timeout') timeout();
+            await flush(); decode.resolve(); await flush();
+            if (reason !== 'cancel') assert.match(u.status(), reason === 'timeout' ? /超时/ : /无法读取.*WebP/);
+            assert.equal(requests, 0);
+            assert.equal(u.input.disabled, false);
+            assert.deepEqual(h.counters.revoked, ['blob:local-video']);
+            u.binding.dispose();
+        } finally { h.close(); }
+    }
+});
+
+test('WebP keeps the selected file when login expires and video uploads on the same form still include a poster', async () => {
+    const h = harness(badgeFormMarkup); const requests = [];
+    try {
+        h.win.HTMLImageElement.prototype.decode = async function () {
+            Object.defineProperties(this, { naturalWidth: { value: 800 }, naturalHeight: { value: 240 } });
+        };
+        const file = new h.win.File(['webp-data'], 'image.webp');
+        const u = setupUpload(h, async (_url, init) => {
+            requests.push(init.body);
+            return { ok: false, status: 401, json: async () => null };
+        }, { capture: async () => new h.win.Blob(['poster']) }, file);
+        u.submit(); await flush();
+        assert.match(u.status(), /请先登录.*WebP/);
+        assert.equal(u.input.files[0], file);
+        assert.equal(u.input.disabled, false);
+        Object.defineProperty(u.input, 'files', { value: [new h.win.File(['video'], 'test.webm', { type: 'video/webm' })] });
+        u.submit(); await flush();
+        assert.equal(requests.length, 2);
+        assert.equal(requests[0].has('poster'), false);
+        assert.equal(requests[1].get('poster').name, 'video-poster.jpg');
+        u.binding.dispose();
+    } finally { h.close(); }
+});
 
 test('video upload creates a local poster and uploads both together; double submit makes one request', async () => {
     const h = harness(formMarkup);

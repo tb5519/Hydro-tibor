@@ -9,11 +9,12 @@ import {
     BACKGROUND_POSTER_MAX_SIZE, BACKGROUND_VIDEO_MAX_SIZE, backgroundVideoMediaType, isBackgroundVideoPrefix,
 } from './background_video_path';
 import { isQuickTimeAvcBackground } from './quicktime_background';
+import { isWebpBackground } from './webp_background';
 
 export { BACKGROUND_VIDEO_MAX_SIZE, isBackgroundVideoPath } from './background_video_path';
 interface Upload { filepath: string; originalFilename?: string; size?: number }
 
-async function uploadHeader(file: Upload, maxBytes: number) {
+async function uploadHeader(file: Upload, maxBytes: number, webp = false) {
     if (!file?.filepath) throw new ValidationError('file', null, '请选择视频，并等待首帧生成。');
     const info = await stat(file.filepath);
     if (!info.isFile() || info.size < 12 || info.size > maxBytes) {
@@ -22,7 +23,10 @@ async function uploadHeader(file: Upload, maxBytes: number) {
     const handle = await open(file.filepath, 'r');
     try {
         const bytes = Buffer.alloc(Math.min(info.size, 4096));
-        await handle.read(bytes, 0, bytes.length, 0);
+        const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0);
+        if (bytesRead !== bytes.length || (webp && !await isWebpBackground(handle, bytes, info.size))) {
+            throw new ValidationError('file', null, '背景文件不完整或格式无效，请重新选择。');
+        }
         return bytes;
     } finally { await handle.close(); }
 }
@@ -31,7 +35,8 @@ async function uploadHeader(file: Upload, maxBytes: number) {
 export async function storeBackgroundVideo(file: Upload, poster: Upload, owner: number, prefix: string) {
     if (!isBackgroundVideoPrefix(prefix)) throw new ValidationError('video', null, '无效的视频背景位置。');
     const extension = extname(file?.originalFilename || '').toLowerCase();
-    const video = await uploadHeader(file, BACKGROUND_VIDEO_MAX_SIZE);
+    const webp = extension === '.webp' && prefix.endsWith('/profile-video');
+    const video = await uploadHeader(file, BACKGROUND_VIDEO_MAX_SIZE, webp);
     let mp4 = false;
     if (extension === '.mp4' && video.toString('latin1', 4, 8) === 'ftyp') {
         const typeSize = video.readUInt32BE(0);
@@ -47,19 +52,22 @@ export async function storeBackgroundVideo(file: Upload, poster: Upload, owner: 
     }
     const webm = extension === '.webm' && video.subarray(0, 4).equals(Buffer.from([0x1a, 0x45, 0xdf, 0xa3]))
         && video.subarray(0, 1024).includes(Buffer.from('webm'));
-    if (!mp4 && !webm) throw new ValidationError('file', null, '请上传浏览器可播放的 MP4 或 WebM 视频。');
-    const frame = await uploadHeader(poster, BACKGROUND_POSTER_MAX_SIZE);
-    if (frame[0] !== 0xff || frame[1] !== 0xd8 || frame[2] !== 0xff) {
-        throw new ValidationError('poster', null, '视频首帧无效，请重新选择视频。');
+    if (!webp) {
+        if (!mp4 && !webm) throw new ValidationError('file', null, prefix.endsWith('/profile-video')
+            ? '请上传浏览器可播放的 MP4、WebM 视频或 WebP 图片。' : '请上传浏览器可播放的 MP4 或 WebM 视频。');
+        const frame = await uploadHeader(poster, BACKGROUND_POSTER_MAX_SIZE);
+        if (frame[0] !== 0xff || frame[1] !== 0xd8 || frame[2] !== 0xff) {
+            throw new ValidationError('poster', null, '视频首帧无效，请重新选择视频。');
+        }
     }
     const stamp = `${Date.now()}-${randomUUID()}`;
     const videoPath = `${prefix}-${stamp}${extension}`;
-    const videoPosterPath = `${prefix}-poster-${stamp}.jpg`;
+    const videoPosterPath = webp ? '' : `${prefix}-poster-${stamp}.jpg`;
     try {
         await storage.put(videoPath, file.filepath, owner, { remoteOnly: true });
-        await storage.put(videoPosterPath, poster.filepath, owner, { remoteOnly: true });
+        if (videoPosterPath) await storage.put(videoPosterPath, poster.filepath, owner, { remoteOnly: true });
     } catch (error) {
-        await storage.del([videoPath, videoPosterPath], owner).catch(() => undefined);
+        await storage.del([videoPath, videoPosterPath].filter(Boolean), owner).catch(() => undefined);
         throw error;
     }
     return { videoPath, videoPosterPath, videoUpdatedAt: new Date().toISOString() };
@@ -83,7 +91,7 @@ export async function redirectBackgroundVideo(handler: any, path: string, versio
     handler.response.addHeader('Referrer-Policy', 'no-referrer');
     // Only the public homepage handlers opt into the immutable public copy.
     // An unavailable copy is queued and falls back to the original signed URL.
-    const publicCopy = publicHomepage && tryRedirectAsset(handler, { path, meta, decoration: 'home-video' });
+    const publicCopy = publicHomepage && type !== 'image/webp' && tryRedirectAsset(handler, { path, meta, decoration: 'home-video' });
     if (!publicCopy && !tryRedirectAsset(handler, { path, meta })) {
         handler.response.redirect = await assetStorage.signDownloadLink(meta.remoteAsset);
         handler.response.status = 302;

@@ -207,17 +207,51 @@ export function bindLoopBackground(root: HTMLElement, win = root.ownerDocument.d
   };
 }
 
-function validateVideo(file: File) {
-  if (!file.size || file.size > MAX_VIDEO_BYTES) throw new Error('请选择不超过 40 MB 的视频。');
+function validateBackgroundFile(file: File, allowWebP = false) {
+  if (!file.size || file.size > MAX_VIDEO_BYTES) {
+    throw new Error(allowWebP ? '请选择不超过 40 MB 的视频或 WebP 图片。' : '请选择不超过 40 MB 的视频。');
+  }
+  if (allowWebP && /\.webp$/i.test(file.name)) return 'webp';
   const quickTimeMp4 = /\.mp4$/i.test(file.name) && file.type === 'video/quicktime';
   if (!/\.(mp4|webm)$/i.test(file.name) || (file.type && !['video/mp4', 'video/webm'].includes(file.type) && !quickTimeMp4)) {
-    throw new Error('请选择 MP4 或 WebM 视频。');
+    throw new Error(allowWebP ? '请选择 MP4、WebM 视频或 WebP 图片。' : '请选择 MP4 或 WebM 视频。');
+  }
+  return 'video';
+}
+
+/** Decode for validation only. Re-encoding a WebP on a canvas would lose its animation. */
+async function checkWebP(file: File, win: MediaWindow, signal: AbortSignal) {
+  const image = win.document.createElement('img');
+  const source = win.URL.createObjectURL(file);
+  let cleanUp: (() => void) | undefined;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const failed = () => reject(new Error('无法读取这张 WebP 图片，请检查文件是否完整，或换一张图片。'));
+      const loaded = () => { if (image.naturalWidth && image.naturalHeight) resolve(); else failed(); };
+      const aborted = () => reject(new win.DOMException('已取消', 'AbortError'));
+      const timer = win.setTimeout(() => reject(new Error('读取 WebP 图片超时，请重新选择图片。')), 30000);
+      cleanUp = () => {
+        win.clearTimeout(timer);
+        signal.removeEventListener('abort', aborted);
+      };
+      signal.addEventListener('abort', aborted, { once: true });
+      image.onerror = failed;
+      if (!image.decode) image.onload = loaded;
+      image.src = source;
+      if (image.decode) void image.decode().then(loaded, failed);
+    });
+  } finally {
+    cleanUp?.();
+    image.onload = null;
+    image.onerror = null;
+    image.removeAttribute('src');
+    win.URL.revokeObjectURL(source);
   }
 }
 
 /** Decode the uploaded file locally; neither the original video nor its frames leave the browser until upload. */
 export async function captureBackgroundPoster(file: File, win: MediaWindow, signal?: AbortSignal): Promise<Blob> {
-  validateVideo(file);
+  validateBackgroundFile(file);
   if (signal?.aborted) throw new win.DOMException('已取消', 'AbortError');
   const video = win.document.createElement('video');
   const source = win.URL.createObjectURL(file);
@@ -276,6 +310,7 @@ export function bindBackgroundVideoUpload(
 ): BackgroundBinding {
   const input = form.querySelector<HTMLInputElement>('input[type="file"][name="file"]');
   if (!input) return { dispose() {} };
+  const allowWebP = form.hasAttribute('data-allow-webp');
   let status = form.querySelector<HTMLElement>('[data-video-upload-status]');
   if (!status) {
     status = form.ownerDocument.createElement('p');
@@ -313,28 +348,36 @@ export function bindBackgroundVideoUpload(
     event.preventDefault();
     if (request || disposed) return;
     if (otherEditsPending()) {
-      showStatus('上方徽章信息还有未保存的修改，请先保存，再上传视频。', true);
+      showStatus('上方徽章信息还有未保存的修改，请先保存，再上传背景。', true);
       return;
     }
     const file = input.files?.[0];
-    if (!file) { showStatus('请先选择一个视频。', true); input.focus(); return; }
+    if (!file) { showStatus(allowWebP ? '请先选择视频或 WebP 图片。' : '请先选择一个视频。', true); input.focus(); return; }
     const endpoint = httpUrl(form.action || win.location.href, win, true);
     if (!endpoint) { showStatus('上传地址无效，请刷新页面后重试。', true); return; }
-    try { validateVideo(file); } catch (error) { showStatus(error.message, true); return; }
+    let isWebP: boolean;
+    try { isWebP = validateBackgroundFile(file, allowWebP) === 'webp'; } catch (error) { showStatus(error.message, true); return; }
+    const media = isWebP ? 'WebP 图片' : '视频';
     const controller = new win.AbortController();
     request = controller;
     const data = new win.FormData(form);
-    data.set('file', file, file.name);
+    data.set('file', file);
     const submitter = event.submitter as HTMLButtonElement | null;
     if (submitter?.name) data.set(submitter.name, submitter.value);
     for (const control of controls) control.disabled = true;
     form.setAttribute('aria-busy', 'true');
-    showStatus('正在读取视频首帧…');
     try {
-      const poster = await (services.capture || captureBackgroundPoster)(file, win, controller.signal);
+      if (isWebP) {
+        showStatus('正在检查 WebP 图片…');
+        data.delete('poster');
+        await checkWebP(file, win, controller.signal);
+      } else {
+        showStatus('正在读取视频首帧…');
+        const poster = await (services.capture || captureBackgroundPoster)(file, win, controller.signal);
+        data.set('poster', poster, 'video-poster.jpg');
+      }
       if (disposed || controller.signal.aborted) return;
-      data.set('poster', poster, 'video-poster.jpg');
-      showStatus('正在上传视频与封面，请稍候…');
+      showStatus(isWebP ? '正在上传 WebP 图片，请稍候…' : '正在上传视频与封面，请稍候…');
       const response = await win.fetch(endpoint, {
         method: 'POST', credentials: 'same-origin', signal: controller.signal,
         headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' }, body: data,
@@ -345,20 +388,20 @@ export function bindBackgroundVideoUpload(
       const redirect = typeof result?.url === 'string' ? httpUrl(result.url, win, true) : null;
       const error = result?.error;
       if (response.status === 401 || (redirect && /\/login\/?$/.test(new URL(redirect).pathname))) {
-        throw new Error('请先登录，再上传视频。');
+        throw new Error(`请先登录，再上传${media}。`);
       }
       if (error?.name === 'CsrfTokenError') throw new Error('页面验证失败，请刷新编辑页后重试。');
-      if (error?.name === 'FileTooLargeError' || response.status === 413) throw new Error('上传文件过大，请选择较小的视频后重试。');
+      if (error?.name === 'FileTooLargeError' || response.status === 413) throw new Error(`上传文件过大，请选择较小的${media}后重试。`);
       if (error?.name === 'ValidationError') {
         const detail = error.params?.[2];
-        if (!detail && error.params?.[0] === 'backgroundVideo') throw new Error('背景视频刚刚被更新，请刷新页面后重试。');
-        throw new Error(typeof detail === 'string' && detail ? detail : '视频或封面未通过校验，请检查文件后重试。');
+        if (!detail && error.params?.[0] === 'backgroundVideo') throw new Error('背景刚刚被更新，请刷新页面后重试。');
+        throw new Error(typeof detail === 'string' && detail ? detail : `${isWebP ? media : '视频或封面'}未通过校验，请检查文件后重试。`);
       }
       if (error?.name === 'PermissionError' || error?.name === 'PrivilegeError') throw new Error('当前账号没有修改此背景的权限。');
       if (response.status === 403) throw new Error('服务器拒绝了本次上传。请检查当前账号的管理权限。');
-      if (!response.ok || error) throw new Error('视频上传失败，请稍后重试。');
-      if (result?.success !== true && result?.saved !== true) throw new Error('未收到视频保存成功的确认，请刷新页面核对。');
-      showStatus('视频已保存。');
+      if (!response.ok || error) throw new Error(`${media}上传失败，请稍后重试。`);
+      if (result?.success !== true && result?.saved !== true) throw new Error(`未收到${media}保存成功的确认，请刷新页面核对。`);
+      showStatus(`${media}已保存。`);
       (services.navigate || ((url) => win.location.assign(url)))(redirect || win.location.href);
     } catch (error) {
       if (!disposed && !controller.signal.aborted) showStatus(error.message || '上传失败，请重试。', true);

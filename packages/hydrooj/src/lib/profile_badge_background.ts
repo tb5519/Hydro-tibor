@@ -15,6 +15,12 @@ export function validProfileVideo(badge: any, badgeDomainId?: string, poster = f
     return isBackgroundVideoPath(prefix, poster ? badge.backgroundVideoPosterPath : badge.backgroundVideoPath, poster);
 }
 
+// WebP and video share the versioned background route, but only video has a player and poster.
+export function profileVideoKind(badge: any, badgeDomainId?: string) {
+    if (!validProfileVideo(badge, badgeDomainId)) return '';
+    return badge.backgroundVideoPath.endsWith('.webp') ? 'webp' : 'video';
+}
+
 export const profileBackgroundProjection = { badgeProfileBackgroundChoices: 1, badgeProfileBackgroundLegacy: 1 } as const;
 
 export function profileBackgroundChoice(account: any, badgeDomainId?: string): BackgroundSelection | undefined {

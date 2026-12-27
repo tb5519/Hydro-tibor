@@ -16,6 +16,22 @@ const stamp = '1791763200000-12345678-1234-4234-8234-123456789abc';
 const prefix = 'domain/class-a/home-video';
 const videoPath = `${prefix}-${stamp}.mp4`;
 const framePath = `${prefix}-poster-${stamp}.jpg`;
+const badgePrefix = 'domain/class-a/badge/12/profile-video';
+const webpPath = `${badgePrefix}-${stamp}.webp`;
+const lossy = Buffer.from('UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA', 'base64');
+const lossless = Buffer.from('UklGRh4AAABXRUJQVlA4TBEAAAAvAUAAAAfQsRL1sP+BiOh/AAA=', 'base64');
+function riffChunk(tag, ...parts) {
+    const payload = Buffer.concat(parts);
+    const header = Buffer.alloc(8);
+    header.write(tag);
+    header.writeUInt32LE(payload.length, 4);
+    return Buffer.concat([header, payload, Buffer.alloc(payload.length % 2)]);
+}
+const riff = (...chunks) => riffChunk('RIFF', Buffer.from('WEBP'), ...chunks);
+const extended = (flags, size = 1) => riffChunk('VP8X', Buffer.from([flags, 0, 0, 0, size - 1, 0, 0, size - 1, 0, 0]));
+const animation = riffChunk('ANIM', Buffer.alloc(6));
+const frame = (image = lossy, size = 1) => riffChunk('ANMF', Buffer.from([0, 0, 0, 0, 0, 0, size - 1, 0, 0, size - 1, 0, 0, 100, 0, 0, 0]), image.subarray(12));
+const animated = riff(extended(2, 2), animation, frame(lossless, 2), frame());
 function load(relative, dependencies = {}) {
     const module = { exports: {} };
     vm.runInNewContext(transformSync(fs.readFileSync(path.join(root, relative), 'utf8'), { loader: 'ts', format: 'cjs' }).code, {
@@ -27,6 +43,7 @@ function load(relative, dependencies = {}) {
 }
 const paths = load('packages/hydrooj/src/lib/background_video_path.ts');
 const quickTime = load('packages/hydrooj/src/lib/quicktime_background.ts', { 'fs/promises': require('node:fs/promises') });
+const webp = load('packages/hydrooj/src/lib/webp_background.ts');
 function fixture(t, options = {}) {
     const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'hydro-background-video-'));
     t.after(() => fs.rmSync(temporary, { recursive: true, force: true }));
@@ -67,6 +84,7 @@ function fixture(t, options = {}) {
         '../error': { ValidationError, NotFoundError }, '../model/storage': { __esModule: true, default: storage },
         './background_video_path': paths,
         './quicktime_background': quickTime,
+        './webp_background': webp,
         './asset_storage': { __esModule: true, default: assetStorage },
         './asset_delivery': { tryRedirectAsset: (handler, source) => {
             calls.delivery.push(source);
@@ -88,6 +106,20 @@ function fixture(t, options = {}) {
 }
 
 describe('generated background media paths', () => {
+    it('admits WebP exclusively as a badge background, never a poster or a homepage video', () => {
+        for (const target of ['badge/1/profile-video', badgePrefix]) {
+            const name = `${target}-${stamp}.webp`;
+            assert.equal(paths.backgroundVideoMediaType(name), 'image/webp');
+            assert.equal(paths.isBackgroundVideoPath(target, name), true);
+            assert.equal(paths.isBackgroundVideoPath(target, name, true), false);
+            assert.equal(paths.backgroundVideoMediaType(`${target}-poster-${stamp}.webp`), '');
+        }
+        assert.equal(paths.isBackgroundVideoPath('badge/12/profile-video', webpPath), false);
+        for (const name of [`${prefix}-${stamp}.webp`, `${badgePrefix}-old.webp`, `${webpPath}?foo`, `${webpPath}/more`,
+            `badge/../profile-video-${stamp}.webp`, `badge/abc/profile-video-${stamp}.webp`]) {
+            assert.equal(paths.backgroundVideoMediaType(name), '');
+        }
+    });
     it('recognizes only generated domain home and numeric badge namespaces', () => {
         for (const target of ['domain/课堂 A/home-video', 'badge/1/profile-video', 'domain/class-a/badge/12/profile-video']) {
             assert.equal(paths.isBackgroundVideoPrefix(target), true);
@@ -113,6 +145,55 @@ describe('generated background media paths', () => {
 });
 
 describe('object-storage-only background upload', () => {
+    it('keeps still and animated WebP byte-for-byte in a single versioned remote object without a poster', async (t) => {
+        const f = fixture(t);
+        const transparent = riff(extended(0x10), riffChunk('ALPH', Buffer.from([0, 127])), lossy.subarray(12));
+        const long = riff(extended(2), animation, ...Array.from({ length: 1400 }, () => frame()));
+        for (const [i, data] of [lossy, lossless, transparent, animated, long].entries()) {
+            const target = i % 2 ? 'badge/13/profile-video' : badgePrefix;
+            const file = f.file(`image-${i}.WEBP`, data);
+            const result = await f.helper.storeBackgroundVideo(file, i === 0 ? f.file('ignored.jpg', f.jpeg) : undefined, 20, target);
+            assert.equal(result.videoPosterPath, '');
+            assert.equal(paths.isBackgroundVideoPath(target, result.videoPath), true);
+            assert.equal(paths.backgroundVideoMediaType(result.videoPath), 'image/webp');
+            assert.ok(Number.isFinite(Date.parse(result.videoUpdatedAt)));
+            assert.equal(f.calls.put.length, i + 1);
+            const [name, source, uid, options] = f.calls.put[i];
+            assert.equal(name, result.videoPath);
+            assert.equal(source, file.filepath);
+            assert.deepEqual(fs.readFileSync(source), data);
+            assert.equal(uid, 20);
+            assert.equal(options.remoteOnly, true);
+        }
+    });
+    it('rejects fake, malformed, truncated and oversized WebP and never accepts WebP on home pages', async (t) => {
+        const f = fixture(t);
+        const altered = (data, offset, byte) => { const copy = Buffer.from(data); copy[offset] = byte; return copy; };
+        for (const data of [
+            f.mp4, f.jpeg, Buffer.from('RIFF0000WEBPxxxx'), riff(), riff(riffChunk('VP8 ', Buffer.alloc(20))),
+            altered(lossless, 20, 0), altered(lossless, 37, 1), altered(lossy, 23, 0), altered(lossy, 16, 0xff),
+            altered(lossless, 24, 0xe0), riff(extended(0, 2), lossy.subarray(12)), riff(extended(2), animation),
+            riff(extended(2), frame()), riff(extended(2), animation, frame(lossless, 2)),
+            riff(extended(2, 2), animation, frame(lossy, 2)), riff(extended(2), animation, frame(), frame(extended(0))),
+            riff(extended(2), animation, frame(), altered(frame(), 28, 0xff)), animated.subarray(0, -2),
+            riff(extended(2), animation, ...Array.from({ length: 100 }, () => frame()), altered(frame(), 35, 0)),
+            Buffer.concat([animated, Buffer.from('<html>')]),
+        ]) await assert.rejects(f.helper.storeBackgroundVideo(f.file('invalid.webp', data), undefined, 20, badgePrefix), ValidationError);
+        const file = f.file('image.webp', animated);
+        await assert.rejects(f.helper.storeBackgroundVideo(file, f.file('poster.jpg', f.jpeg), 20, prefix), ValidationError);
+        fs.truncateSync(file.filepath, paths.BACKGROUND_VIDEO_MAX_SIZE + 1);
+        file.size = 1;
+        await assert.rejects(f.helper.storeBackgroundVideo(file, undefined, 20, badgePrefix), ValidationError);
+        assert.equal(f.calls.put.length, 0);
+    });
+    it('cleans only the generated WebP on a write failure or replacement', async (t) => {
+        const f = fixture(t, { failPutAt: 1 });
+        await assert.rejects(f.helper.storeBackgroundVideo(f.file('image.webp', animated), undefined, 20, badgePrefix), /OSS write failed/);
+        assert.deepEqual(Array.from(f.calls.del[0][0]), [f.calls.put[0][0]]);
+        assert.equal(f.calls.del[0][1], 20);
+        await f.helper.deleteBackgroundVideo([webpPath, '', `${prefix}-${stamp}.webp`], 20);
+        assert.deepEqual(Array.from(f.calls.del[1][0]), [webpPath]);
+    });
     it('recognizes Apple H.264 exports by their track, even when movie metadata follows the media bytes', async (t) => {
         const f = fixture(t);
         const u32 = (number) => { const buffer = Buffer.alloc(4); buffer.writeUInt32BE(number); return buffer; };
@@ -223,6 +304,23 @@ describe('object-storage-only background upload', () => {
 });
 
 describe('background remote delivery', () => {
+    it('signs WebP larger than a JPEG poster privately, with the current version and matching metadata only', async (t) => {
+        const size = paths.BACKGROUND_VIDEO_MAX_SIZE;
+        const meta = { 'Content-Type': 'image/webp', size, remoteAsset: { size, contentType: 'image/webp' } };
+        const f = fixture(t, { meta, publicCopy: true, queryVersion: 'current' });
+        await f.helper.redirectBackgroundVideo(f.handler, webpPath, 'current', true);
+        assert.equal(f.handler.response.headers['Cache-Control'], 'private, max-age=300');
+        assert.equal(f.calls.delivery.length, 1);
+        assert.equal(f.calls.delivery[0].decoration, undefined);
+        assert.deepEqual(f.calls.signed, [meta.remoteAsset]);
+        assert.equal(f.calls.get.length, 0);
+        for (const bad of [{ ...meta, 'Content-Type': 'video/mp4' }, { ...meta, remoteAsset: { ...meta.remoteAsset, contentType: 'image/jpeg' } },
+            { ...meta, size: size + 1, remoteAsset: { size: size + 1, contentType: 'image/webp' } }]) {
+            const g = fixture(t, { meta: bad });
+            await assert.rejects(g.helper.redirectBackgroundVideo(g.handler, webpPath), NotFoundError);
+            assert.equal(g.calls.signed.length, 0);
+        }
+    });
     it('long-caches only a verified public homepage copy with the exact current version', async (t) => {
         const f = fixture(t, { publicCopy: true, queryVersion: 'current' });
         await f.helper.redirectBackgroundVideo(f.handler, videoPath, 'current', true);
@@ -332,7 +430,7 @@ describe('background remote delivery', () => {
     });
 });
 
-it('the real CDN signer accepts verified MP4/WebM objects and never mirrors local video', async (t) => {
+it('the real CDN signer accepts verified badge WebP and MP4/WebM objects and never mirrors local video', async (t) => {
     const dependencies = Object.fromEntries(['crypto', 'fs', 'os', 'path', '@aws-sdk/client-s3'].map((name) => [name, appRequire(name)]));
     dependencies['./media_cache'] = load('packages/hydrooj/src/lib/media_cache.ts', {
         crypto: require('crypto'), path: require('path'), stream: require('stream'),
@@ -346,6 +444,14 @@ it('the real CDN signer accepts verified MP4/WebM objects and never mirrors loca
         endpoint: 'https://s3.oss-cn-wulanchabu.aliyuncs.com', accessKeyId: 'fixture-id', secretAccessKey: 'fixture-secret' }));
     let networkCalls = 0;
     const delivery = new AssetDelivery({ configPath, publicRoot: temporary, client: () => ({ send: async () => { networkCalls++; throw Error('No upload allowed'); } }) });
+    const webpHandler = { response: { addHeader: () => {} } };
+    const size = paths.BACKGROUND_VIDEO_MAX_SIZE;
+    const remoteAsset = { key: `media/v1/${'a'.repeat(64)}.webp`, sha256: 'b'.repeat(64), size, contentType: 'image/webp',
+        bucket: 'test-media', region: 'cn-wulanchabu' };
+    assert.equal(delivery.tryRedirectAsset(webpHandler, { path: webpPath, meta: {
+        etag: 'fixture-revision', size, 'Content-Type': 'image/webp', remoteAsset,
+    } }), true);
+    assert.equal(new URL(webpHandler.response.redirect).pathname, `/${remoteAsset.key}`);
     for (const extension of ['mp4', 'webm']) {
         const contentType = `video/${extension}`;
         const source = { path: `${prefix}-${stamp}.${extension}`, meta: { etag: 'fixture-revision', size: 1024, 'Content-Type': contentType,

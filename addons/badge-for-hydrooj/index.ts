@@ -384,6 +384,7 @@ export class BadgeEditHandler extends Handler {
                 iconUrl: getBadgeIconUrl(this.domain._id, badge),
                 backgroundImage: getBadgeBackgroundImageUrl(this, badge),
                 backgroundVideo: getBadgeBackgroundVideoUrl(this, badge),
+                backgroundVideoIsWebp: badge.backgroundVideoPath?.endsWith('.webp'),
                 backgroundVideoPoster: getBadgeBackgroundVideoUrl(this, badge, true),
                 acImage: getBadgeAcImageUrl(this, badge),
                 themeSound: getBadgeThemeSoundUrl(this, badge),
@@ -546,14 +547,17 @@ export class BadgeEditHandler extends Handler {
                 _id: id,
                 ...(domainId ? { domainId } : { domainId: { $exists: false } }),
                 backgroundVideoPath: badge.backgroundVideoPath || { $exists: false },
-            }, { $set: {
-                backgroundVideoPath: media.videoPath,
-                backgroundVideoPosterPath: media.videoPosterPath,
-                backgroundVideoUpdatedAt: media.videoUpdatedAt,
-            } });
+            }, {
+                $set: {
+                    backgroundVideoPath: media.videoPath,
+                    backgroundVideoUpdatedAt: media.videoUpdatedAt,
+                    ...(media.videoPosterPath && { backgroundVideoPosterPath: media.videoPosterPath }),
+                },
+                ...(!media.videoPosterPath && { $unset: { backgroundVideoPosterPath: '' } }),
+            });
             if (!result.matchedCount) throw new ValidationError('backgroundVideo');
         } catch (error) {
-            await deleteBackgroundVideo([media.videoPath, media.videoPosterPath], this.user._id).catch(() => {});
+            await deleteBackgroundVideo([media.videoPath, media.videoPosterPath].filter(Boolean), this.user._id).catch(() => {});
             throw error;
         }
         await deleteBackgroundVideo(

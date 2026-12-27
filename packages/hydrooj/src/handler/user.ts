@@ -21,7 +21,7 @@ import { contestVisibilityQuery } from '../lib/contest_access';
 import { getDefaultDomainLoginRedirect } from '../lib/login_domain';
 import { sendMail } from '../lib/mail';
 import {
-    profileBackgroundChoice, profileBackgroundProjection, profileBackgroundScopeKey, selectProfileBackground, validProfileVideo,
+    profileBackgroundChoice, profileBackgroundProjection, profileBackgroundScopeKey, profileVideoKind, selectProfileBackground, validProfileVideo,
 } from '../lib/profile_badge_background';
 import { getProfileStatistics } from '../lib/profile_statistics';
 import { getUserAvatarEffects, parseAvatarEffectUids } from '../lib/user_avatar_effects';
@@ -48,6 +48,17 @@ function normalizeBadgeColor(color: string, fallback: string) {
     return value.startsWith('#') ? value : `#${value}`;
 }
 
+function getProfileVideoUrls(badge: any, currentDomainId: string, badgeDomainId?: string) {
+    const kind = profileVideoKind(badge, badgeDomainId);
+    const route = `/d/${encodeURIComponent(currentDomainId)}/badge/${badge._id}/background-video`;
+    const query = `?v=${encodeURIComponent(badge.backgroundVideoUpdatedAt || '')}`;
+    return {
+        backgroundVideo: kind ? route + query : '',
+        backgroundVideoIsWebp: kind === 'webp',
+        backgroundVideoPoster: kind === 'video' && validProfileVideo(badge, badgeDomainId, true) ? `${route}-poster${query}` : '',
+    };
+}
+
 async function getOwnedProfileBadges(ctx: Context, uid: number, currentDomainId: string, badgeDomainId?: string) {
     const scope = badgeDomainId ? { domainId: badgeDomainId } : { domainId: { $exists: false } };
     const rows = await ctx.db.collection('userBadge').find({ owner: uid, ...scope }).project({ badgeId: 1, getAt: 1 }).toArray();
@@ -71,14 +82,7 @@ async function getOwnedProfileBadges(ctx: Context, uid: number, currentDomainId:
             ? `/d/${encodeURIComponent(currentDomainId)}/badge/${badge._id}/background`
             + `?v=${encodeURIComponent(badge.backgroundImageUpdatedAt || '')}`
             : '',
-        backgroundVideo: validProfileVideo(badge, badgeDomainId)
-            ? `/d/${encodeURIComponent(currentDomainId)}/badge/${badge._id}/background-video`
-            + `?v=${encodeURIComponent(badge.backgroundVideoUpdatedAt || '')}`
-            : '',
-        backgroundVideoPoster: validProfileVideo(badge, badgeDomainId, true)
-            ? `/d/${encodeURIComponent(currentDomainId)}/badge/${badge._id}/background-video-poster`
-            + `?v=${encodeURIComponent(badge.backgroundVideoUpdatedAt || '')}`
-            : '',
+        ...getProfileVideoUrls(badge, currentDomainId, badgeDomainId),
         acImage: badge.acImagePath
             ? `/d/${encodeURIComponent(currentDomainId)}/badge/${badge._id}/ac-image?v=${encodeURIComponent(badge.acImageUpdatedAt || '')}`
             : '',
@@ -94,6 +98,7 @@ function getBadgeProfileBackground(owned: Awaited<ReturnType<typeof getOwnedProf
             name: badge.displayName,
             image: badge.backgroundImage,
             video: badge.backgroundVideo,
+            ...(badge.backgroundVideoIsWebp && { videoIsWebp: true }),
             videoPoster: badge.backgroundVideoPoster,
             backgroundColor: badge.backgroundColor,
             getAt: badge.getAt,
@@ -103,6 +108,7 @@ function getBadgeProfileBackground(owned: Awaited<ReturnType<typeof getOwnedProf
         selectedId: selectedTheme?.id || 0,
         image: selectedTheme?.image || '',
         video: selectedTheme?.video || '',
+        ...(selectedTheme?.videoIsWebp && { videoIsWebp: true }),
         videoPoster: selectedTheme?.videoPoster || '',
         placeholderColor: selectedTheme?.backgroundColor || '#17233a',
         currentTheme: selectedTheme || null,
