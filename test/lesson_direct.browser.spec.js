@@ -14,7 +14,7 @@ const script = buildSync({
     bundle: true, write: false, format: 'iife', globalName: 'Direct',
 }).outputFiles[0].text;
 
-async function startPeer(teacher) {
+async function startPeer({ teacher, redundantAudio, playAudio }) {
     const canvas = document.createElement('canvas');
     canvas.width = 320; canvas.height = 180;
     const ctx = canvas.getContext('2d');
@@ -37,7 +37,7 @@ async function startPeer(teacher) {
     const oscillator = audio.createOscillator();
     const output = audio.createMediaStreamDestination(); oscillator.connect(output); oscillator.start();
     const video = document.querySelector('video');
-    const remoteAudio = window.exerciseVoiceBeforeCamera ? document.createElement('audio') : null;
+    const remoteAudio = playAudio ? document.createElement('audio') : null;
     if (remoteAudio) document.body.append(remoteAudio);
     window.diagnostics = { fallback: [], quality: [], states: [], audio: null, voiceFeedback: 0 };
     window.testCamera = camera;
@@ -57,7 +57,7 @@ async function startPeer(teacher) {
         .getParameters().encodings[0].maxBitrate ?? null;
     window.engine = Direct.createLessonDirect({
         teacher, iceServers: [], diagnostics: true, pathDiagnostics: true, setupCheckDiagnostics: true,
-        voiceProtection: true, cameraLossRelief: true, checkVoiceUplink: true,
+        voiceProtection: true, cameraLossRelief: true, checkVoiceUplink: true, redundantAudio,
         send(signal) {
             window.attempt = signal.attempt; window.remoteId = signal.targetStreamId;
             if (diagnostics.cameraLoss && signal.cameraLossRelief) diagnostics.cameraLoss.push('requested-camera-relief');
@@ -93,6 +93,8 @@ async function startPeer(teacher) {
     await engine.setAudio(output.stream.getAudioTracks()[0]);
 }
 
+const trialPackets = 320;
+
 // Route this isolated pair's two UDP candidates through one socket on the test host.
 // This drops actual encrypted media datagrams without changing either browser's stats.
 async function lossyPath(t, mode) {
@@ -106,6 +108,8 @@ async function lossyPath(t, mode) {
     let dropped = 0;
     let firstCameraTimestamp;
     let teacherAudioPackets = 0;
+    const wire = { opus: 0, red: 0 };
+    const opusTypes = new Map();
     let audioTypes = new Set();
     let videoTypes = new Set();
     let retransmissionTypes = new Set();
@@ -124,7 +128,14 @@ async function lossyPath(t, mode) {
             const inCameraBurst = video && ((bytes.readUInt32BE(4) - firstCameraTimestamp) >>> 0) % 45000 < 13500;
             const teacherAudio = role === 0 && bytes[0] >> 6 === 2 && !(bytes[1] >= 192 && bytes[1] <= 223)
                 && audioTypes.has(payloadType);
-            const drop = mode === 'audio-only' ? teacherAudio && (++teacherAudioPackets % 10 < 2)
+            // Stats may identify the inner Opus codec even when the sender uses RED on the wire.
+            if (mode === 'opus-compare' && teacherAudio && teacherAudioPackets < trialPackets) {
+                const format = opusTypes.get(payloadType);
+                if (format) wire[format]++;
+                teacherAudioPackets++;
+            }
+            const drop = mode === 'opus-compare' ? teacherAudio && teacherAudioPackets % 8 === 4
+                : mode === 'audio-only' ? teacherAudio && (++teacherAudioPackets % 10 < 2)
                 : mode === 'camera-only' ? video && (retransmissionTypes.has(payloadType) || inCameraBurst)
                 : mode === 'one-way' ? role === 0 && congested && (received * 73) % 100 < 35
                 : (received * 73) % 100 < 72;
@@ -135,9 +146,14 @@ async function lossyPath(t, mode) {
     return {
         rewrite(role, message) {
             if (message.kind === 'offer' || message.kind === 'answer') {
-                if (mode === 'audio-only' && role === 0) {
+                if ((mode === 'audio-only' || mode === 'opus-compare') && role === 0) {
                     const audio = message.sdp.split(/(?=^m=)/m).find(section => section.startsWith('m=audio '));
-                    if (audio) audioTypes = new Set(audio.split(/\r?\n/, 1)[0].split(/\s+/).slice(3).map(Number));
+                    if (audio) {
+                        audioTypes = new Set(audio.split(/\r?\n/, 1)[0].split(/\s+/).slice(3).map(Number));
+                        for (const [, id, format] of audio.matchAll(/^a=rtpmap:(\d+) (opus|red)\/48000\/2/gim)) {
+                            opusTypes.set(Number(id), format.toLowerCase());
+                        }
+                    }
                 }
                 if (mode === 'camera-only' && role === 0) {
                     const media = message.sdp.split(/(?=^m=)/m).find(section => section.startsWith('m=video '));
@@ -162,6 +178,8 @@ async function lossyPath(t, mode) {
         impair() { assert(received > 0, 'the test link must actually carry media'); impairedSince = Date.now(); },
         restore() { impairedSince = undefined; },
         get dropped() { return dropped; },
+        get audioPackets() { return teacherAudioPackets; },
+        wire,
     };
 }
 
@@ -243,7 +261,63 @@ async function verifyCameraLoss(t, link, pages) {
     t.diagnostic('The encoder restored its original budget on a healthy link. Real one-way camera loss then capped only the impaired sender before sustained loss triggered video fallback.');
 }
 
-async function paired(t, withWebKit, lossMode) {
+async function verifyAudioExchange(t, pages) {
+    const formats = await Promise.all(pages.map(async page => {
+        await page.waitForFunction(async () => {
+            const rows = [...(await classPeer.getStats()).values()].filter(row => row.kind === 'audio');
+            return rows.some(row => row.type === 'inbound-rtp' && row.packetsReceived > 10 && row.totalAudioEnergy > 0)
+                && rows.some(row => row.type === 'outbound-rtp' && row.packetsSent > 10);
+        }, null, { timeout: 8000 });
+        const sdp = await page.evaluate(() => classPeer.localDescription.sdp);
+        const audio = sdp.split(/(?=^m=)/m).find(section => section.startsWith('m=audio '));
+        const first = audio.split(/\r?\n/, 1)[0].split(/\s+/)[3];
+        const opus = audio.match(/^a=rtpmap:(\d+) opus\/48000\/2/im)?.[1];
+        const red = audio.match(/^a=rtpmap:(\d+) red\/48000\/2/im)?.[1];
+        assert(opus && (first === opus || first === red), 'both peers retain an interoperable Opus codec');
+        if (first === red) assert(audio.includes('a=fmtp:' + red + ' ' + opus + '/' + opus), 'RED carries Opus');
+        return first === red ? 'red' : 'opus';
+    }));
+    t.diagnostic('Negotiated audio preferences (teacher, student) with real two-way audio: ' + formats.join(', '));
+}
+
+async function measureAudioLoss(t, pages, link, redundantAudio) {
+    const snapshot = () => Promise.all(pages.map(page => page.evaluate(async () => {
+        const audio = [...(await classPeer.getStats()).values()].filter(row => row.kind === 'audio');
+        const inbound = audio.find(row => row.type === 'inbound-rtp');
+        const outbound = audio.find(row => row.type === 'outbound-rtp');
+        return {
+            lost: inbound.packetsLost, received: inbound.packetsReceived, samples: inbound.totalSamplesReceived,
+            concealed: inbound.concealedSamples, silent: inbound.silentConcealedSamples, energy: inbound.totalAudioEnergy,
+            bytes: outbound.bytesSent, timestamp: outbound.timestamp, fallback: diagnostics.fallback.map(f => f.trigger),
+        };
+    })));
+    const [sender, receiver] = await snapshot();
+    link.impair();
+    const deadline = Date.now() + 12000;
+    while (link.audioPackets < trialPackets && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 40));
+    link.restore();
+    await new Promise(resolve => setTimeout(resolve, 200)); // Let the jitter buffer play the final dropped packet.
+    const [teacher, student] = await snapshot();
+    const samples = student.samples - receiver.samples;
+    const concealed = student.concealed - receiver.concealed;
+    const silent = student.silent - receiver.silent;
+    const result = {
+        wire: link.wire, dropped: link.dropped, lost: student.lost - receiver.lost,
+        received: student.received - receiver.received, reverseReceived: teacher.received - sender.received,
+        samples, concealed, silent, concealedPct: 100 * (concealed - silent) / samples,
+        sendKbps: Math.round(8 * (teacher.bytes - sender.bytes) / (teacher.timestamp - sender.timestamp)),
+        receiverFallback: student.fallback,
+    };
+    t.diagnostic('Teacher to learner, one audio packet dropped in eight: ' + JSON.stringify(result));
+    assert.equal(link.dropped, trialPackets / 8);
+    assert.equal(link.wire[redundantAudio ? 'red' : 'opus'], trialPackets);
+    assert(result.received >= trialPackets * 0.8 && result.reverseReceived >= trialPackets * 0.8);
+    assert(student.energy > receiver.energy && teacher.energy > sender.energy && samples > 0);
+    assert(result.lost >= link.dropped - 1 && result.sendKbps > 0);
+    return result;
+}
+
+async function paired(t, withWebKit, lossMode, redundantAudio = false) {
     const missingIce = ['initial-ice', 'unreachable'].includes(lossMode)
         ? dropInitialIce(lossMode === 'unreachable' ? Infinity : undefined) : null;
     const link = lossMode && !missingIce ? await lossyPath(t, lossMode) : null;
@@ -282,10 +356,9 @@ async function paired(t, withWebKit, lossMode) {
         });
         await page.goto(url);
         if (lossMode === 'camera-only') await page.evaluate(() => { window.exerciseCameraLoss = true; });
-        if (lossMode === 'audio-only') await page.evaluate(() => { window.exerciseVoiceBeforeCamera = true; });
-        await page.evaluate(teacher => {
-            document.querySelector('button').onclick = () => { window.started = window.startTestPeer(teacher); };
-        }, i === 0);
+        await page.evaluate(options => {
+            document.querySelector('button').onclick = () => { window.started = window.startTestPeer(options); };
+        }, { teacher: i === 0, redundantAudio, playAudio: redundantAudio || ['opus-compare', 'audio-only'].includes(lossMode) });
         await page.addScriptTag({ content: 'window.startTestPeer = ' + startPeer.toString() });
         await page.getByRole('button').click();
         await page.evaluate(() => window.started);
@@ -317,8 +390,15 @@ async function paired(t, withWebKit, lossMode) {
     }));
     t.diagnostic('Outbound audio kbps / local measured RTT ms (teacher, student): '
         + endpointSamples.map(s => s.audioSendKbps + '/' + s.rttMs).join(', '));
+    if (redundantAudio || lossMode === 'opus-compare') await verifyAudioExchange(t, pages);
     if (link) {
         await Promise.all(pages.map(page => page.waitForFunction(() => diagnostics.states.includes('connected'))));
+        if (lossMode === 'opus-compare') {
+            const result = await measureAudioLoss(t, pages, link, redundantAudio);
+            assert.deepEqual(errors, []);
+            await Promise.all(pages.map(page => page.evaluate(() => engine.dispose())));
+            return result;
+        }
         if (lossMode === 'camera-only' || lossMode === 'audio-only') {
             if (lossMode === 'audio-only') await verifyVoiceBeforeCamera(t, link, pages);
             else await verifyCameraLoss(t, link, pages);
@@ -366,6 +446,7 @@ async function paired(t, withWebKit, lossMode) {
     await pages[0].evaluate(id => engine.setPeer(id), ids[1]);
     await Promise.all(pages.map(page => page.waitForFunction(() => playback() && diagnostics.states.filter(s => s === 'connected').length >= 2)))
         .catch(async () => assert.fail(JSON.stringify(await peerState())));
+    if (redundantAudio) await verifyAudioExchange(t, pages);
     for (const page of pages) {
         assert.deepEqual(await page.evaluate(() => diagnostics.fallback), []);
         await page.evaluate(() => engine.dispose());
@@ -379,14 +460,22 @@ async function paired(t, withWebKit, lossMode) {
     assert.deepEqual(errors, []);
 }
 
-it('both classroom roles decode the opposite camera and receive audio after reconnecting with fresh owners', t => paired(t, false));
+it('both classroom roles decode the opposite camera and receive audio after reconnecting with fresh owners',
+    t => paired(t, false, undefined, true));
 it('both calls still exchange media when the initial ICE candidates are lost on join and rejoin',
     t => paired(t, process.env.LESSON_MAC_BROWSERS === '1', 'initial-ice'));
 if (process.env.LESSON_MAC_BROWSERS === '1') {
-    it('a Mac WebKit learner exchanges audio and video with Chromium across a signaling reconnect', t => paired(t, true));
+    it('a Mac WebKit learner exchanges audio and video with Chromium across a signaling reconnect',
+        t => paired(t, true, undefined, true));
 }
 
 if (process.env.LESSON_RTC_PACKET_LOSS === '1') {
+    it('Opus RED reduces learner concealment under identical 12.5% one-way audio loss', async t => {
+        const ordinary = await paired(t, false, 'opus-compare', false);
+        const redundant = await paired(t, false, 'opus-compare', true);
+        assert(ordinary.concealedPct > 0 && redundant.concealedPct < ordinary.concealedPct * 0.5,
+            'RED should at least halve the share of non-silent concealed samples');
+    });
     it('one-way voice damage protects the teacher camera when it opens after receiver feedback',
         t => paired(t, false, 'audio-only'));
     it('one-way camera packet loss reduces only its sender budget, restores it, and preserves the severe fallback',

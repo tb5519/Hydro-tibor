@@ -32,6 +32,28 @@ export function createRtpBitrateMeter() {
   };
 }
 
+// Report what the receiver actually decoded, never the SDP preference or the browser's codec id.
+export function receivedAudioCodec(report: RTCStatsReport, previous: ReadonlyMap<string, RTCInboundRtpStreamStats>): 'red' | 'opus' | undefined {
+  try {
+    const receivers: RTCInboundRtpStreamStats[] = [];
+    report.forEach(row => {
+      if (row.type === 'inbound-rtp' && !row.isRemote && (row.kind || row.mediaType) === 'audio') receivers.push(row);
+    });
+    // Browsers may retain idle SSRCs after changing microphones. During a complete stall
+    // there is no packet delta, so use the reported codec only for an unambiguous receiver.
+    const active = receivers.filter(row => {
+      const last = previous.get(row.id);
+      return last && last.ssrc === row.ssrc && row.packetsReceived > last.packetsReceived;
+    });
+    const rows = active.length ? active : receivers;
+    if (rows.length !== 1 || !rows[0].codecId) return undefined;
+    const codec = report.get(rows[0].codecId);
+    if (codec?.type !== 'codec' || typeof codec.mimeType !== 'string') return undefined;
+    const mime = codec.mimeType.toLowerCase();
+    return mime === 'audio/red' ? 'red' : mime === 'audio/opus' ? 'opus' : undefined;
+  } catch { return undefined; } // Optional diagnostics must never interrupt a handoff.
+}
+
 // max-bundle carries classroom audio and camera on the same ICE path. Only use the
 // selected pair or an unambiguous nominated pair when an older browser omits its ID.
 function selectedPath(report: RTCStatsReport): RTCIceCandidatePairStats | undefined {
@@ -79,25 +101,37 @@ function candidateScope(sdp = '') {
   return 'none';
 }
 
-interface SetupChecks { atMs: number; measured: number; sent: number; answered: number }
-const setupChecks = new WeakMap<RTCPeerConnection, SetupChecks | null>();
+interface SetupChecks { atMs: number; measured: number; sent: number; answered: number; received?: number }
+const setupChecks = new WeakMap<RTCPeerConnection, { phase: number; sample?: SetupChecks }>();
 
-// A single sample late in a slow handshake. The fallback timer never waits for getStats().
-export async function sampleSetupChecks(connection: RTCPeerConnection, elapsedMs: number) {
-  if (elapsedMs < 8000 || elapsedMs >= 12000 || setupChecks.has(connection)
-    || !connection.localDescription || !connection.remoteDescription) return;
-  setupChecks.set(connection, null);
+// An early read covers browsers whose final read doesn't finish before the fallback deadline.
+export async function sampleSetupChecks(connection: RTCPeerConnection, elapsedMs: number, includeIncoming = false) {
+  if (!Number.isFinite(elapsedMs) || elapsedMs < 8000 || elapsedMs >= 12000 || !connection.localDescription || !connection.remoteDescription) return;
+  const phase = elapsedMs >= 11000 ? 2 : 1;
+  const readings = setupChecks.get(connection) ?? { phase: 0 };
+  if (readings.phase >= phase) return;
+  readings.phase = phase;
+  setupChecks.set(connection, readings);
   try {
     const report = await connection.getStats();
     const counts: SetupChecks = { atMs: Math.round(elapsedMs), measured: 0, sent: 0, answered: 0 };
+    let received = includeIncoming ? 0 : undefined;
     report.forEach(row => {
       if (row.type !== 'candidate-pair' || !Number.isSafeInteger(row.requestsSent) || row.requestsSent < 0
         || !Number.isSafeInteger(row.responsesReceived) || row.responsesReceived < 0) return;
       counts.measured++;
       if (row.requestsSent > 0) counts.sent++;
       if (row.responsesReceived > 0) counts.answered++;
+      // An omitted counter on even one measured pair makes the incoming total unknown.
+      if (received !== undefined) {
+        received = Number.isSafeInteger(row.requestsReceived) && row.requestsReceived >= 0
+          ? received + Number(row.requestsReceived > 0) : undefined;
+      }
     });
-    if (counts.measured && counts.measured <= 65535) setupChecks.set(connection, counts);
+    if (received !== undefined) counts.received = received;
+    if (counts.measured && counts.measured <= 65535 && (!readings.sample || counts.atMs > readings.sample.atMs)) {
+      readings.sample = counts;
+    }
   } catch { /* Some browsers cannot report pair statistics before connecting. */ }
 }
 
@@ -109,7 +143,7 @@ export function directSetupSnapshot(connection: RTCPeerConnection, offerer: bool
   else if (!local) stage = 'making-answer';
   else if (connection.iceConnectionState === 'connected' || connection.iceConnectionState === 'completed') stage = 'securing-path';
   else stage = 'checking-path';
-  const checks = setupChecks.get(connection);
+  const checks = setupChecks.get(connection)?.sample;
   return { stage, localCandidates: candidateScope(local?.sdp), remoteCandidates: candidateScope(remote?.sdp), ...(checks && { checks }),
     elapsedMs: Math.min(86400000, Math.max(0, Math.round(elapsedMs))) };
 }

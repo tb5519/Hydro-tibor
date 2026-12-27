@@ -497,3 +497,33 @@ test('poor Tencent uplink or downlink gives the independent direct desktop a cha
     assert.equal(pressure, 2);
     await rtc.dispose();
 });
+
+test('slow AV and HD setup share just the SDK import and retry a failed download before real entry', async () => {
+    const { code: dynamic } = esbuild.transformSync(fs.readFileSync(path.join(dir, 'trtc.ts'), 'utf8'), {
+        loader: 'ts', format: 'cjs', supported: { 'dynamic-import': false },
+    });
+    const { clients, sdk } = fakeSdk();
+    let downloads = 0;
+    const mod = { exports: {} };
+    vm.runInNewContext(dynamic, {
+        module: mod, exports: mod.exports, setTimeout, clearTimeout, Date,
+        require(name) {
+            assert.match(name, /trtc-sdk-v5/);
+            if (++downloads === 1) throw Error('offline');
+            return sdk;
+        },
+    });
+    const { prepareLessonTrtc, createLessonTrtc: factory } = mod.exports;
+    assert.equal(downloads, 0);
+    prepareLessonTrtc(); prepareLessonTrtc(); await tick();
+    assert.equal(downloads, 1);
+    prepareLessonTrtc(); prepareLessonTrtc(); await tick();
+    assert.equal(downloads, 2);
+    assert.equal(clients.length, 0);
+    const rtc = factory({});
+    await rtc.join(ticket);
+    assert.equal(downloads, 2);
+    assert.equal(clients.length, 1);
+    assert.equal(clients[0].count('enterRoom'), 1);
+    await rtc.dispose();
+});

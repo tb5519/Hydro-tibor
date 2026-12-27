@@ -43,6 +43,7 @@ function endpoint(teacher = true, supported = true, options = {}) {
         addTransceiver(kind) {
             const sender = { track: null, async replaceTrack(value) { this.track = value; } };
             const transceiver = { sender, receiver: { track: microphone(kind) } };
+            if (options.setCodecs) transceiver.setCodecPreferences = list => options.setCodecs(kind, list);
             this.transceivers.push(transceiver);
             return transceiver;
         }
@@ -70,6 +71,7 @@ function endpoint(teacher = true, supported = true, options = {}) {
     const module = { exports: {} };
     vm.runInNewContext(code, { module, exports: module.exports, performance: { now: () => now },
         RTCPeerConnection: supported ? Peer : undefined, crypto: webcrypto, document,
+        RTCRtpSender: options.senderCaps, RTCRtpReceiver: options.receiverCaps,
         setInterval(callback) { timers.add(callback); return callback; }, clearInterval: (callback) => timers.delete(callback) });
     const endpoint = module.exports.createLessonDirect({ ...options, teacher, iceServers: [{ urls: ['stun:direct.test', 'turn:relay.test'],
         username: 'private' }, { urls: 'turns:relay.test' }], send: (message) => {
@@ -172,6 +174,68 @@ test('recovers lost trickle candidates after SDP, before the original join deadl
     assert.deepEqual(h.fallback, []); h.endpoint.dispose();
 });
 
+for (const teacher of [true, false]) {
+    const role = teacher ? 'teacher' : 'learner';
+    test(`${role} retries a new mapped path during an interruption without changing the AV deadline`, async () => {
+        let writable = false;
+        const h = endpoint(teacher, true, { send: m => m.kind !== 'ice' || writable });
+        const p = await h.connected(false, false);
+        await h.tick(30000);
+        const gather = port => p.onicecandidate({ candidate: { toJSON: () => ({
+            candidate: `candidate:1 1 udp 1 192.0.2.1 ${port} typ srflx`, sdpMid: '0',
+        }) } });
+        const attempts = port => h.messages.filter(m => m.candidate?.candidate.includes(` ${port} typ srflx`)).length;
+        // Some browsers report only an ICE interruption while the aggregate state is still connected.
+        p.iceConnectionState = 'disconnected'; p.oniceconnectionstatechange();
+        gather(3101);
+        await h.tick(1000); writable = true;
+        assert.equal(attempts(3101), 1);
+        await h.tick(1000);
+        assert.equal(attempts(3101), 2, 'the failed send is retried during the grace period');
+        p.state('connected'); await h.tick(6000);
+        assert.equal(attempts(3101), 2, 'no background replay once connected');
+        assert.deepEqual(h.fallback, []);
+        p.state('disconnected'); gather(3102);
+        await h.tick(2000); await h.tick(2000); await h.tick(1499);
+        assert.equal(attempts(3102), 3);
+        assert.deepEqual(h.fallback, []);
+        await h.tick(1);
+        assert.deepEqual(h.evidence.map(e => e.trigger), ['disconnected'], 'the 5500 ms deadline still applies');
+        await h.tick(10000);
+        assert.deepEqual(h.evidence.map(e => e.trigger), ['disconnected']);
+        assert.equal(h.messages.filter(m => m.kind === 'offer' || m.kind === 'answer').length, 1);
+        h.endpoint.dispose();
+    });
+
+    test(`${role} announces current media switches once on initial connection and once on recovery`, async () => {
+        const delivered = [];
+        let writable = false;
+        const h = endpoint(teacher, true, { send(message) {
+            if (message.kind !== 'media') return true;
+            if (writable) delivered.push({ ...message });
+            return writable;
+        } });
+        const audio = microphone();
+        await h.endpoint.setAudio(audio);
+        h.endpoint.setPeer('p1'); await turn();
+        h.receive({ kind: teacher ? 'answer' : 'offer', sdp: 'sdp' }); await turn();
+        const p = h.peers[0];
+        const status = { kind: 'media', targetStreamId: 'p1', attempt: h.messages[0].attempt, audio: true, video: false };
+        assert.equal(h.messages.filter(m => m.kind === 'media').length, 1);
+        assert.deepEqual(delivered, []);
+        writable = true;
+        p.state('connected'); p.state('connected'); await h.tick(4000);
+        assert.deepEqual(delivered, [status], 'duplicate connection callbacks and ticks do not repeat the update');
+        p.state('disconnected'); writable = false;
+        audio.pause(true); await h.endpoint.setCamera(microphone('video')); await h.tick(1000);
+        writable = true;
+        p.state('connected'); p.state('connected'); await h.tick(4000);
+        assert.deepEqual(delivered, [status, { ...status, audio: false, video: true }], 'send fresh switches only');
+        assert.deepEqual(h.fallback, []);
+        h.endpoint.dispose();
+    });
+}
+
 test('an ICE disconnect near the initial join timeout cannot open a fresh grace period', async () => {
     const h = endpoint(true); h.endpoint.setPeer('p1'); await turn();
     await h.tick(11000); h.peers[0].state('disconnected');
@@ -197,8 +261,10 @@ test('late public paths get a retry after early hosts, even with many interfaces
     gather(mapped); // Its first separate signaling message is lost.
     const count = () => h.messages.filter(m => m.candidate?.candidate === mapped.candidate).length;
     assert.equal(count(), 1);
-    await h.tick(1000); await h.tick(1000);
-    assert.equal(count(), 2, 'a late route is retried before the original timeout');
+    await h.tick(1000);
+    assert.equal(count(), 2, 'retry a late route promptly to leave time for the handshake');
+    await h.tick(1000);
+    assert.equal(count(), 2, 'the second repeat still waits the normal interval');
     assert.ok(h.messages.length < 96, 'SDP retries leave space in the ten-second signaling budget');
     p.state('connected');
     await h.tick(20000);
@@ -362,7 +428,7 @@ test('usage requires an established peer and an active media track', async () =>
 
 test('teacher-to-student intermittent and moderate losses accumulate while the healthy reverse direction stays direct', async () => {
     for (const losses of [[20, 20, 0], [8]]) {
-        const student = endpoint(false, true, { diagnostics: true });
+        const student = endpoint(false, true, { diagnostics: true, redundantAudio: true });
         const teacher = endpoint(true, true, { diagnostics: true });
         const receiver = await student.connected(true, false);
         const reverse = await teacher.connected(true, false);
@@ -372,7 +438,8 @@ test('teacher-to-student intermittent and moderate losses accumulate while the h
             const bad = i > 0 ? losses[(i - 1) % losses.length] : 0;
             lost += bad;
             received += 100 - bad;
-            receiver.rows = [row('audio', { packetsReceived: received, packetsLost: lost, jitter: 0.04 })];
+            receiver.rows = [row('audio', { codecId: 'codec', packetsReceived: received, packetsLost: lost, jitter: 0.04 }),
+                { id: 'codec', type: 'codec', mimeType: 'audio/red' }];
             reverse.rows = [row('audio', { packetsReceived: 100 * i, packetsLost: 0, jitter: 0.01 })];
             await student.tick(2000);
             await teacher.tick(2000);
@@ -380,6 +447,7 @@ test('teacher-to-student intermittent and moderate losses accumulate while the h
         assert.deepEqual(student.fallback, ['quality']);
         const fault = student.evidence[0];
         assert.equal(fault.trigger, 'audio-intermittent');
+        assert.equal(fault.audioCodec, 'red');
         assert.equal(fault.lossPct, Math.max(...losses));
         assert.equal(fault.jitterMs, 40);
         assert.ok(fault.badMs >= 10000 && fault.badMs <= fault.windowMs && fault.windowMs <= 24000);
@@ -466,6 +534,31 @@ test('microphone gets browser voice priority, unsupported setters leave publicat
         assert.equal(h.messages.at(-1).audio, true);
         assert.deepEqual(h.fallback, []); h.endpoint.dispose();
     }
+});
+
+test('an early microphone gets priority when its encoding becomes writable, including after reconnect', async () => {
+    const h = endpoint();
+    h.endpoint.setPeer('p1'); await turn();
+    const p = h.peers[0];
+    const audio = p.transceivers[0].sender;
+    let writable = false;
+    let networkPriority = 'medium';
+    const applied = [];
+    audio.getParameters = () => ({ encodings: writable ? [{ priority: 'high', networkPriority }] : [] });
+    audio.setParameters = async ({ encodings: [encoding] }) => { applied.push(encoding); networkPriority = encoding.networkPriority; };
+    await h.endpoint.setAudio(microphone());
+    h.receive({ kind: 'answer', sdp: 'answer' }); await turn();
+    assert.deepEqual(applied, []);
+    writable = true;
+    p.state('connected'); await turn();
+    await h.tick(1000);
+    assert.deepEqual(applied, [{ priority: 'high', networkPriority: 'high' }]);
+    p.state('disconnected'); await turn();
+    networkPriority = 'medium';
+    p.state('connected'); await turn();
+    assert.deepEqual(applied, Array(2).fill({ priority: 'high', networkPriority: 'high' }));
+    assert.deepEqual(h.fallback, []);
+    h.endpoint.dispose();
 });
 
 test('captures the endpoint audio payload rate and selected-path RTT from the same sample, dropping missing or stale metrics', async () => {
@@ -977,4 +1070,72 @@ test('camera relief recognizes an encoder backoff followed by a lossy decoding s
         assert.deepEqual(h.fallback, []);
         h.endpoint.dispose();
     }
+});
+
+
+test('prefer redundant Opus only when supported both ways, preserving native alternatives on offer and answer', async () => {
+    const red = { mimeType: 'audio/RED', clockRate: 48000, channels: 2 };
+    const opus = { ...red, mimeType: 'audio/opus' };
+    const dtmf = { ...red, mimeType: 'audio/telephone-event' };
+    const caps = (...codecs) => ({ getCapabilities: () => ({ codecs }) });
+    for (const teacher of [true, false]) {
+        for (const mode of ['both', 'disabled', 'send-only', 'receive-only', 'unsupported', 'throws']) {
+            const calls = [];
+            const h = endpoint(teacher, true, {
+                redundantAudio: mode !== 'disabled',
+                senderCaps: mode === 'unsupported' ? undefined : mode === 'receive-only' ? caps(opus) : caps(opus, red),
+                receiverCaps: mode === 'send-only' ? caps(opus) : caps(opus, dtmf, red),
+                setCodecs(kind, codecs) {
+                    calls.push([kind, ...codecs]);
+                    if (mode === 'throws') throw Error('native stack rejects preferences');
+                },
+            });
+            await h.connected(true, false);
+            assert.deepEqual(calls, ['both', 'throws'].includes(mode) ? [['audio', red, opus, dtmf]] : []);
+            assert(h.messages.some(m => m.kind === (teacher ? 'offer' : 'answer')));
+            assert.deepEqual(h.fallback, []);
+            h.endpoint.dispose();
+        }
+    }
+});
+
+test('lost microphone and camera state is repaired on a timer and after an outage, without repeating control flags', async () => {
+    let drop = false;
+    const h = endpoint(true, true, { send: m => m.kind !== 'media' || !drop });
+    const peer = await h.connected(true, false);
+    const audio = microphone();
+    drop = true;
+    await h.endpoint.setAudio(audio);
+    const statuses = () => h.messages.filter(m => m.kind === 'media');
+    const before = statuses().length;
+    drop = false;
+    await h.tick(999); assert.equal(statuses().length, before);
+    await h.tick(1); assert.equal(statuses().length, before + 1);
+    assert.equal(statuses().at(-1).audio, true);
+    audio.enabled = false;
+    await h.tick(11999); assert.equal(statuses().length, before + 1);
+    await h.tick(1); assert.equal(statuses().at(-1).audio, false);
+    peer.state('disconnected'); audio.enabled = true;
+    await h.tick(1100); peer.state('connected');
+    const { attempt, targetStreamId, ...status } = statuses().at(-1);
+    assert.deepEqual(status, { kind: 'media', audio: true, video: false });
+    assert.deepEqual(h.fallback, []);
+    h.endpoint.dispose();
+});
+
+test('slow setup preparation is once per pair, never extends the deadline, and is skipped on a healthy path', async () => {
+    let prepared = 0;
+    const h = endpoint(true, true, { onSlowSetup() { prepared++; throw Error('asset unavailable'); } });
+    h.endpoint.setPeer('p1'); await turn();
+    await h.tick(3999); assert.equal(prepared, 0);
+    await h.tick(1); await h.tick(7999);
+    assert.equal(prepared, 1); assert.deepEqual(h.fallback, []);
+    await h.tick(1); assert.deepEqual(h.fallback, ['timeout']);
+    h.endpoint.setPeer('p2'); await turn(); await h.tick(4000);
+    assert.equal(prepared, 2);
+    h.endpoint.dispose();
+    const call = endpoint(true, true, { onSlowSetup() { prepared++; } });
+    await call.connected(true, false); await call.tick(14000);
+    assert.equal(prepared, 2);
+    call.endpoint.dispose();
 });

@@ -1,4 +1,4 @@
-import { candidateKey, createDirectCandidateQueue, createDirectPeer, directCandidate, gatheredDirectSdp } from './direct';
+import { candidateKey, createDirectCandidateQueue, createDirectPathWatch, createDirectPeer, directCandidate, gatheredDirectSdp } from './direct';
 import { createRtpBitrateMeter, directSetupSnapshot, sampleSetupChecks } from './rtc_telemetry';
 
 interface ScreenSourceStats {
@@ -24,18 +24,20 @@ interface ScreenOptions {
   publisher: boolean;
   pathDiagnostics?: boolean;
   setupCheckDiagnostics?: boolean;
+  setupCheckIncoming?: boolean;
   profile?: ScreenProfile;
   iceServers: RTCIceServer[];
   send: (signal: ScreenDirectSignal) => boolean;
   onRemoteTrack: (track: MediaStreamTrack | null) => void;
   onFallback: (reason: ScreenFallbackReason, evidence?: ScreenEvidence) => void;
   onReady?: () => void;
+  onSlowSetup?: () => void;
 }
 
-const CONNECT_MS = 12000;
-const DISCONNECT_MS = 5500;
+const FIRST_FRAME_MS = 12000;
 const QUALITY_MS = 10000;
 const SAMPLE_MS = 1500;
+const VOICE_RECOVERY_MS = 5000;
 const CANDIDATE_LIMIT = 64;
 const normal = { maxBitrate: 3600000, maxFramerate: 30 };
 const constrained = { maxBitrate: 1100000, maxFramerate: 12 };
@@ -143,7 +145,7 @@ export function createDirectScreen(options: ScreenOptions) {
   let disposed = false;
   let switching = false;
   let ready = false;
-  let connected = false;
+  let path = createDirectPathWatch(0);
   let sampling = false;
   let attempt = '';
   let haveRemote = false;
@@ -153,13 +155,11 @@ export function createDirectScreen(options: ScreenOptions) {
   const seen = new Set<string>();
   let jobs: Promise<void> = Promise.resolve();
   let timer: ReturnType<typeof setInterval> | undefined;
-  let started = 0;
-  let connectedAt = 0;
   let lastOffer = 0;
   let nextSample = 0;
-  let disconnectedAt: number | null = null;
   let localPressure = false;
-  let remotePressureUntil = 0;
+  let localPressureReleasedAt = -Infinity;
+  let remotePressureUntil = -Infinity;
   let pathPressureUntil = 0;
   let profile: typeof normal | null = null;
   let appliedScale = 0;
@@ -189,7 +189,7 @@ export function createDirectScreen(options: ScreenOptions) {
     switching = true;
     const now = performance.now();
     options.onFallback(reason, {
-      ...(pc && options.pathDiagnostics && !connected && reason !== 'unsupported' && { setup: directSetupSnapshot(pc, options.publisher, now - started) }),
+      ...(pc && options.pathDiagnostics && !path.connectedOnce && reason !== 'unsupported' && { setup: directSetupSnapshot(pc, options.publisher, now - path.start) }),
       ...(now - sourceAt <= 10000 && source), fps: now - receiverAt <= 6000 ? receiverFps : undefined,
       lossPct: bounded(evidence?.lossPct, 100), jitterMs: bounded(evidence?.jitterMs, 60000), badMs: bounded(evidence?.badMs, 30000),
     });
@@ -224,7 +224,10 @@ export function createDirectScreen(options: ScreenOptions) {
     const pixels = size.width * size.height;
     const levels = options.profile === 'preview' ? previewProfile : (pixels && directProfiles.find((p) => pixels <= p.pixels)) || unknownSourceProfile;
     if (localPressure || now < remotePressureUntil) return levels.voiceFirst;
-    if (now < pathPressureUntil) return levels.constrained;
+    // Ease HD back up from the later release, including a lost remote release
+    // that timed out while this tab was asleep. Keep path protection independent.
+    const recovering = options.profile !== 'preview' && now < Math.max(localPressureReleasedAt, remotePressureUntil) + VOICE_RECOVERY_MS;
+    if (recovering || now < pathPressureUntil) return levels.constrained;
     return levels.normal;
   }
   async function applyLimits(connection: RTCPeerConnection) {
@@ -361,7 +364,9 @@ export function createDirectScreen(options: ScreenOptions) {
           lastRemoteProgress = performance.now();
         }
       } else if (haveRemote && msg.kind === 'pressure' && options.publisher) {
-        remotePressureUntil = msg.stressed ? performance.now() + 16000 : 0;
+        const now = performance.now();
+        // A duplicate or late release must not move the original release forward.
+        remotePressureUntil = msg.stressed ? now + 16000 : Math.min(remotePressureUntil, now);
         await applyLimits(connection);
       }
     });
@@ -443,21 +448,13 @@ export function createDirectScreen(options: ScreenOptions) {
   function check(connection: RTCPeerConnection) {
     if (pc !== connection || switching) return;
     const now = performance.now();
-    const state = connection.connectionState;
-    const ice = connection.iceConnectionState;
-    if (options.setupCheckDiagnostics && !connected) void sampleSetupChecks(connection, now - started);
-    if (state === 'failed' || ice === 'failed') {
+    if (options.setupCheckDiagnostics && !path.connectedOnce) void sampleSetupChecks(connection, now - path.start, options.setupCheckIncoming);
+    const status = path.check(connection, now);
+    if (status.state === 'failed') {
       fail('transport-failed');
       return;
     }
-    const down = state === 'disconnected' || ice === 'disconnected';
-    const up = !down && (state === 'connected' || ((!state || state === 'new') && (ice === 'connected' || ice === 'completed')));
-    if (up) {
-      if (!connected) {
-        connected = true;
-        connectedAt = now;
-      }
-      disconnectedAt = null;
+    if (status.state === 'connected') {
       if (now >= nextSample) {
         nextSample = now + SAMPLE_MS;
         void sample(connection, now);
@@ -466,15 +463,14 @@ export function createDirectScreen(options: ScreenOptions) {
         send({ kind: 'pressure', stressed: true }); pressureRefresh = now + 6000;
       }
       // Receivers always verify first paint. Sender stats fields are optional on WebKit.
-      if (!options.publisher && !ready && now - connectedAt >= CONNECT_MS) fail('video-missing', { badMs: CONNECT_MS });
-    } else if (!connected && now - started >= CONNECT_MS) {
-      fail('connect-timeout', { badMs: Math.round(now - started) });
-    } else if (connected || down) {
-      if (disconnectedAt === null) disconnectedAt = now;
-      if (now - disconnectedAt >= DISCONNECT_MS) fail('disconnected', { badMs: Math.round(now - disconnectedAt) });
+      if (!options.publisher && !ready && now - status.since >= FIRST_FRAME_MS) fail('video-missing', { badMs: FIRST_FRAME_MS });
+    } else if (status.state === 'timeout' || status.state === 'lost') {
+      fail(status.state === 'lost' ? 'disconnected' : 'connect-timeout', { badMs: Math.round(now - status.since) });
+    } else if (status.state === 'recovering') {
+      candidates.retry(now);
     } else {
       if (options.publisher && description && !haveRemote && now - lastOffer >= 1500) announce();
-      candidates.retry(now);
+      candidates.retry(now, path.start);
     }
   }
   function close() {
@@ -504,11 +500,10 @@ export function createDirectScreen(options: ScreenOptions) {
     waiting = [];
     jobs = Promise.resolve();
     switching = false;
-    connected = false;
     ready = false;
     sampling = false;
-    disconnectedAt = null;
-    remotePressureUntil = 0;
+    localPressureReleasedAt = -Infinity;
+    remotePressureUntil = -Infinity;
     pathPressureUntil = 0;
     previous = null;
     frozenMs = 0;
@@ -531,7 +526,7 @@ export function createDirectScreen(options: ScreenOptions) {
     close();
     peerId = id;
     if (!id) return;
-    started = performance.now();
+    path = createDirectPathWatch(performance.now(), options.profile === 'preview' ? undefined : options.onSlowSetup);
     try {
       const connection = createDirectPeer(options.iceServers, !options.publisher);
       pc = connection;
@@ -555,7 +550,7 @@ export function createDirectScreen(options: ScreenOptions) {
         // yet accept setParameters() during offer/answer negotiation.
         const init: RTCRtpTransceiverInit = { direction: 'sendonly' };
         const size = encoderSize();
-        init.sendEncodings = [{ ...desiredLimits(started, size), scaleResolutionDownBy: size.scale }];
+        init.sendEncodings = [{ ...desiredLimits(path.start, size), scaleResolutionDownBy: size.scale }];
         sender = connection.addTransceiver('video', init).sender;
         void queue(connection, () => describe(connection, 'offer'));
       }
@@ -586,13 +581,15 @@ export function createDirectScreen(options: ScreenOptions) {
     localPressure = stressed;
     const connection = pc;
     if (!connection) return;
-    if (options.publisher) void queue(connection, () => applyLimits(connection));
-    else if (haveRemote) send({ kind: 'pressure', stressed });
+    if (options.publisher) {
+      if (!stressed) localPressureReleasedAt = performance.now();
+      void queue(connection, () => applyLimits(connection));
+    } else if (haveRemote) send({ kind: 'pressure', stressed });
   }
   return {
     setPeer, setTrack, receive, setAudioPressure, confirmFrame,
     bandwidth() {
-      if (!pc || switching || disconnectedAt !== null || (options.publisher && !track) || performance.now() - measuredAt > 5000) return undefined;
+      if (!pc || switching || path.recovering || (options.publisher && !track) || performance.now() - measuredAt > 5000) return undefined;
       return measuredKbps;
     },
     dispose() {

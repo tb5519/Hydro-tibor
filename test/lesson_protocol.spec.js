@@ -35,7 +35,11 @@ describe('lesson media protocol', () => {
             protocol.validateLessonMessage(message(setup));
             const checks = { atMs: 8000, measured: 4, sent: 3, answered: 0 };
             protocol.validateLessonMessage(message({ ...setup, checks }));
-            for (const extra of [{ ip: 'private' }, { atMs: 12001 }, { sent: 5 }, { measured: 0 }, { answered: -1 }]) {
+            for (const received of [0, 2, checks.measured]) {
+                protocol.validateLessonMessage(message({ ...setup, checks: { ...checks, received } }));
+            }
+            for (const extra of [{ ip: 'private' }, { atMs: 12001 }, { sent: 5 }, { measured: 0 }, { answered: -1 },
+                { received: 5 }, { received: -1 }, { received: '2' }, { received: null }, { received: 1.5 }]) {
                 assert.throws(() => protocol.validateLessonMessage(message({ ...setup, checks: { ...checks, ...extra } })), code('INVALID_MESSAGE'));
             }
             for (const change of [{ address: 'private' }, { localCandidates: 'private' }, { stage: 'other' }, { elapsedMs: -1 }]) {

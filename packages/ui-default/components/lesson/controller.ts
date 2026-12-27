@@ -919,8 +919,8 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
             avTransport: message.avTransport || 'trtc', ownStreamId: message.ownStreamId, iceServers: message.iceServers,
             avDiagnostics: message.avDiagnostics === true, audioDiagnostics: message.audioDiagnostics === true,
             videoDiagnostics: message.videoDiagnostics === true, cameraReliefDiagnostics: message.cameraReliefDiagnostics === true,
-            voiceProtection: message.voiceProtection === true, cameraLossRelief: message.cameraLossRelief === true,
-            setupCheckDiagnostics: message.setupCheckDiagnostics === true, pathDiagnostics: message.pathDiagnostics === true, checkVoiceUplink: message.checkVoiceUplink === true,
+            redundantAudio: message.redundantAudio === true, voiceProtection: message.voiceProtection === true, cameraLossRelief: message.cameraLossRelief === true,
+            setupCheckDiagnostics: message.setupCheckDiagnostics === true, setupCheckIncoming: message.setupCheckIncoming === true, pathDiagnostics: message.pathDiagnostics === true, checkVoiceUplink: message.checkVoiceUplink === true,
             screenDirect: message.screenDirect === true, screenPreviewDirect: message.screenPreviewDirect === true,
           });
           if (message.screenDirect === true) send({ type: 'pulse', screenDirect: true, ...(message.screenPreviewDirect === true && { screenPreviewDirect: true }) });

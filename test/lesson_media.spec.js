@@ -169,7 +169,7 @@ function fixture(t, options = {}) {
                 return child.exports;
             }
             if (name === './direct') return { createLessonDirect: options.directFactory };
-            if (name === './trtc') return { createLessonTrtc() { throw new Error('TRTC factory must be injected in a cloud classroom test'); } };
+            if (name === './trtc') return { prepareLessonTrtc: options.prepareLessonTrtc, createLessonTrtc() { throw new Error('TRTC factory must be injected in a cloud classroom test'); } };
             throw new Error(`Unexpected import: ${name}`);
         },
     });
@@ -1571,4 +1571,21 @@ it('keeps an already active Tencent audio call independent of teacher desktop di
         publisher: 'teacher', screenId: notice.screenId, transport: 'trtc' }); await tick();
     assert.ok(!screens[1].closed); assert.equal(cloud.last('setScreen')[1], null);
     assert.equal(audioChanges(), audioBeforeScreen);
+});
+
+it('slow setup may load the local SDK but only a confirmed transport switch can join a room', async t => {
+    let downloads = 0;
+    const { f, peers } = fixtureWithDirect(t, lesson.teacherUid, { prepareLessonTrtc() { downloads++; } });
+    await connectDirect(f, { ...directSettings, redundantAudio: true });
+    assert.equal(peers[0].callbacks.redundantAudio, true);
+    assert.equal(downloads, 0);
+    peers[0].callbacks.onSlowSetup();
+    assert.equal(downloads, 1);
+    assert.equal(f.rtcInstances.length, 0);
+    assert.equal(f.sent.some(m => m.type === 'av-fallback'), false);
+    peers[0].callbacks.onFallback('timeout');
+    assert.equal(f.rtcInstances.length, 0);
+    f.media.receive({ type: 'av-transport', avTransport: 'trtc', lessonId: lesson._id });
+    assert.equal(f.rtcInstances.length, 1);
+    f.media.stop();
 });

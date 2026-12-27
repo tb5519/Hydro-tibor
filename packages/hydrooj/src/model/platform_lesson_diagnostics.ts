@@ -42,8 +42,9 @@ function setupDetails(setup?: DirectSetupEvidence) {
     const details = [`建连经过 ${(setup.elapsedMs / 1000).toFixed(1)} 秒 · ${stages[setup.stage]}`,
         `本端${candidates[setup.localCandidates]} · 对端${candidates[setup.remoteCandidates]}`];
     if (setup.checks) {
-        const { atMs, measured, sent, answered } = setup.checks;
-        details.push(`第 ${(atMs / 1000).toFixed(1)} 秒，本端有统计的 ${measured} 条候选路径中，${sent} 条发过探测，${answered} 条收到过应答`);
+        const { atMs, measured, sent, answered, received } = setup.checks;
+        const incoming = received === undefined ? '' : `，${received} 条收到过对端发来的探测`;
+        details.push(`第 ${(atMs / 1000).toFixed(1)} 秒，本端有统计的 ${measured} 条候选路径中，${sent} 条发过探测，${answered} 条收到过应答${incoming}`);
     }
     return details;
 }
@@ -80,6 +81,7 @@ function qualityDetails(role: 'teacher' | 'student', evidence?: LessonQualityEvi
         if (evidence.badMs !== undefined && evidence.windowMs !== undefined) {
             metrics.push(`最近 ${evidence.windowMs / 1000} 秒内异常 ${evidence.badMs / 1000} 秒`);
         }
+        if (evidence.audioCodec) metrics.push(`采样时接收编码 ${evidence.audioCodec === 'red' ? 'RED（冗余音频）' : 'Opus'}`);
         if (evidence.lossPct !== undefined) metrics.push(`丢包率峰值 ${evidence.lossPct}%`);
         if (evidence.concealPct !== undefined) metrics.push(`声音补偿率峰值 ${evidence.concealPct}%`);
         if (evidence.jitterMs !== undefined) metrics.push(`抖动峰值 ${evidence.jitterMs} 毫秒`);

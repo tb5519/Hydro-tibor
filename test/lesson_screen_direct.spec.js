@@ -30,7 +30,7 @@ test('measures actual direct desktop payload independently on sender and viewer,
     }
 });
 
-function setup(publisher, { supported = true, rejectPriority = false, profile, globals } = {}) {
+function setup(publisher, { supported = true, rejectPriority = false, profile, globals, onSlowSetup } = {}) {
     let now = 0, ready = 0;
     const timers = new Map(), signals = [], peers = [], failures = [], tracks = [];
     class Peer {
@@ -74,7 +74,7 @@ function setup(publisher, { supported = true, rejectPriority = false, profile, g
         ...globals,
     });
     const link = module.exports.createDirectScreen({
-        publisher, profile, iceServers: [{ urls: ['stun:local.invalid', 'turn:relay.invalid'], username: 'never-transferred' }],
+        publisher, profile, onSlowSetup, iceServers: [{ urls: ['stun:local.invalid', 'turn:relay.invalid'], username: 'never-transferred' }],
         send(s) { signals.push(s); return true; }, onRemoteTrack(t) { tracks.push(t); },
         onFallback(r, evidence) { failures.push([r, evidence]); }, onReady() { ready++; },
     });
@@ -157,13 +157,46 @@ test('a late screen path gets a fresh retry for both the publisher and viewer', 
         gather('srflx');
         const count = () => h.signals.filter(m => m.candidate?.candidate.endsWith('srflx')).length;
         assert.equal(count(), 1);
-        await h.tick(2000);
-        assert.equal(count(), 2);
+        await h.tick(399);
+        assert.equal(count(), 1);
+        await h.tick(101);
+        assert.equal(count(), 2, 'the next tick can recover a late route before the deadline');
         p.state('connected');
         await h.tick(2000);
         assert.equal(count(), 2); assert.deepEqual(h.failures, []); h.link.dispose();
     }
 });
+
+for (const publisher of [true, false]) {
+    test(`screen ${publisher ? 'publisher' : 'viewer'} retries a new mapped path during a brief interruption only`, async () => {
+        const h = setup(publisher);
+        const p = await h.start(); h.link.confirmFrame();
+        await h.tick(30000);
+        const gather = port => p.onicecandidate({ candidate: { toJSON: () => ({
+            candidate: `candidate:2 1 UDP 1 192.0.2.2 ${port} typ srflx`, sdpMid: '0',
+        }) } });
+        const attempts = port => h.signals.filter(m => m.candidate?.candidate.includes(` ${port} typ srflx`)).length;
+        p.iceConnectionState = 'disconnected'; p.oniceconnectionstatechange();
+        gather(3201); await h.tick(1000);
+        assert.equal(attempts(3201), 1);
+        await h.tick(1000);
+        assert.equal(attempts(3201), 2, 'recover a lost first message while ICE is disconnected');
+        p.iceConnectionState = 'completed'; p.oniceconnectionstatechange();
+        await h.tick(6000);
+        assert.equal(attempts(3201), 2, 'stop retrying after recovery');
+        assert.deepEqual(h.failures, []);
+        p.state('disconnected'); gather(3202);
+        await h.tick(2000); await h.tick(2000); await h.tick(1499);
+        assert.equal(attempts(3202), 3);
+        assert.deepEqual(h.failures, []);
+        await h.tick(1);
+        assert.deepEqual(h.failures.map(([reason]) => reason), ['disconnected'], 'the 5500 ms deadline still applies');
+        await h.tick(10000);
+        assert.deepEqual(h.failures.map(([reason]) => reason), ['disconnected']);
+        assert.equal(h.signals.filter(m => m.kind === 'offer' || m.kind === 'answer').length, 1);
+        h.link.dispose();
+    });
+}
 
 test('confirms incoming decoded picture then tolerates an indefinitely unchanged code page', async () => {
     const h = setup(false); const p = await h.start();
@@ -212,10 +245,59 @@ test('screen quality yields first to congestion and explicit pressure from eithe
     assert.equal(speed(), 450000);
     p.rows = []; h.link.setAudioPressure(false); await h.tick(10000); assert.equal(speed(), 3600000);
     h.receive({ kind: 'pressure', stressed: true }); await turn(); await h.tick(17000);
-    assert.equal(speed(), 3600000, 'lost release signal expires');
+    assert.equal(speed(), 1100000, 'a lost release signal expires into the intermediate tier');
+    h.receive({ kind: 'pressure', stressed: false }); await turn();
+    await h.tick(4000);
+    assert.equal(speed(), 3600000, 'a late release cannot restart recovery after the 16-second expiry');
     const r = setup(false); await r.start();
     r.link.setAudioPressure(true); r.link.setAudioPressure(false);
     assert.deepEqual(r.signals.filter(s => s.kind === 'pressure').map(s => s.stressed), [true, false]);
+});
+
+for (const side of ['local', 'remote']) {
+    test(`a ${side} voice release restores a 4K desktop in two steps and ignores repeated releases`, async () => {
+        const h = setup(true, { profile: 'detail' }), p = await h.start();
+        await h.link.setTrack({ ...picture(), getSettings: () => ({ width: 3840, height: 2160 }) });
+        const limits = () => {
+            const enc = p.transceivers[0].sender.limits.encodings[0];
+            return [enc.maxBitrate, enc.maxFramerate, enc.scaleResolutionDownBy];
+        };
+        const pressure = async stressed => {
+            if (side === 'local') h.link.setAudioPressure(stressed);
+            else h.receive({ kind: 'pressure', stressed });
+            await turn();
+        };
+        await pressure(false);
+        assert.deepEqual(limits(), [14000000, 30, 1]);
+        await pressure(true);
+        assert.deepEqual(limits(), [450000, 2, 1]);
+        await pressure(false);
+        assert.deepEqual(limits(), [3000000, 6, 1]);
+        await h.tick(3000); await pressure(false);
+        assert.deepEqual(limits(), [3000000, 6, 1]);
+        await h.tick(2000);
+        assert.deepEqual(limits(), [14000000, 30, 1]);
+        assert.deepEqual(h.failures, []); h.link.dispose();
+    });
+}
+
+test('the last voice release and path congestion both constrain recovery, but not the next peer', async () => {
+    const h = setup(true), p = await h.start();
+    const speed = () => p.transceivers[0].sender.limits.encodings[0].maxBitrate;
+    h.link.setAudioPressure(true); h.receive({ kind: 'pressure', stressed: true }); await turn();
+    h.link.setAudioPressure(false); await h.tick(6000);
+    assert.equal(speed(), 450000, 'remote pressure remains active');
+    h.receive({ kind: 'pressure', stressed: false }); await turn();
+    assert.equal(speed(), 1100000);
+    p.rows = [{ type: 'remote-inbound-rtp', fractionLost: .08 }]; await h.tick(2000);
+    p.rows = []; await h.tick(5000);
+    assert.equal(speed(), 1100000, 'path protection outlasts voice recovery');
+    await h.tick(3000); assert.equal(speed(), 3600000);
+    h.link.setAudioPressure(true); await turn(); h.link.setAudioPressure(false); await turn();
+    assert.equal(speed(), 1100000);
+    h.link.setPeer('peer-b'); await turn();
+    assert.equal(h.peers[1].transceivers[0].sendEncodings[0].maxBitrate, 3600000);
+    assert.deepEqual(h.failures, []); h.link.dispose();
 });
 
 test('short disconnection and a replaced lease do not assign an earlier failure to a new screen', async () => {
@@ -366,4 +448,20 @@ test('screen fallback evidence is bounded, distinguishes capture and encoding, a
     const sent = sender.signals.find(event => event.kind === 'progress');
     assert.equal(sent.captureWidth, 1440); assert.equal(sent.width, 1280);
     assert.equal(sent.rttMs, 109); assert.equal(sent.limitation, 'cpu'); assert.equal(sent.fps, undefined);
+});
+
+test('only slow HD desktop paths prepare cloud fallback, never a low-resolution preview', async () => {
+    for (const publisher of [true, false]) {
+        for (const profile of ['detail', 'preview']) {
+            let prepared = 0;
+            const h = setup(publisher, { profile, onSlowSetup() { prepared++; } });
+            h.link.setPeer('peer-a'); await turn();
+            await h.tick(3999); assert.equal(prepared, 0);
+            await h.tick(1); await h.tick(7999);
+            assert.equal(prepared, profile === 'detail' ? 1 : 0);
+            assert.equal(h.failures.length, 0);
+            await h.tick(1); assert.equal(h.failures[0][0], 'connect-timeout');
+            h.link.dispose();
+        }
+    }
 });

@@ -11,7 +11,7 @@ import { createScreenRoutes } from './screen_routes';
 import type { createDirectScreen } from './screen_direct';
 import { createScreenConsent } from './screen_consent';
 import { createLessonDirect, type DirectQualityEvidence } from './direct';
-import { createLessonTrtc, type TrtcTicket } from './trtc';
+import { createLessonTrtc, prepareLessonTrtc, type TrtcTicket } from './trtc';
 
 export interface LessonMediaRoom {
   _id: string;
@@ -20,6 +20,24 @@ export interface LessonMediaRoom {
   teacherName: string;
   studentName: string;
   title?: string;
+}
+interface LessonRouting {
+  avTransport: 'direct' | 'trtc';
+  ownStreamId?: string;
+  iceServers?: RTCIceServer[];
+  avDiagnostics?: boolean;
+  audioDiagnostics?: boolean;
+  videoDiagnostics?: boolean;
+  cameraReliefDiagnostics?: boolean;
+  pathDiagnostics?: boolean;
+  setupCheckDiagnostics?: boolean;
+  setupCheckIncoming?: boolean;
+  redundantAudio?: boolean;
+  voiceProtection?: boolean;
+  cameraLossRelief?: boolean;
+  checkVoiceUplink?: boolean;
+  screenDirect?: boolean;
+  screenPreviewDirect?: boolean;
 }
 interface MediaOptions {
   send(message: any): boolean;
@@ -278,6 +296,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
   let diagnosticsEnabled = false;
   let pathDiagnostics = false;
   let setupCheckDiagnostics = false;
+  let setupCheckIncoming = false;
   let audioDiagnostics = false;
   let videoDiagnostics = false;
   let cameraReliefDiagnostics = false;
@@ -396,7 +415,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
   tileControls.insertBefore(teacherDesktop.button, camera);
 
   const screenRoutes: ReturnType<typeof createScreenRoutes> = createScreenRoutes({
-    doc, factory: options.screenDirectFactory,
+    doc, factory: options.screenDirectFactory, onSlowSetup: prepareLessonTrtc,
     publishing: publisher => !!current && (publisher === 'teacher' ? config.uid === current.teacherUid : config.uid === current.studentUid),
     host: publisher => publisher === 'teacher' ? teacherDesktop.host : screenRoutes.wantsPreview('student') ? screenView.previewHost : screenView.trtcHost,
     send: message => !!current && connected && options.send({ ...message, lessonId: current._id }),
@@ -692,10 +711,14 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
       ...(diagnosticsEnabled && fallbackEvidence && { evidence: fallbackEvidence, ...incidentMessage(fallbackContext) }) });
     fallbackTimer = win.setTimeout(requestCloud, 2500);
   }
-  function startDirect(iceServers: RTCIceServer[], voiceProtection: boolean, cameraLossRelief: boolean, checkVoiceUplink: boolean) {
+  function startDirect(routing: LessonRouting) {
     if (!current || direct) return;
     const owner = (options.directFactory || createLessonDirect)({
-      teacher: config.uid === current.teacherUid, iceServers, diagnostics: diagnosticsEnabled, pathDiagnostics, setupCheckDiagnostics, voiceProtection, cameraLossRelief, checkVoiceUplink, isCameraVisible: visibleCamera,
+      teacher: config.uid === current.teacherUid, iceServers: routing.iceServers || [], diagnostics: diagnosticsEnabled,
+      pathDiagnostics, setupCheckDiagnostics, setupCheckIncoming, isCameraVisible: visibleCamera,
+      onSlowSetup: prepareLessonTrtc, redundantAudio: routing.redundantAudio === true,
+      voiceProtection: routing.voiceProtection === true, cameraLossRelief: routing.cameraLossRelief === true,
+      checkVoiceUplink: routing.checkVoiceUplink === true,
       send: signal => !!current && connected && options.send({ ...signal, type: 'av-signal', lessonId: current._id }),
       onRemoteTrack(kind, track) {
         if (direct !== owner) return;
@@ -842,7 +865,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     ensureCloud(); render();
   }
   function configureTransport(next: 'legacy' | 'trtc', ticket?: TrtcTicket,
-    routing?: { avTransport: 'direct' | 'trtc'; ownStreamId?: string; iceServers?: RTCIceServer[]; avDiagnostics?: boolean; audioDiagnostics?: boolean; videoDiagnostics?: boolean; cameraReliefDiagnostics?: boolean; pathDiagnostics?: boolean; setupCheckDiagnostics?: boolean; voiceProtection?: boolean; cameraLossRelief?: boolean; checkVoiceUplink?: boolean; screenDirect?: boolean; screenPreviewDirect?: boolean }) {
+    routing?: LessonRouting) {
     if (!current || disposed) return;
     win.clearTimeout(rtcGrace); rtcGrace = 0;
     const changed = provider !== next;
@@ -860,14 +883,15 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
       cameraReliefDiagnostics = videoDiagnostics && routing.cameraReliefDiagnostics === true;
       pathDiagnostics = routing.pathDiagnostics === true;
       setupCheckDiagnostics = pathDiagnostics && routing.setupCheckDiagnostics === true;
+      setupCheckIncoming = setupCheckDiagnostics && routing.setupCheckIncoming === true;
       screenRoutesEnabled = routing.screenDirect === true;
       screenPreviewEnabled = screenRoutesEnabled && routing.screenPreviewDirect === true;
-      screenRoutes.configure(screenRoutesEnabled, routing.ownStreamId || '', routing.iceServers || [], pathDiagnostics, setupCheckDiagnostics);
+      screenRoutes.configure(screenRoutesEnabled, routing.ownStreamId || '', routing.iceServers || [], pathDiagnostics, setupCheckDiagnostics, setupCheckIncoming);
     }
     if (routing?.avTransport === 'direct' && !cloudLocked) {
       avTransport = 'direct';
       if (directLease !== routing.ownStreamId) { closeDirect(); directLease = routing.ownStreamId || ''; }
-      startDirect(routing.iceServers || [], routing.voiceProtection === true, routing.cameraLossRelief === true, routing.checkVoiceUplink === true);
+      startDirect(routing);
     } else if (routing || changed) switchToCloud();
     screen?.setTrtc(screenTransport);
     if (avTransport === 'trtc' || needsCloudScreen()) ensureCloud(!!existing);

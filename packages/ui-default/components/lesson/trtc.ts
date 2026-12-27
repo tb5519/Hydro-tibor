@@ -26,12 +26,23 @@ interface TrtcOptions {
   onError?: (error: Error) => void;
 }
 
-const loadSdk = async () => {
+const importSdk = async () => {
   // Official standalone browser distribution from trtc-sdk-v5@5.21.2 (ISC).
-  // Import on classroom entry only. Webpack serves the hashed chunk from this site.
+  // Webpack serves this chunk from our own site. No credentials or client are needed.
   const { default: sdk } = await import(/* webpackChunkName: "lesson-trtc-sdk" */ './vendor/trtc-sdk-v5.21.2.js');
   return sdk;
 };
+
+// Cache only the module, never a client or a room ticket. A failed speculative
+// download must not poison the later, server-confirmed handoff.
+let sdkModule: ReturnType<typeof importSdk> | undefined;
+function loadSdk() {
+  sdkModule ??= importSdk().catch((error) => { sdkModule = undefined; throw error; });
+  return sdkModule;
+}
+export function prepareLessonTrtc() {
+  void loadSdk().catch(() => {});
+}
 
 function screenProfile(track: MediaStreamTrack, publisher: TrtcOptions['screenPublisher']) {
   const settings = track.getSettings();

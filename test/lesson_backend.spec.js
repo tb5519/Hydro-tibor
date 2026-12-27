@@ -827,6 +827,71 @@ describe('direct classroom audio and video', () => {
         await teacher.instance.message(control(replacement, true)); await settle();
         assert.equal(states(replacement).length, 1);
     });
+    function incidents(lessonId) {
+        const { platformLessonDiagnostics } = load('packages/hydrooj/src/model/platform_lesson_diagnostics.ts', {
+            '../error': {}, '../lib/platform_lesson_usage': { REPORT_ZONE: 'Asia/Shanghai' }, './lesson': model,
+            './lesson_media_usage': load('packages/hydrooj/src/model/lesson_media_usage.ts', {
+                '../service/db': { collection: (name) => database.collection(name) },
+            }),
+        });
+        return platformLessonDiagnostics(0, Date.now() + 1000, { traceLesson: lessonId });
+    }
+    it('records only recognized audio receiver codecs on voice samples and handoffs, keeping older messages valid', async () => {
+        const { room, teacher, student } = await activePair('hybrid');
+        assert.equal(ready(student).redundantAudio, true);
+        const targetStreamId = ready(teacher).ownStreamId;
+        const quality = audioCodec => ({ type: 'pulse', quality: { targetStreamId,
+            evidence: { trigger: 'sample', concealPct: 13, audioCodec } } });
+        const handoff = (trigger, audioCodec) => ({ type: 'av-fallback', lessonId: room._id, targetStreamId,
+            reason: 'quality', evidence: { trigger, concealPct: 20, audioCodec } });
+        for (const invalid of ['audio/red', 'RED', 'id-123', 0, null, {}, ['red']]) {
+            assert.throws(() => protocol.validateLessonMessage(quality(invalid)), code('INVALID_MESSAGE'));
+            assert.throws(() => protocol.validateLessonMessage(handoff('audio-stalled', invalid)), code('INVALID_MESSAGE'));
+        }
+        assert.throws(() => protocol.validateLessonMessage(handoff('video-continuous', 'red')), code('INVALID_MESSAGE'));
+        protocol.validateLessonMessage(JSON.parse(JSON.stringify(quality())));
+        protocol.validateLessonMessage(JSON.parse(JSON.stringify(handoff('audio-intermittent'))));
+        await student.instance.message(quality('red'));
+        await settle();
+        await student.instance.message(handoff('audio-continuous', 'opus'));
+        await settle();
+        const { samples } = await incidents(room._id);
+        assert.match(samples.find(s => s.label === '音视频直连采样').metrics.join(' '), /接收编码 RED.*声音补偿率峰值 13%/);
+        assert.match(samples.find(s => s.label === '主音视频切换腾讯').metrics.join(' '), /接收编码 Opus.*声音补偿率峰值 20%/);
+    });
+    it('preserves zero and positive incoming checks in main and student screen incident details, leaving old samples unknown', async () => {
+        const { room, teacher, student } = await activePair('hybrid');
+        for (const side of [teacher, student]) {
+            assert.equal(ready(side).setupCheckIncoming, true);
+            await side.instance.message({ type: 'pulse', screenDirect: true });
+            await settle();
+        }
+        const lessonId = room._id;
+        const screenId = 'student-screen-timeout';
+        await teacher.instance.message({ type: 'screen-view', lessonId, watching: true, mode: 'detail', screenId });
+        await settle();
+        const { requestId } = student.sent.filter(m => m.type === 'screen-view').at(-1);
+        await student.instance.message({ type: 'screen-state', lessonId, state: 'sharing', requestId });
+        await settle();
+        const setup = received => ({ stage: 'checking-path', localCandidates: 'mapped', remoteCandidates: 'mapped', elapsedMs: 12000,
+            checks: { atMs: 11000, measured: 4, sent: 3, answered: 0, received } });
+        await teacher.instance.message({ type: 'screen-fallback', lessonId, screenId, publisher: 'student',
+            targetStreamId: ready(student).ownStreamId, reason: 'connect-timeout', setup: setup(2) });
+        await settle();
+        await student.instance.message({ type: 'av-fallback', lessonId, targetStreamId: ready(teacher).ownStreamId,
+            reason: 'timeout', evidence: { trigger: 'connect-timeout', setup: setup(0) } });
+        await settle();
+        const screens = database.collection('lesson.screen.fallback');
+        assert.deepEqual((await screens.findOne({ lessonId })).setup, setup(2));
+        assert.deepEqual((await model.rooms.findOne({ _id: lessonId })).avFallback.evidence.setup, setup(0));
+        const { samples } = await incidents(lessonId);
+        assert.match(samples.find(s => s.label === '主音视频切换腾讯').metrics.join(' '), /0 条收到过对端发来的探测/);
+        assert.match(samples.find(s => s.label === '学员屏幕切换腾讯').metrics.join(' '), /2 条收到过对端发来的探测/);
+        await screens.updateOne({ lessonId }, { $unset: { 'setup.checks.received': '' } });
+        const old = (await incidents(lessonId)).samples.find(s => s.label === '学员屏幕切换腾讯').metrics.join(' ');
+        assert.match(old, /3 条发过探测，0 条收到过应答/);
+        assert.doesNotMatch(old, /收到过对端发来的探测/);
+    });
     it('routes the two authenticated desktop sessions independently and persists only the first fallback cause per session', async () => {
         const { room, teacher, student } = await activePair('hybrid');
         assert.equal(ready(student).screenDirect, true);

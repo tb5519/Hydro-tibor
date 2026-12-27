@@ -1,4 +1,4 @@
-import { createDirectPathMeter, createRtpBitrateMeter, directSetupSnapshot, sampleSetupChecks } from './rtc_telemetry';
+import { createDirectPathMeter, createRtpBitrateMeter, directSetupSnapshot, receivedAudioCodec, sampleSetupChecks } from './rtc_telemetry';
 
 type Kind = 'audio' | 'video';
 type Connection = 'connecting' | 'connected' | 'disconnected';
@@ -6,6 +6,7 @@ type Fallback = 'unsupported' | 'timeout' | 'failed' | 'quality';
 
 export interface DirectQualityEvidence {
   setup?: ReturnType<typeof directSetupSnapshot>;
+  audioCodec?: 'red' | 'opus';
   trigger: 'sample' | 'audio-continuous' | 'audio-intermittent' | 'audio-stalled' | 'video-continuous'
     | 'video-missing' | 'connect-timeout' | 'disconnected' | 'transport-failed' | 'negotiation-failed' | 'unsupported';
   lossPct?: number;
@@ -34,6 +35,9 @@ interface DirectOptions {
   cameraLossRelief?: boolean;
   pathDiagnostics?: boolean;
   setupCheckDiagnostics?: boolean;
+  setupCheckIncoming?: boolean;
+  redundantAudio?: boolean;
+  onSlowSetup?: () => void;
   onAudioPressure?: () => void;
   onQuality?: (sample: DirectQualityEvidence) => void;
   onConnection?: (state: Connection) => void;
@@ -53,6 +57,44 @@ const VOICE_FEEDBACK_INTERVAL = 6000;
 const CAMERA_RELIEF_MS = 12000;
 const CAMERA_RELIEF_BPS = 220000;
 const CANDIDATE_LIMIT = 64;
+
+// AV and both desktops keep separate lifetimes, but share the same deadlines
+// and recovery rules. No retry, duplicate offer or delayed stats can extend them.
+export function createDirectPathWatch(start: number, onSlowSetup?: () => void) {
+  let prepared = false;
+  let firstConnected: number | null = null;
+  let disconnectedAt: number | null = null;
+  return {
+    start,
+    get connectedOnce() { return firstConnected !== null; },
+    get recovering() { return disconnectedAt !== null; },
+    check(connection: RTCPeerConnection, now: number) {
+      const ice = connection.iceConnectionState;
+      const transport = connection.connectionState;
+      if (transport === 'failed' || ice === 'failed') return { state: 'failed' } as const;
+      const down = ice === 'disconnected' || transport === 'disconnected';
+      if (!down && (transport === 'connected' || ((!transport || transport === 'new') && (ice === 'connected' || ice === 'completed')))) {
+        firstConnected ??= now;
+        disconnectedAt = null;
+        return { state: 'connected', since: firstConnected } as const;
+      }
+      if (firstConnected === null) {
+        if (now - start >= JOIN_TIMEOUT) return { state: 'timeout', since: start } as const;
+        if (!prepared && now - start >= 4000) {
+          prepared = true;
+          // Loading a local module must never delay or initiate a transport change.
+          try { onSlowSetup?.(); } catch { /* The normal cloud entry path retries the import. */ }
+        }
+      }
+      if (firstConnected !== null || down) {
+        disconnectedAt ??= now;
+        if (now - disconnectedAt >= DISCONNECTED_GRACE) return { state: 'lost', since: disconnectedAt } as const;
+        return { state: 'recovering' } as const;
+      }
+      return { state: 'connecting' } as const;
+    },
+  };
+}
 
 export function stunOnly(servers: RTCIceServer[]) {
   return (servers || []).map(({ urls }) => ({
@@ -84,6 +126,20 @@ export function gatheredDirectSdp(connection: RTCPeerConnection | null, initial:
   return gathered && gathered.length <= 65536 ? gathered : initial;
 }
 
+function preferRedundantOpus(connection: RTCPeerConnection) {
+  const audio = connection.getTransceivers().find(item => item.receiver.track.kind === 'audio');
+  if (!audio?.setCodecPreferences) return;
+  try {
+    const codecs = RTCRtpReceiver.getCapabilities('audio')?.codecs;
+    const isRed = (codec: RTCRtpCodec) => codec.mimeType.toLowerCase() === 'audio/red'
+      && codec.clockRate === 48000 && codec.channels === 2;
+    const red = codecs?.find(isRed);
+    if (red && RTCRtpSender.getCapabilities('audio')?.codecs.some(isRed)) {
+      audio.setCodecPreferences([red, ...codecs.filter(codec => codec !== red)]);
+    }
+  } catch { /* Older browsers keep their native audio preferences. */ }
+}
+
 // A mapped candidate can arrive several seconds after local interfaces. Give
 // each one its own retry window while leaving signaling capacity for SDP.
 export function createDirectCandidateQueue(send: (candidate: RTCIceCandidateInit) => boolean) {
@@ -112,9 +168,13 @@ export function createDirectCandidateQueue(send: (candidate: RTCIceCandidateInit
       const now = performance.now();
       for (const entry of entries.values()) transmit(entry, now);
     },
-    retry(now: number) {
+    retry(now: number, setupStart?: number) {
       if (!announced || now < nextBatch) return;
-      const due = [...entries.values()].filter(e => e.sends < 3 && now - e.attemptedAt >= 2000);
+      // A new route near the setup deadline needs time for ICE and DTLS, too.
+      // Bring forward only its first repeat. Keep both batch and total budgets.
+      const late = setupStart !== undefined && now - setupStart >= JOIN_TIMEOUT - 5000;
+      const due = [...entries.values()].filter(e => e.sends < 3
+        && now - e.attemptedAt >= (late && e.sends <= 1 ? 400 : 2000));
       // Cover a newly discovered interface before repeating older paths from the same class.
       due.sort((a, b) => Number(b.mapped) - Number(a.mapped) || a.sends - b.sends || b.attemptedAt - a.attemptedAt);
       if (!due.length) return;
@@ -210,9 +270,7 @@ export function createLessonDirect(options: DirectOptions) {
   let remoteDescription = false;
   let pending: Promise<void> = Promise.resolve();
   let timer: ReturnType<typeof setInterval> | undefined;
-  let started = 0;
-  let connectedEver = false;
-  let disconnectedAt: number | null = null;
+  let path = createDirectPathWatch(0);
   let lastOffer = 0;
   let lastState: Connection | null = null;
   let nextSample = 0;
@@ -250,8 +308,8 @@ export function createLessonDirect(options: DirectOptions) {
   function fallback(reason: Fallback, evidence: DirectQualityEvidence) {
     if (disposed || !peerId || fallbackRequested) return;
     fallbackRequested = true;
-    if (pc && options.pathDiagnostics && !connectedEver && (reason === 'timeout' || reason === 'failed')) {
-      evidence = { ...evidence, setup: directSetupSnapshot(pc, options.teacher, performance.now() - started) };
+    if (pc && options.pathDiagnostics && !path.connectedOnce && (reason === 'timeout' || reason === 'failed')) {
+      evidence = { ...evidence, setup: directSetupSnapshot(pc, options.teacher, performance.now() - path.start) };
     }
     options.onFallback(reason, evidence);
   }
@@ -274,8 +332,13 @@ export function createLessonDirect(options: DirectOptions) {
     if (localDescription) send({ kind: 'media', audio: active(local.audio), video: active(local.video), ...flags });
   }
 
+  // A missing switch update leaves even a healthy incoming track detached.
+  // Refresh the current state, never transient speech or pressure requests.
+  let nextStatus = 0;
   function publishStatus() {
-    signalMedia();
+    if (!localDescription) return;
+    const sent = send({ kind: 'media', audio: active(local.audio), video: active(local.video) });
+    nextStatus = performance.now() + (sent ? 12000 : 1000);
   }
 
   function publishDescription() {
@@ -347,10 +410,9 @@ export function createLessonDirect(options: DirectOptions) {
     received = new Set();
     waiting = [];
     lastState = null;
-    disconnectedAt = null;
-    connectedEver = false;
     sampling = false;
     nextSample = 0;
+    nextStatus = 0;
     clearHistory();
   }
 
@@ -365,24 +427,28 @@ export function createLessonDirect(options: DirectOptions) {
     return connection.getTransceivers().find((t) => t.receiver.track.kind === kind)?.sender;
   }
 
+  async function prioritizeMicrophone(output: RTCRtpSender | undefined) {
+    if (!output?.track || output.track !== local.audio) return;
+    try {
+      const parameters = output.getParameters();
+      const encoding = parameters.encodings?.[0];
+      if (!encoding) return;
+      const priority = 'priority' in encoding && encoding.priority !== 'high';
+      const network = 'networkPriority' in encoding && encoding.networkPriority !== 'high';
+      if (!priority && !network) return;
+      if (priority) encoding.priority = 'high';
+      if (network) encoding.networkPriority = 'high';
+      await output.setParameters(parameters);
+    } catch { /* An optional browser setting must not block microphone publication. */ }
+  }
+
   async function applyTrack(connection: RTCPeerConnection, kind: Kind) {
     const output = sender(connection, kind);
     if (!output || output.track === local[kind]) return;
     await output.replaceTrack(local[kind]);
     if (connection !== pc) return;
     if (kind === 'video') await updateCameraBudget(connection, true);
-    if (kind === 'audio' && local.audio) {
-      // Some WebKit versions reject encoding priorities; ordinary audio publication still succeeds.
-      try {
-        const parameters = output.getParameters();
-        const encoding = parameters.encodings?.[0];
-        if (encoding && 'priority' in encoding && encoding.priority !== 'high') {
-          encoding.priority = 'high';
-          if ('networkPriority' in encoding) encoding.networkPriority = 'high';
-          await output.setParameters(parameters);
-        }
-      } catch { /* Browser uses its default voice priority. */ }
-    }
+    else await prioritizeMicrophone(output);
   }
 
   // Feedback from the viewer applies only to the camera sent to that viewer.
@@ -432,6 +498,7 @@ export function createLessonDirect(options: DirectOptions) {
   async function initDescription(connection: RTCPeerConnection, kind: 'offer' | 'answer') {
     await Promise.all(kinds.map((key) => applyTrack(connection, key)));
     if (pc !== connection) return;
+    if (options.redundantAudio) preferRedundantOpus(connection);
     const description = kind === 'offer' ? await connection.createOffer() : await connection.createAnswer();
     if (pc !== connection) return;
     await connection.setLocalDescription(description);
@@ -645,6 +712,7 @@ export function createLessonDirect(options: DirectOptions) {
       });
       previousLossyCameras = lossyCameras;
       videoMissingFor = advertised.video && visible && !seen.video ? videoMissingFor + interval : 0;
+      const priorRows = previousRows;
       previousRows = rows;
       answerSpeechCheck(report, outboundAudio, now);
       if (advertised.audio && interval > 0) {
@@ -664,6 +732,10 @@ export function createLessonDirect(options: DirectOptions) {
           try { options.onAudioPressure?.(); } catch { /* A disappearing screen must not interrupt the AV fallback. */ }
         }
         const evidence = recordAudio(now, interval, impaired, metrics.audio);
+        if (impaired && options.diagnostics && options.redundantAudio) {
+          const codec = receivedAudioCodec(report, priorRows);
+          if (codec) evidence.audioCodec = codec;
+        }
         if (stalledFor >= BAD_MEDIA_TIME) evidence.trigger = 'audio-stalled';
         else if (badFor.audio >= BAD_MEDIA_TIME) evidence.trigger = 'audio-continuous';
         else if (impaired && evidence.badMs >= REPEATED_BAD_TIME) evidence.trigger = 'audio-intermittent';
@@ -707,18 +779,19 @@ export function createLessonDirect(options: DirectOptions) {
   function check(connection: RTCPeerConnection) {
     if (connection !== pc || fallbackRequested) return;
     const now = performance.now();
-    const ice = connection.iceConnectionState;
-    if (options.setupCheckDiagnostics && !connectedEver) void sampleSetupChecks(connection, now - started);
-    const transport = connection.connectionState;
-    if (ice === 'failed' || transport === 'failed') {
+    if (options.setupCheckDiagnostics && !path.connectedOnce) void sampleSetupChecks(connection, now - path.start, options.setupCheckIncoming);
+    const status = path.check(connection, now);
+    if (status.state === 'failed') {
       fallback('failed', { trigger: 'transport-failed' });
       return;
     }
-    const down = ice === 'disconnected' || transport === 'disconnected';
-    if (!down && (transport === 'connected' || ((!transport || transport === 'new') && (ice === 'connected' || ice === 'completed')))) {
+    if (status.state === 'connected') {
+      if (lastState !== 'connected') {
+        // Some browsers only expose writable encodings after negotiation.
+        enqueue(connection, () => prioritizeMicrophone(sender(connection, 'audio')));
+        publishStatus();
+      } else if (now >= nextStatus) publishStatus();
       state('connected');
-      disconnectedAt = null;
-      connectedEver = true;
       const needsBudgetUpdate = now < cameraReliefUntil ? !cameraBudgetBeforeRelief && active(local.video) : !!cameraBudgetBeforeRelief;
       if (needsBudgetUpdate && now >= nextCameraBudgetCheck) {
         nextCameraBudgetCheck = now + STATS_INTERVAL;
@@ -728,18 +801,17 @@ export function createLessonDirect(options: DirectOptions) {
         nextSample = now + STATS_INTERVAL;
         void sample(connection);
       }
-    } else if (!connectedEver && now - started >= JOIN_TIMEOUT) {
-      fallback('timeout', { trigger: 'connect-timeout' });
-    } else if (connectedEver || down) {
-      if (disconnectedAt === null) {
-        disconnectedAt = now;
+    } else if (status.state === 'timeout' || status.state === 'lost') {
+      fallback('timeout', { trigger: status.state === 'lost' ? 'disconnected' : 'connect-timeout' });
+    } else if (status.state === 'recovering') {
+      if (lastState !== 'disconnected') {
         clearHistory();
         state('disconnected');
       }
-      if (now - disconnectedAt >= DISCONNECTED_GRACE) fallback('timeout', { trigger: 'disconnected' });
+      candidates.retry(now);
     } else {
       if (options.teacher && localDescription && !remoteDescription && now - lastOffer >= 2000) publishDescription();
-      candidates.retry(now);
+      candidates.retry(now, path.start);
     }
   }
 
@@ -749,7 +821,7 @@ export function createLessonDirect(options: DirectOptions) {
     peerId = id;
     fallbackRequested = false; // The room locks an acknowledged switch; an old pair cannot poison the next lease.
     if (!id) return;
-    started = performance.now();
+    path = createDirectPathWatch(performance.now(), options.onSlowSetup);
     state('connecting');
     try {
       const connection = createDirectPeer(options.iceServers, !options.teacher);
