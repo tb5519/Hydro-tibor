@@ -24,8 +24,13 @@ const script = buildSync({
 const motion = Buffer.from('UklGRqgAAABXRUJQVlA4WAoAAAASAAAADwAABwAAQU5JTQYAAAAAAAAAAABBTk1GTAAAAAAAAAAAAA8AAAcAAPAAAAJWUDhMNAAAAC8PwAEQFyAWTPGwQ0ggkAS71bICgSSc/WnGUZC2AVPju8oDVPoPgmyb3d+kpjeI6H8MPQBBTk1GKAAAAAIAAAAAAAsAAAcAAPAAAABWUDhMDwAAAC8LwAEABxDR//4HIqL/AQA=', 'base64');
 const still = Buffer.from('UklGRhwAAABXRUJQVlA4TA8AAAAvD8ABAAdQwIj+ByKi/wEA', 'base64');
 const mediaUrl = '/badge/7/background-video?v=v2';
-const pageHtml = templates.renderString(`${styles}<style>.profile-header { position:relative; width:160px; height:80px }</style>
-    ${header}</div>${form}`, {
+const pageHtml = templates.renderString(`${styles}<style>
+    body { margin:0; background:#eee }
+    .profile-header { position:relative; width:160px; height:80px }
+    .profile-header__content { position:relative; width:20px; height:20px; background:white }
+    aside { position:absolute; left:176px; top:0; width:64px; height:80px; background:white }
+    </style>
+    ${header}<div class="profile-header__content"></div></div><aside></aside>${form}`, {
     assetUrl: () => '', badge: { backgroundVideo: mediaUrl, backgroundVideoIsWebp: true, backgroundWebpUploadUrl: '/badge/7/background-webp' },
     profileBackgroundStill: '/still', badgeProfileBackground: { video: mediaUrl, videoIsWebp: true },
 });
@@ -62,6 +67,9 @@ for (const [name, engine] of Object.entries(engines)) {
         });
         await page.waitForSelector('.profile-background-media > .profile-background-webp', { timeout: 5000 });
         if (name === 'chromium') assert.equal(await page.locator('canvas.profile-background-webp').count(), 1);
+        const layer = page.locator('.profile-background-media > .profile-background-webp');
+        assert.equal(await layer.evaluate(el => getComputedStyle(el.parentElement).contain), 'paint');
+        assert.equal(await layer.evaluate(el => getComputedStyle(el).willChange), 'transform');
         assert.equal(await page.locator('video, [data-loop-background]').count(), 0);
         assert.equal(await page.locator('section img').evaluate(img => img.naturalWidth), 16);
         const input = page.locator('input[type="file"]');
@@ -73,14 +81,16 @@ for (const [name, engine] of Object.entries(engines)) {
         assert.equal(uploaded.get('operation'), 'upload_background_video');
         assert.equal(uploaded.has('poster'), false);
         assert.deepEqual(Buffer.from(await uploaded.get('file').arrayBuffer()), motion);
-        const snapshot = async () => PNG.sync.read(await page.locator('.profile-header').screenshot());
-        const pixel = (png, x) => [...png.data.subarray((png.width * 40 + x) * 4, (png.width * 40 + x) * 4 + 3)];
+        const snapshot = async () => PNG.sync.read(await page.screenshot({ clip: { x: 0, y: 0, width: 240, height: 80 } }));
+        const pixel = (png, x, y = 40) => [...png.data.subarray((png.width * y + x) * 4, (png.width * y + x) * 4 + 3)];
         const colors = new Set();
         for (let i = 0; i < 20 && colors.size < 2; i++) {
             const png = await snapshot();
             const [r, , b] = pixel(png, 80);
             if (r > 150) colors.add('red');
             if (b > 150) colors.add('blue');
+            assert.deepEqual(pixel(png, 10, 10), [255, 255, 255], 'profile content remains above the animation');
+            assert.deepEqual(pixel(png, 200), [255, 255, 255], 'sidebar remains visible alongside the animation');
             assert.ok(pixel(png, 10)[1] > 75, 'underlying image at the transparent edge, RGB ' + pixel(png, 10));
         }
         assert.equal(colors.size, 2, 'rendered pixels must change without a video player');
