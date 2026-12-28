@@ -15,7 +15,7 @@ import {
 } from '@hydrooj/utils/lib/utils';
 import type { Context } from '../context';
 import {
-    BadRequestError, ContestNotAttendedError, ContestNotEndedError, ContestNotFoundError, ContestNotLiveError,
+    BadRequestError, ContestAlreadyAttendedError, ContestNotAttendedError, ContestNotEndedError, ContestNotFoundError, ContestNotLiveError,
     FileLimitExceededError, FileTooLargeError, ForbiddenError, HackFailedError, NoProblemError, NotFoundError,
     PermissionError, ProblemAlreadyExistError, ProblemAlreadyUsedByContestError, ProblemConfigError,
     ProblemIsReferencedError, ProblemNotAllowCopyError, ProblemNotAllowLanguageError, ProblemNotAllowPretestError,
@@ -739,6 +739,27 @@ export class ProblemDetailHandler extends ContestDetailBaseHandler {
         }
     }
 
+    private async startAssignedHomework(domainId: string, tid: ObjectId) {
+        const uid = this.user._id;
+        const startAt = new Date();
+        const candidate = { ...this.tsdoc, attend: 1, startAt };
+        if (!await canAccessHomeworkProblem(this.user, domainId, this.pdoc, this.tdoc, candidate)) {
+            throw new PermissionError(PERM.PERM_VIEW_HOMEWORK);
+        }
+        if (!this.tsdoc?.attend) {
+            try {
+                await contest.attend(domainId, tid, uid, { startAt });
+            } catch (error) {
+                if (!(error instanceof ContestAlreadyAttendedError)) throw error;
+            }
+            this.tsdoc = await contest.getStatus(domainId, tid, uid);
+            if (this.tsdoc?.startAt) return;
+        }
+        // Preserve a first-start timestamp if the learner opens two questions together.
+        this.tsdoc = await document.setStatusIfCondition(domainId, document.TYPE_CONTEST, tid, uid,
+            { attend: 1, startAt: null }, { startAt }) || await contest.getStatus(domainId, tid, uid);
+    }
+
     @route('pid', Types.ProblemId, true)
     @query('tid', Types.ObjectId, true)
     @query('reviewUid', Types.PositiveInt, true)
@@ -751,7 +772,8 @@ export class ProblemDetailHandler extends ContestDetailBaseHandler {
         domainId: string, pid: number | string, tid?: ObjectId, reviewUid?: number,
         fromRecord?: ObjectId, mergedUid?: number, answerSheet = false, trainingId?: ObjectId, chapterId?: number,
     ) {
-        const isReadRequest = ['GET', 'HEAD'].includes((this.request.method || 'GET').toUpperCase());
+        const method = (this.request.method || 'GET').toUpperCase();
+        const isReadRequest = ['GET', 'HEAD'].includes(method);
         const isReviewMistakeAction = !isReadRequest && this.constructor === ProblemDetailHandler
             && this.request.body?.operation === 'add_review_mistake' && reviewUid !== undefined
             && this.request.body?.reviewUid === undefined && this.request.body?.uid === undefined
@@ -765,6 +787,8 @@ export class ProblemDetailHandler extends ContestDetailBaseHandler {
         this.pdoc = await problem.get(domainId, pid);
         if (!this.pdoc) throw new ProblemNotFoundError(domainId, pid);
         tid ||= this.tdoc?.docId;
+        const homeworkQueue = this.tdoc?.rule === 'homework'
+            && (!!this.tdoc.homeworkQueueUid || this.request.query?.homeworkQueue === '1');
         if (trainingId || chapterId !== undefined) {
             if (!trainingId || chapterId === undefined || tid || reviewUid || fromRecord || mergedUid) {
                 throw new ValidationError('trainingId');
@@ -796,6 +820,16 @@ export class ProblemDetailHandler extends ContestDetailBaseHandler {
         if (tid) {
             if (!this.tdoc?.pids?.includes(this.pdoc.docId)) throw new ContestNotFoundError(domainId, tid);
             const readOnlyPreview = reviewStudent || scopedHomeworkPreview;
+            const speculative = /prefetch|prerender/i.test(
+                `${this.request.headers?.['sec-purpose'] || ''} ${this.request.headers?.purpose || ''}`,
+            );
+            if (homeworkQueue && method === 'GET' && this.isHomeworkReferenceStatement && !speculative
+                && !readOnlyPreview && (!this.tsdoc?.attend || !this.tsdoc.startAt)
+                && this.tdoc.assignedUsers?.includes(this.user._id)
+                && this.user.hasPriv(PRIV.PRIV_USER_PROFILE) && this.user.hasPerm(PERM.PERM_ATTEND_HOMEWORK)
+                && contest.isOngoing(this.tdoc, this.tsdoc)) {
+                await this.startAssignedHomework(domainId, tid);
+            }
             if (!readOnlyPreview && this.tdoc.rule === 'homework'
                 && !await canAccessHomeworkProblem(this.user, domainId, this.pdoc, this.tdoc, this.tsdoc)) {
                 throw new PermissionError(PERM.PERM_VIEW_HOMEWORK);
@@ -875,7 +909,7 @@ export class ProblemDetailHandler extends ContestDetailBaseHandler {
             && !homeworkReferenceReadOnly && isProgrammingProblem && !problem.isObjectiveSource(this.pdoc)
             && this.user.hasPerm(PERM.PERM_SUBMIT_PROBLEM);
         const mistakeActionUrl = this.url('problem_detail', {
-            pid: this.pdoc.docId, query: tid ? { tid } : {},
+            pid: this.pdoc.docId, query: tid ? { tid, ...(homeworkQueue ? { homeworkQueue: 1 } : {}) } : {},
         });
         const mistakeDoc = canUseMistake
             ? await mistake.get(domainId, this.user._id, this.pdoc.docId)
@@ -892,6 +926,7 @@ export class ProblemDetailHandler extends ContestDetailBaseHandler {
             udoc: this.udoc,
             psdoc: tid || homeworkReferenceReadOnly ? null : this.psdoc,
             homeworkReferenceReadOnly,
+            homeworkQueue,
             trainingChapter: this.trainingChapter,
             badgeAcTheme: await getActiveBadgeAcTheme(this.ctx, this.user, this.url.bind(this), this.domain),
             badgeAcFirstEligible: this.psdoc?.status !== STATUS.STATUS_ACCEPTED,
@@ -927,7 +962,9 @@ export class ProblemDetailHandler extends ContestDetailBaseHandler {
                 code: rdoc?.code || '',
                 lang: rdoc?.lang || '',
                 record: publicHomeworkReviewRecord(rdoc),
-                returnUrl: this.url('homework_detail', { tid, query: { uid: reviewUid } }),
+                returnUrl: homeworkQueue
+                    ? this.url('homework_main', { query: { uid: reviewUid } })
+                    : this.url('homework_detail', { tid, query: { uid: reviewUid } }),
                 ownAnswerUrl: !this.pdoc.homeworkReference && problem.canViewBy(this.pdoc, this.user)
                     ? this.url('problem_detail', { domainId, pid: this.pdoc.pid || this.pdoc.docId }) : '',
             };
@@ -935,7 +972,10 @@ export class ProblemDetailHandler extends ContestDetailBaseHandler {
             if (isProgrammingProblem && !problem.isObjectiveSource(this.pdoc)) {
                 const reviewMistake = await mistake.get(domainId, reviewStudent._id, this.pdoc.docId);
                 this.UiContext.homeworkReviewMistake = {
-                    url: this.url('problem_detail', { pid: this.pdoc.docId, query: { tid, reviewUid: reviewStudent._id } }),
+                    url: this.url('problem_detail', {
+                        pid: this.pdoc.docId,
+                        query: { tid, reviewUid: reviewStudent._id, ...(homeworkQueue ? { homeworkQueue: 1 } : {}) },
+                    }),
                     studentName: reviewStudent.displayName || reviewStudent.uname,
                     added: !!reviewMistake && reviewMistake.status !== 'mastered',
                 };
@@ -1267,8 +1307,11 @@ export class ProblemSubmitHandler extends ProblemDetailHandler {
         if (formalTid && !pretest && !contest.canShowSelfRecord.call(this, this.tdoc)) {
             // The regular record page remains hidden for contests that do not expose
             // submissions, but the editor still needs this id for its own result prompt.
+            const { homeworkQueue } = this.response.body;
             this.response.body = { rid, tid };
-            this.response.redirect = this.url(this.tdoc.rule === 'homework' ? 'homework_detail' : 'contest_problemlist', {
+            if (homeworkQueue) {
+                this.response.redirect = this.url('homework_main');
+            } else this.response.redirect = this.url(this.tdoc.rule === 'homework' ? 'homework_detail' : 'contest_problemlist', {
                 tid,
                 query: this.contestEntryQuery,
             });

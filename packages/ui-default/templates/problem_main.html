@@ -210,7 +210,7 @@
           <ol class="menu">
             <a href="javascript:;" class="menu__link edit-mode-hide" name="enter-edit-mode">
               <span class="icon icon-edit"></span>
-              {{ '选题布置作业 / 批量管理' if homeworkDestinations|length else _('Enter Edit Mode') }}
+              {{ '选择作业题目 / 批量管理' if homeworkDestinations|length else _('Enter Edit Mode') }}
             </a>
             <a href="javascript:;" class="menu__link display-mode-hide" name="leave-edit-mode">
               <span class="icon icon-edit"></span>
@@ -219,14 +219,14 @@
             <div id="problem_selection" class="display-mode-hide"></div>
             {% if homeworkDestinations|length %}
               <li class="problem-homework-shortcut display-mode-hide">
-                <label{% if homeworkDestinations|length == 1 %} hidden{% endif %}>布置到课堂
+                <label{% if homeworkDestinations|length == 1 %} hidden{% endif %}>学员所在课堂
                   <select class="textbox" data-homework-destination>
                     {% for destination in homeworkDestinations %}
                       <option value="{{ destination.url }}"{% if destination.id == handler.domain._id %} selected{% endif %}>{{ destination.name }}</option>
                     {% endfor %}
                   </select>
                 </label>
-                <button type="button" class="primary rounded button" data-homework-assign disabled>用所选题目布置作业</button>
+                <button type="button" class="primary rounded button" data-homework-assign disabled>加入学员的作业清单</button>
               </li>
             {% endif %}
             {% if handler.user.hasPerm(perm.PERM_EDIT_PROBLEM) %}

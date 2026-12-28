@@ -1,10 +1,65 @@
 import $ from 'jquery';
 import { NamedPage } from 'vj/misc/Page';
 
+const normalizeSearch = (value) => String(value || '').normalize('NFKC').trim().toLocaleLowerCase();
+
+function initHomeworkQueue(queue) {
+  const learnerSearch = queue.querySelector('[data-homework-queue-learner-search]');
+  const learners = [...queue.querySelectorAll('[data-homework-queue-learner]')];
+  if (learnerSearch) {
+    learnerSearch.addEventListener('input', () => {
+      const query = normalizeSearch(learnerSearch.value);
+      for (const learner of learners) {
+        learner.hidden = !normalizeSearch(learner.dataset.homeworkQueueLearner).includes(query);
+      }
+      queue.querySelector('[data-homework-queue-no-learner]').hidden = learners.some((learner) => !learner.hidden);
+    });
+  }
+
+  const search = queue.querySelector('[data-homework-queue-search]');
+  const states = [...queue.querySelectorAll('[data-homework-queue-view]')];
+  const panels = [...queue.querySelectorAll('[data-homework-queue-panel]')];
+  let current = 'pending';
+  function refreshQuestions() {
+    const query = normalizeSearch(search?.value);
+    for (const state of states) {
+      state.setAttribute('aria-pressed', String(state.dataset.homeworkQueueView === current));
+    }
+    let matches = false;
+    for (const panel of panels) {
+      panel.hidden = panel.dataset.homeworkQueuePanel !== current;
+      if (panel.hidden) continue;
+      for (const row of panel.querySelectorAll('[data-homework-question]')) {
+        row.hidden = !normalizeSearch(row.dataset.homeworkQuestion).includes(query);
+        if (!row.hidden) matches = true;
+      }
+      const empty = panel.querySelector('.homework-queue__empty');
+      if (empty) empty.hidden = !!query;
+    }
+    queue.querySelector('[data-homework-queue-no-question]').hidden = !query || matches;
+  }
+  search?.addEventListener('input', refreshQuestions);
+  for (const state of states) {
+    state.addEventListener('click', () => {
+      current = state.dataset.homeworkQueueView;
+      refreshQuestions();
+    });
+  }
+  queue.addEventListener('submit', (event) => {
+    const title = event.target.dataset.homeworkQuestionRemove;
+    if (title !== undefined && !window.confirm(`从该学员的作业清单移除「${title}」？`)) event.preventDefault();
+  });
+}
+
 const page = new NamedPage('homework_main', () => {
+  const queue = document.querySelector('[data-homework-queue]');
+  if (queue) {
+    initHomeworkQueue(queue);
+    return;
+  }
+
   const rosterState = { search: '', filter: 'all' };
   const studentState = { search: '', view: 'pending' };
-  const normalizeSearch = (value) => String(value || '').normalize('NFKC').trim().toLocaleLowerCase();
 
   const refreshRoster = () => {
     const root = document.querySelector('[data-homework-admin-panel]');

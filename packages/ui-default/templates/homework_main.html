@@ -3,6 +3,9 @@
 <span class="homework-meter {{ extra }}" role="progressbar" aria-label="{{ title }}完成进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ percent }}"><span style="width: {{ percent }}%;"></span></span>
 {% endmacro %}
 {% block content %}
+{% if homeworkQueue %}
+{% include "partials/homework_queue.html" %}
+{% else %}
 <div class="row"><div class="medium-12 columns">
   <section class="homework-hub{% if not canManageHomework %} homework-hub--student{% endif %}">
     <header class="homework-hub__hero">
@@ -112,4 +115,5 @@
     </div>
   </section>
 </div></div>
+{% endif %}
 {% endblock %}

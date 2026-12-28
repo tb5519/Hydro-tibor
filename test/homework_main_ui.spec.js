@@ -11,7 +11,7 @@ const stylus = require('stylus');
 const root = path.resolve(__dirname, '..');
 const template = fs.readFileSync(path.join(root, 'packages/ui-default/templates/homework_main.html'), 'utf8')
     .replace('{% extends "layout/basic.html" %}', '');
-const env = new nunjucks.Environment(null, { autoescape: true });
+const env = new nunjucks.Environment(new nunjucks.FileSystemLoader(path.join(root, 'packages/ui-default/templates')), { autoescape: true });
 const script = esbuild.buildSync({
     entryPoints: [path.join(root, 'packages/ui-default/pages/homework_main.page.js')],
     bundle: true, write: false, packages: 'external', platform: 'node', format: 'cjs',
@@ -88,6 +88,44 @@ function waitForHomeworkView(dom, view) {
         check();
     });
 }
+
+describe('individual homework question lists', () => {
+    const learners = [{ uid: 7, displayName: '小明', uname: 'ming' }, { uid: 8, displayName: '小红', uname: 'hong' }];
+    const questions = [
+        { key: 1, pid: 'P1001', title: '循环求和', sourceName: 'Python 训练', href: '/p/P1001?tid=old', completed: false },
+        { key: 2, pid: 'P1002', title: '循环练习', sourceName: 'C++ 训练', href: '/p/P1002?tid=queue', completed: true },
+    ];
+    const homeworkQueue = { learners, selected: learners[0], questions, canRemove: true };
+
+    it('groups individual questions only by completion and links straight to each problem', (t) => {
+        const { find, doc, input } = harness(t, { canManageHomework: false, homeworkQueue });
+        assert.deepEqual([...doc.querySelectorAll('[data-homework-queue-view]')].map((tab) => tab.textContent.trim()), ['未完成 1', '已完成 1']);
+        assert.equal(find('#homework-queue-pending a').getAttribute('href'), '/p/P1001?tid=old');
+        assert.equal(find('[data-homework-question-remove]'), null);
+        input('[data-homework-queue-search]', 'ｐ１００２');
+        assert.equal(find('[data-homework-queue-no-question]').hidden, false);
+        find('[data-homework-queue-view="done"]').click();
+        assert.equal(find('#homework-queue-pending').hidden, true);
+        assert.equal(find('[data-homework-queue-no-question]').hidden, true);
+        assert.equal(find('#homework-queue-done a').getAttribute('href'), '/p/P1002?tid=queue');
+    });
+
+    it('keeps teacher add and remove actions scoped to the selected learner', (t) => {
+        const { dom, find, input } = harness(t, { homeworkQueue });
+        assert.equal(find('[data-homework-queue-learner][aria-current]').getAttribute('href'), '/homework?uid=7');
+        assert.equal(find('.homework-queue__add').getAttribute('href'), '/homework/create?uid=7');
+        input('[data-homework-queue-learner-search]', 'hong');
+        assert.equal(find('[data-homework-queue-learner][aria-current]').hidden, true);
+        assert.equal(find('[data-homework-queue-learner]:last-child').hidden, false);
+        const remove = find('[data-homework-question-remove]');
+        assert.equal(remove.getAttribute('action'), '/homework');
+        assert.equal(remove.elements.operation.value, 'remove_problem');
+        assert.equal(remove.elements.uid.value, '7');
+        assert.equal(remove.elements.pid.value, '1');
+        dom.window.confirm = () => false;
+        assert.equal(remove.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true })), false);
+    });
+});
 
 describe('homework workspace experience', () => {
     it('keeps student rows collapsed and completed homework hidden until explicitly expanded', (t) => {

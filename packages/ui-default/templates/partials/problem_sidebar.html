@@ -6,7 +6,7 @@
 {% elif tdoc %}
   {% if tdoc.rule == 'homework' %}
     {% include "partials/problem_sidebar_homework.html" %}
-    {% include "partials/homework_sidebar.html" %}
+    {% if not homeworkQueue %}{% include "partials/homework_sidebar.html" %}{% endif %}
   {% else %}
     {% include "partials/problem_sidebar_contest.html" %}
     {% include "partials/contest_sidebar.html" %}

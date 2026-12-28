@@ -5,11 +5,13 @@ import {
     ContestNotFoundError, FileLimitExceededError, FileUploadError, HomeworkNotLiveError, NotAssignedError, ValidationError,
 } from '../error';
 import { Tdoc } from '../interface';
+import { isScratchDomain } from '../lib/domain_type';
 import {
     homeworkSourceDomains, preloadHomeworkProblems, presentHomeworkProblems, resolveHomeworkProblems, searchHomeworkProblems,
 } from '../lib/homework_problem_sources';
 import { canManageHomeworkReview } from '../lib/homework_review';
-import { PERM, STATUS } from '../model/builtin';
+import { loadHomeworkQueue, updateHomeworkQueue } from '../lib/homework_queue';
+import { BUILTIN_ROLES, PERM, PRIV, STATUS } from '../model/builtin';
 import * as contest from '../model/contest';
 import * as discussion from '../model/discussion';
 import domain from '../model/domain';
@@ -120,6 +122,29 @@ async function getHomeworkStudentOptions(domainId: string) {
         }));
 }
 
+async function getHomeworkQueueLearners(handler: Handler, uids?: number[]) {
+    const { _id: domainId, owner, roles } = handler.domain;
+    const members = await domain.getMultiUserInDomain(domainId, {
+        join: true, blockedByStudentManagement: { $ne: true },
+        uid: uids ? { $in: uids } : { $gt: 1 },
+    }).project({ uid: 1, role: 1 }).toArray();
+    const accounts = await user.coll.find({ _id: { $in: members.map((member) => member.uid) } })
+        .project<{ _id: number, priv: number }>({ _id: 1, priv: 1 }).toArray();
+    const privs = new Map(accounts.map((account) => [account._id, account.priv]));
+    const eligible = members.filter((member) => {
+        const priv = privs.get(member.uid) || 0;
+        const role = member.role || 'default';
+        const permission = BigInt(roles?.[role] ?? BUILTIN_ROLES?.[role] ?? 0);
+        return member.uid > 1 && member.uid !== owner && member.uid !== handler.user._id
+            && (priv & PRIV.PRIV_USER_PROFILE) && !(priv & PRIV.PRIV_MANAGE_ALL_DOMAIN)
+            && (permission & PERM.PERM_EDIT_DOMAIN) !== PERM.PERM_EDIT_DOMAIN;
+    }).map((member) => member.uid);
+    const people = await user.getListForRender(domainId, eligible, false);
+    return eligible.filter((uid) => people[uid]).map((uid) => ({
+        uid, uname: people[uid].uname, displayName: people[uid].displayName || people[uid].uname,
+    })).sort((a, b) => a.displayName.localeCompare(b.displayName, 'zh-CN') || a.uid - b.uid);
+}
+
 function homeworkVisibilityQuery(uid: number) {
     return {
         $or: [
@@ -148,6 +173,50 @@ async function autoAttendAssignedUsers(domainId: string, tid: ObjectId, uids: nu
 }
 
 class HomeworkMainHandler extends Handler {
+    async showHomeworkQueue(domainId: string, uid: number, canManageHomework: boolean, canCreateHomework: boolean) {
+        const learners = canManageHomework ? await getHomeworkQueueLearners(this) : [];
+        const selected = uid ? learners.find((item) => item.uid === uid) : learners[0];
+        if (canManageHomework && uid && !selected) throw new ValidationError('uid', null, '请选择当前课堂的学员。');
+        const visibility = this.user.hasPerm(PERM.PERM_VIEW_HIDDEN_HOMEWORK, PERM.PERM_EDIT_HOMEWORK)
+            ? {} : homeworkVisibilityQuery(this.user._id);
+        const target = canManageHomework ? selected?.uid : this.user._id;
+        const items = target ? await loadHomeworkQueue(domainId, target, visibility) : [];
+        const questions = items.map((item) => {
+            const canReview = this.user.hasPerm(PERM.PERM_EDIT_HOMEWORK) || this.user.own(item, PERM.PERM_EDIT_HOMEWORK_SELF);
+            return {
+                key: item.pid, title: item.title, pid: item.pidLabel, sourceName: item.sourceName, completed: item.completed,
+                href: !canManageHomework || canReview
+                    ? this.url('problem_detail', {
+                        pid: item.pid,
+                        query: { tid: canManageHomework ? item.reviewTid : item.tid, homeworkQueue: '1', ...(canManageHomework ? { reviewUid: target } : {}) },
+                    })
+                    : '',
+            };
+        });
+        this.response.addHeader('Cache-Control', 'private, no-store');
+        this.response.template = 'homework_main.html';
+        this.response.body = {
+            homeworkQueue: {
+                learners, selected, questions,
+                canRemove: this.user.hasPerm(PERM.PERM_CREATE_HOMEWORK, PERM.PERM_EDIT_HOMEWORK),
+            },
+            canManageHomework, canCreateHomework,
+        };
+    }
+
+    @param('uid', Types.PositiveInt)
+    @param('pid', Types.PositiveInt)
+    async postRemoveProblem(domainId: string, uid: number, pid: number) {
+        this.checkPerm(PERM.PERM_CREATE_HOMEWORK, PERM.PERM_EDIT_HOMEWORK);
+        if (isScratchDomain(this.domain) || !(await getHomeworkQueueLearners(this, [uid])).length) throw new ValidationError('uid');
+        const visibility = this.user.hasPerm(PERM.PERM_VIEW_HIDDEN_HOMEWORK, PERM.PERM_EDIT_HOMEWORK)
+            ? {} : homeworkVisibilityQuery(this.user._id);
+        if (!(await loadHomeworkQueue(domainId, uid, visibility)).some((item) => item.pid === pid)) throw new ValidationError('pid');
+        await updateHomeworkQueue(domainId, uid, this.user._id, [pid], true);
+        this.response.body = { ok: true };
+        this.response.redirect = this.url('homework_main', { query: { uid } });
+    }
+
     async getStudentHomeworkProgress(domainId: string, query: any) {
         const tdocs = (await contest.getMulti(domainId, {
             rule: 'homework',
@@ -256,12 +325,17 @@ class HomeworkMainHandler extends Handler {
     @param('q', Types.String, true)
     @param('view', Types.String, true)
     @param('category', Types.String, true)
-    async get(domainId: string, group = '', page = 1, q = '', requestedView = '', requestedCategory = '') {
+    @param('uid', Types.PositiveInt, true)
+    async get(domainId: string, group = '', page = 1, q = '', requestedView = '', requestedCategory = '', uid = 0) {
         const canViewAllHomework = this.user.hasPerm(PERM.PERM_VIEW_HIDDEN_HOMEWORK);
         const canManageHomework = canViewAllHomework
             || this.user.hasPerm(PERM.PERM_CREATE_HOMEWORK)
             || this.user.hasPerm(PERM.PERM_EDIT_HOMEWORK);
         const canCreateHomework = this.user.hasPerm(PERM.PERM_CREATE_HOMEWORK);
+        if (!isScratchDomain(this.domain)) {
+            await this.showHomeworkQueue(domainId, uid, canManageHomework, canCreateHomework);
+            return;
+        }
         const view = canManageHomework && requestedView !== 'assignments' ? 'students' : 'assignments';
         const groups = canViewAllHomework
             ? (await user.listGroup(domainId)).map((i) => i.name)
@@ -400,6 +474,12 @@ class HomeworkDetailHandler extends Handler {
     @param('page', Types.PositiveInt, true)
     async get(domainId: string, tid: ObjectId, page = 1) {
         if (this.tdoc.rule !== 'homework') throw new ContestNotFoundError(domainId, tid);
+        if (this.tdoc.homeworkQueueUid) {
+            this.response.redirect = this.url('homework_main', {
+                query: this.user._id === this.tdoc.homeworkQueueUid ? {} : { uid: this.tdoc.homeworkQueueUid },
+            });
+            return;
+        }
         const canViewAssignedProgress = this.user.own(this.tdoc)
             || this.user.hasPerm(PERM.PERM_VIEW_HIDDEN_HOMEWORK)
             || canManageHomeworkReview(this.user, this.tdoc);
@@ -486,6 +566,7 @@ async function editableHomework(handler: Handler, domainId: string, tid?: Object
     }
     const homework = await contest.get(domainId, tid);
     if (homework.rule !== 'homework') throw new ContestNotFoundError(domainId, tid);
+    if (homework.homeworkQueueUid) throw new ValidationError('tid', null, '请在学员的作业清单中调整题目。');
     handler.checkPerm(handler.user.own(homework) ? PERM.PERM_EDIT_HOMEWORK_SELF : PERM.PERM_EDIT_HOMEWORK);
     return homework;
 }
@@ -506,17 +587,21 @@ class HomeworkEditHandler extends Handler {
     @param('tid', Types.ObjectId, true)
     @param('sourceDomain', Types.DomainId, true)
     @param('sourcePids', Types.String, true)
-    async get(domainId: string, tid: ObjectId, sourceDomain = domainId, sourcePids = '') {
+    @param('uid', Types.PositiveInt, true)
+    async get(domainId: string, tid: ObjectId, sourceDomain = domainId, sourcePids = '', uid = 0) {
         const tdoc = await editableHomework(this, domainId, tid);
+        const homeworkQueue = !tid && !isScratchDomain(this.domain);
+        const pidsFromBank = sourcePids || (typeof this.request.query?.pids === 'string' ? this.request.query.pids : '');
         const [homeworkStudentOptions, sourceDomains, homeworkProblems] = await Promise.all([
-            getHomeworkStudentOptions(domainId), homeworkSourceDomains(this),
-            tdoc ? presentHomeworkProblems(domainId, tdoc) : preloadHomeworkProblems(this, sourceDomain, sourcePids),
+            homeworkQueue ? getHomeworkQueueLearners(this) : getHomeworkStudentOptions(domainId), homeworkSourceDomains(this),
+            tdoc ? presentHomeworkProblems(domainId, tdoc) : preloadHomeworkProblems(this, sourceDomain, pidsFromBank),
         ]);
+        const selected = homeworkQueue && homeworkStudentOptions.some((item) => item.uid === uid) ? String(uid) : '';
         this.response.template = 'homework_edit.html';
         this.response.body = {
-            tdoc,
+            tdoc, homeworkQueue,
             pids: tid ? tdoc.pids.join(',') : '',
-            assignedUsers: tid ? (tdoc.assignedUsers || []).join(',') : '',
+            assignedUsers: tid ? (tdoc.assignedUsers || []).join(',') : selected,
             homeworkCategory: tid ? normalizeHomeworkCategory(tdoc.homeworkCategory) : '',
             homeworkStudentOptions,
             homeworkSourceDomains: sourceDomains,
@@ -524,6 +609,23 @@ class HomeworkEditHandler extends Handler {
             homeworkSourceSearchUrl: this.url('homework_problem_sources', { query: tid ? { tid } : {} }),
             page_name: tid ? 'homework_edit' : 'homework_create',
         };
+    }
+
+    @param('assignedUsers', Types.String)
+    @param('problemSources', Types.Content)
+    async postAddProblems(domainId: string, assignedUsers: string, problemSources: string) {
+        this.checkPerm(PERM.PERM_CREATE_HOMEWORK);
+        if (this.request.params.tid || isScratchDomain(this.domain)) throw new ValidationError('tid');
+        const recipients = [...new Set(assignedUsers.split(',').map((uid) => Number(uid)))];
+        if (!recipients.length || recipients.some((uid) => !Number.isSafeInteger(uid) || uid < 2)
+            || (await getHomeworkQueueLearners(this, recipients)).length !== recipients.length) {
+            throw new ValidationError('assignedUsers', null, '请选择当前课堂的学员。');
+        }
+        const pids = await resolveHomeworkProblems(this, null, problemSources);
+        if (!pids.length) throw new ValidationError('problemSources', null, '请至少选择一道题。');
+        await Promise.all(recipients.map((uid) => updateHomeworkQueue(domainId, uid, this.user._id, pids)));
+        this.response.body = { ok: true };
+        this.response.redirect = this.url('homework_main', { query: { uid: recipients[0] } });
     }
 
     @param('tid', Types.ObjectId, true)
@@ -581,9 +683,7 @@ class HomeworkEditHandler extends Handler {
     @param('tid', Types.ObjectId)
     @param('assignedUsers', Types.String, true)
     async postAddStudents(domainId: string, tid: ObjectId, assignedUsers = '') {
-        const tdoc = await contest.get(domainId, tid);
-        if (!this.user.own(tdoc)) this.checkPerm(PERM.PERM_EDIT_HOMEWORK);
-        else this.checkPerm(PERM.PERM_EDIT_HOMEWORK_SELF);
+        const tdoc = await editableHomework(this, domainId, tid);
         const resolvedUsers = await resolveHomeworkRecipients(domainId, assignedUsers);
         const addedUsers = resolvedUsers.filter((uid) => !(tdoc.assignedUsers || []).includes(uid));
         if (!addedUsers.length) throw new ValidationError('assignedUsers');
@@ -600,6 +700,7 @@ class HomeworkEditHandler extends Handler {
     @param('tid', Types.ObjectId)
     async postDelete(domainId: string, tid: ObjectId) {
         const tdoc = await contest.get(domainId, tid);
+        if (tdoc.rule !== 'homework' || tdoc.homeworkQueueUid) throw new ContestNotFoundError(domainId, tid);
         if (!this.user.own(tdoc)) this.checkPerm(PERM.PERM_EDIT_HOMEWORK);
         await Promise.all([
             record.updateMulti(domainId, { domainId, contest: tid }, undefined, undefined, { contest: '' }),

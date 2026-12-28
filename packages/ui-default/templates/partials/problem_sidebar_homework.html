@@ -7,6 +7,7 @@
 {% endif %}
   <div>
     <ol class="menu">
+    {% set homeworkQuery = {tid:tdoc.docId, homeworkQueue:1} if homeworkQueue else {tid:tdoc.docId} %}
     {% if not homeworkReferenceReadOnly and (model.contest.isOngoing(tdoc, tsdoc) or model.contest.isExtended(tdoc, tsdoc)) %}
     {% if page_name == 'homework_detail_problem' and handler.ctx.setting.get('ui-default.enableScratchpad') %}
       <li class="menu__item scratchpad--hide nojs--hide"><a class="menu__link highlight" name="problem-sidebar__open-scratchpad" href="javascript:;" data-global-hotkey="alt+e">
@@ -16,11 +17,11 @@
         <span class="icon icon-enlarge"></span> {{ _('Quit Scratchpad') }} (Alt+Q)
       </a></li>
     {% else %}
-      <li class="menu__item"><a class="menu__link" href="{{ url('problem_detail', pid=pdoc.pid|default(pdoc.docId), query={tid:tdoc.docId}) }}">
+      <li class="menu__item"><a class="menu__link" href="{{ url('problem_detail', pid=pdoc.pid|default(pdoc.docId), query=homeworkQuery) }}">
         <span class="icon icon-flag"></span> {{ _('View Problem') }}
       </a></li>
     {% endif %}
-      <li class="menu__item scratchpad--hide ui-v2-sidebar-submit"><a class="menu__link{% if page_name == 'homework_detail_problem_submit' %} active{% endif %}" href="{{ url('problem_submit', pid=pdoc.pid|default(pdoc.docId), query={tid:tdoc.docId}) }}">
+      <li class="menu__item scratchpad--hide ui-v2-sidebar-submit"><a class="menu__link{% if page_name == 'homework_detail_problem_submit' %} active{% endif %}" href="{{ url('problem_submit', pid=pdoc.pid|default(pdoc.docId), query=homeworkQuery) }}">
         <span class="icon icon-send"></span> {{ _('Submit') }}
       </a></li>
     {% elif model.contest.isDone(tdoc) and not pdoc.homeworkReference %}
@@ -30,6 +31,18 @@
     {% endif %}
     {% if page_name == 'homework_detail_problem' %}
       {% include "partials/problem_mistake_action.html" %}
+    {% endif %}
+    {% if homeworkQueue %}
+      {% if tsdoc.attend %}
+      <li class="menu__item"><a class="menu__link" href="{{ url('record_main', query={uidOrName:handler.user._id, tid:tdoc.docId, pid:pdoc.docId}) }}">
+        <span class="icon icon-flag"></span> {{ _('My Recent Submissions') }}
+      </a></li>
+      {% endif %}
+      {% if page_name != 'homework_detail_problem' %}
+      <li class="menu__item"><a class="menu__link" href="{{ url('homework_main') }}">
+        <span class="icon icon-homework"></span> 返回作业清单
+      </a></li>
+      {% endif %}
     {% endif %}
     {% if not pdoc.homeworkReference and (handler.user.own(pdoc, perm.PERM_EDIT_PROBLEM_SELF) or handler.user.hasPerm(perm.PERM_EDIT_PROBLEM)) %}
       <li class="menu__seperator"></li>

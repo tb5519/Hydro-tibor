@@ -73,13 +73,38 @@
   .homework-compose__tips .icon { color: #3986dc; }
   .homework-compose__actions { display: flex; flex-wrap: wrap; gap: .6rem; margin-top: 1.45rem; }
   .homework-compose__actions .button { margin: 0; border-radius: 9px; }
+  .homework-queue-compose { background: #fff; }
+  .homework-queue-compose__students { min-width: 0; margin: 0; padding: 0; border: 0; }
+  .homework-queue-compose__students legend { margin: 0 0 .55rem; color: #24476f; font-size: 1.02rem; font-weight: 700; }
+  .homework-queue-compose label.homework-queue-compose__search { display: flex; align-items: center; gap: .45rem; margin: 0 0 .55rem; padding: 0 .7rem; border: 1px solid #cdddf0; border-radius: 9px; }
+  .homework-queue-compose__search:focus-within { outline: 2px solid #8eb9ff; outline-offset: 2px; }
+  .homework-queue-compose .homework-queue-compose__search input { margin: 0; padding: .65rem 0; border: 0; outline: 0; background: transparent; box-shadow: none; }
+  .homework-queue-compose__roster { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .4rem; max-height: 11.8rem; overflow-y: auto; }
+  .homework-queue-compose label.homework-queue-compose__student { display: flex; gap: .5rem; align-items: center; min-width: 0; min-height: 2.55rem; padding: .3rem .55rem; margin: 0; border: 1px solid #e3ecf6; border-radius: 8px; color: #234264; font-weight: 600; cursor: pointer; }
+  .homework-queue-compose label.homework-queue-compose__student[hidden], .homework-queue-compose__no-results[hidden] { display: none; }
+  .homework-queue-compose__student:hover { background: #f6f9fd; }
+  .homework-queue-compose__student:has(:checked) { border-color: #b8d3f6; background: #eef6ff; color: #1e5eaa; }
+  .homework-queue-compose__student input { flex: none; margin: 0; }
+  .homework-queue-compose__student-name { min-width: 0; overflow-wrap: anywhere; }
+  .homework-queue-compose__student small { margin-left: auto; flex: none; white-space: nowrap; font-weight: 400; color: #586f87; }
+  .homework-queue-compose__no-results { margin: .5rem 0 0; color: #586f87; }
+  .homework-queue-compose__footer { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .8rem; padding: .95rem 1.6rem; border-top: 1px solid #e2edf9; background: #f6faff; }
+  .homework-queue-compose__footer p { margin: 0; color: #486786; font-size: .9rem; }
+  .homework-queue-compose__footer .homework-compose__actions { margin: 0 0 0 auto; }
+  .homework-queue-compose__footer button:disabled { opacity: .55; cursor: not-allowed; }
+  @media (max-width: 900px) { .homework-queue-compose__roster { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
   @media (max-width: 639px) {
     .homework-compose__hero, .homework-compose__body { padding-right: 1rem; padding-left: 1rem; }
     .homework-compose__hero { flex-direction: column; }
     .homework-compose__grid { grid-template-columns: 1fr; gap: 0; }
     .homework-picker__fields { grid-template-columns: 1fr; }
+    .homework-queue-compose__footer { padding-right: 1rem; padding-left: 1rem; }
+    .homework-queue-compose__roster { grid-template-columns: 1fr; }
   }
 </style>
+{% if homeworkQueue %}
+{% include "partials/homework_queue_compose.html" %}
+{% else %}
 <div class="row"><div class="medium-10 medium-centered columns">
   <form method="post" class="homework-compose">
     <div class="homework-compose__hero">
@@ -107,25 +132,7 @@
         <div data-homework-local-pids>
           {{ form.form_text({ columns:null, label:'本课堂题目 ID', name:'pids', placeholder:'多个数字 ID 用逗号分隔', value:pids }) }}
         </div>
-        {% if homeworkSourceDomains|length %}
-        <div class="homework-picker" data-homework-picker hidden
-             data-search-url="{{ homeworkSourceSearchUrl }}" data-initial="{{ homeworkProblems|default([])|json }}">
-          <div class="homework-picker__fields">
-            <label>来源题库
-              <select class="textbox" data-homework-source>{% for source in homeworkSourceDomains %}<option value="{{ source.id }}">{{ source.name }}</option>{% endfor %}</select>
-            </label>
-            <label>选择题目
-              <input class="textbox" type="search" data-homework-query autocomplete="off" placeholder="搜索题号或标题" aria-controls="homework-problem-results">
-            </label>
-          </div>
-          <div class="homework-picker__matches" data-homework-matches hidden>
-            <p data-homework-status role="status"></p>
-            <div id="homework-problem-results" class="homework-picker__results" data-homework-results></div>
-          </div>
-          <ul class="homework-picker__selected" aria-label="已选题目" data-homework-selected></ul>
-          <input type="hidden" name="problemSources" disabled>
-        </div>
-        {% endif %}
+        {% include "partials/homework_problem_picker.html" %}
       </div>
 
       <div class="homework-compose__block">
@@ -210,4 +217,5 @@
     </div>
   </form>
 </div></div>
+{% endif %}
 {% endblock %}

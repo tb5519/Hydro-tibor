@@ -27,6 +27,7 @@ import { withDomainMembershipRemoval } from '../lib/domain_membership';
 import { getDomainRankingMode } from '../lib/domain_ranking';
 import { DOMAIN_TYPES, DomainType, isScratchDomain } from '../lib/domain_type';
 import { getHomePosterConfig } from '../lib/home_poster';
+import { loadHomeworkQueue } from '../lib/homework_queue';
 import { getImageWarmupPage } from '../lib/image_prewarm';
 import { getBackgroundVideoWarmup } from '../lib/background_video_prewarm';
 import * as mail from '../lib/mail';
@@ -162,6 +163,7 @@ export class HomeHandler extends Handler {
             .map((i) => i.name);
         const tdocs = await contest.getMulti(domainId, {
             rule: 'homework',
+            homeworkQueueUid: { $exists: false },
             ...this.user.hasPerm(PERM.PERM_VIEW_HIDDEN_HOMEWORK)
                 ? {}
                 : homeworkVisibilityQuery(this.user._id, groups),
@@ -176,40 +178,16 @@ export class HomeHandler extends Handler {
 
     async getAssignedHomeworkProgress(domainId: string, limit = 4) {
         if (!this.user.hasPriv(PRIV.PRIV_USER_PROFILE) || !this.user.hasPerm(PERM.PERM_VIEW_HOMEWORK)) {
-            return { items: [], completedItems: [], total: 0 };
+            return { items: [], total: 0, pending: 0, completed: 0 };
         }
-        const homeworkQuery = {
-            rule: 'homework',
-            homeworkNoDeadline: true,
-            assignedUsers: this.user._id,
-        };
-        // Keep a compact summary of completed homework on the homepage while
-        // reserving the full progress cards for work that still needs attention.
-        // A bounded lookback avoids turning the homepage into an unbounded
-        // per-user status query for long-running classes.
-        const fetchLimit = Math.max(limit, 100);
-        const [tdocs, total] = await Promise.all([
-            contest.getMulti(domainId, homeworkQuery).sort({ beginAt: -1, _id: -1 }).limit(fetchLimit).toArray(),
-            contest.count(domainId, homeworkQuery),
-        ]);
-        const tsdict = await contest.getListStatus(domainId, this.user._id, tdocs.map((tdoc) => tdoc.docId));
-        const items = tdocs.map((tdoc) => {
-            const tsdoc = tsdict[tdoc.docId.toHexString()];
-            const totalProblems = tdoc.pids.length;
-            const doneProblems = tdoc.pids.filter((pid) => tsdoc?.detail?.[pid]?.status === STATUS.STATUS_ACCEPTED).length;
-            const percent = totalProblems ? Math.round(100 * doneProblems / totalProblems) : 0;
-            return {
-                id: tdoc.docId,
-                title: tdoc.title,
-                doneProblems,
-                totalProblems,
-                percent,
-                done: totalProblems > 0 && doneProblems === totalProblems,
-            };
-        });
-        const activeItems = items.filter((item) => !item.done).slice(0, limit);
-        const completedItems = items.filter((item) => item.done);
-        return { items: activeItems, completedItems, total };
+        const queue = await loadHomeworkQueue(domainId, this.user._id);
+        const pending = queue.filter((item) => !item.completed);
+        const items = (pending.length ? pending : queue).slice(0, limit).map((item) => ({
+            title: item.title,
+            completed: item.completed,
+            url: this.url('problem_detail', { pid: item.pid, query: { tid: item.tid, homeworkQueue: 1 } }),
+        }));
+        return { items, total: queue.length, pending: pending.length, completed: queue.length - pending.length };
     }
 
     async getContest(domainId: string, limit = 10) {

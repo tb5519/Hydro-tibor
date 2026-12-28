@@ -15,7 +15,7 @@ export function bindHomeworkProblemPicker(picker: HTMLElement) {
   const results = picker.querySelector<HTMLElement>('[data-homework-results]')!;
   const list = picker.querySelector<HTMLElement>('[data-homework-selected]')!;
   const value = picker.querySelector<HTMLInputElement>('[name="problemSources"]')!;
-  const local = picker.closest('form')!.querySelector<HTMLElement>('[data-homework-local-pids]')!;
+  const local = picker.closest('form')!.querySelector<HTMLElement>('[data-homework-local-pids]');
   const names = new Map(Array.from(source.options, option => [option.value, option.text]));
   const initial: HomeworkProblem[] = JSON.parse(picker.dataset.initial!);
   const selected = new Map(initial.map(problem => [keyOf(problem), problem]));
@@ -48,6 +48,7 @@ export function bindHomeworkProblemPicker(picker: HTMLElement) {
       button.setAttribute('aria-pressed', String(chosen));
       button.lastElementChild!.textContent = chosen ? '已选' : '＋';
     });
+    value.dispatchEvent(new Event('change', { bubbles: true }));
   }
 
   function showStatus(message: string) {
@@ -124,8 +125,10 @@ export function bindHomeworkProblemPicker(picker: HTMLElement) {
   });
 
   syncSelection();
-  local.querySelector<HTMLInputElement>('[name="pids"]')!.disabled = true;
-  local.hidden = true;
+  if (local) {
+    local.querySelector<HTMLInputElement>('[name="pids"]')!.disabled = true;
+    local.hidden = true;
+  }
   picker.hidden = false;
   value.disabled = false;
 }

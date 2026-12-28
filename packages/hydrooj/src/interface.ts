@@ -337,6 +337,10 @@ export interface Tdoc extends Document {
     assignedUsers?: number[];
     /** A long-running homework with no student-facing deadline. */
     homeworkNoDeadline?: boolean;
+    /** Individual question queue, stored in the homework record for judging and access. */
+    homeworkQueueUid?: number;
+    /** Questions removed from this learner's list, including those inherited from older homework. */
+    homeworkQueueRemovedPids?: number[];
     /** Optional teacher-defined folder/category for organising homework. */
     homeworkCategory?: string;
     files?: FileInfo[];

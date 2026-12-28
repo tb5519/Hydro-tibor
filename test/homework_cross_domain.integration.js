@@ -224,6 +224,109 @@ async function run() {
     const otherPage = response(await get(other, `/d/${cpp}/p/${cppPid}`));
     assert(!otherPage.homeworkAccepted);
     console.log('PASS independent source join exposes the learner’s homework AC in both source views without copying submissions');
+
+    const homeworkList = `/d/${cpp}/homework`;
+    const queueRows = async (agent, query = {}) => (response(await get(agent, homeworkList).query(query))).homeworkQueue.questions;
+    const foreignMembership = () => domains.collUser.findOne({ domainId: py, uid: otherStudentId, join: true });
+    const queuePrefill = response(await get(teacher, createUrl).query({ uid: studentId, sourceDomain: py, sourcePids: pyPid }));
+    assert.equal(queuePrefill.homeworkQueue, true);
+    assert.equal(queuePrefill.assignedUsers, String(studentId));
+    assert.deepEqual(queuePrefill.homeworkProblems, prefill.homeworkProblems);
+    assert.deepEqual(queuePrefill.homeworkStudentOptions.map(({ uid }) => uid).sort(), [studentId, otherStudentId].sort());
+    const composeHtml = await teacher.get(createUrl).set('Accept', 'text/html').query({ uid: studentId, sourceDomain: py, sourcePids: pyPid });
+    response(composeHtml);
+    assert.match(composeHtml.text, /给学员添加题目/);
+    assert.match(composeHtml.text, /name="operation" value="add_problems"/);
+    assert(!composeHtml.text.includes('name="homeworkCategory"'));
+
+    const addProblems = (agent, recipients, entries) => post(agent, createUrl, {
+        operation: 'add_problems', assignedUsers: recipients.join(','), problemSources: JSON.stringify(entries),
+    });
+    const queueDoc = (uid) => contests.getMulti(cpp, { rule: 'homework', homeworkQueueUid: uid }).toArray();
+    const initialRows = await queueRows(student);
+    assert.deepEqual(initialRows.map(({ key }) => key).sort(), [alias, local].sort());
+    assert(initialRows.every(({ completed }) => completed));
+    assert.equal((await queueRows(other)).length, 0);
+    denied(await addProblems(student, [otherStudentId], [choices[0]]));
+    denied(await addProblems(teacher, [studentId, foreignOwner], [choices[0]]));
+    denied(await addProblems(teacher, [studentId], [p(foreign, foreignPid)]));
+    response(await addProblems(teacher, [studentId, otherStudentId], [choices[0], choices[0]]));
+
+    const [studentQueue] = await queueDoc(studentId);
+    const [otherQueue] = await queueDoc(otherStudentId);
+    assert.deepEqual(studentQueue.assignedUsers, [studentId]);
+    assert.deepEqual(otherQueue.assignedUsers, [otherStudentId]);
+    assert.notEqual(String(studentQueue.docId), String(otherQueue.docId));
+    assert.deepEqual(studentQueue.pids, [alias]);
+    const addedFromForm = await teacher.post(createUrl).type('form').send({
+        operation: 'add_problems', assignedUsers: String(studentId), problemSources: JSON.stringify(choices),
+    });
+    response(addedFromForm, 302);
+    assert.equal(addedFromForm.headers.location, `${homeworkList}?uid=${studentId}`);
+    assert.equal((await queueDoc(studentId)).length, 1);
+    assert.deepEqual((await contests.get(cpp, studentQueue.docId)).pids, [alias, local]);
+    assert.deepEqual((await contests.get(cpp, tid)).pids, assignment.pids);
+    assert((await queueRows(student)).every(({ completed }) => completed));
+    assert.equal((await queueRows(student)).length, 2);
+    assert.equal((await queueRows(teacher, { uid: studentId })).length, 2);
+    assert.equal((await queueRows(other, { uid: studentId })).length, 1);
+
+    const [pending] = await queueRows(other);
+    assert.equal(pending.completed, false);
+    assert.equal(pending.key, alias);
+    assert(pending.href.startsWith(`/d/${cpp}/p/${alias}?`));
+    assert.equal(await foreignMembership(), null);
+    const pendingEditor = response(await get(other, pending.href));
+    assert.equal(pendingEditor.pdoc.title, 'Python addition');
+    assert.equal(pendingEditor.codeLang, 'py.py3');
+    denied(await get(student, pending.href));
+    assert.equal(await foreignMembership(), null);
+
+    const pendingSubmit = new URL(pending.href, origin);
+    pendingSubmit.pathname += '/submit';
+    const queueSubmission = response(await post(other, pendingSubmit.pathname + pendingSubmit.search, { lang: 'py.py3', code: 'print(1)' }));
+    const queueRid = new ObjectId(queueSubmission.rid);
+    assert((await records.get(cpp, queueRid)).contest.equals(otherQueue.docId));
+    await JudgeResultCallbackContext.end(cpp, queueRid, { status: STATUS.STATUS_ACCEPTED, score: 100 });
+    assert.equal((await queueRows(other))[0].completed, true);
+    assert.equal(await foreignMembership(), null);
+
+    const remove = (agent, uid, pid) => post(agent, homeworkList, { operation: 'remove_problem', uid, pid });
+    denied(await remove(other, studentId, alias));
+    response(await remove(teacher, studentId, alias));
+    assert.deepEqual((await queueRows(student)).map(({ key }) => key), [local]);
+    assert.deepEqual((await queueRows(other)).map(({ key }) => key), [alias]);
+    assert.deepEqual((await contests.get(cpp, tid)).pids, assignment.pids);
+    response(await addProblems(teacher, [studentId], [choices[0]]));
+    assert.equal((await queueRows(student)).find(({ key }) => key === alias).completed, true);
+    console.log('PASS learner queues, multi-recipient adding, deduplication, legacy AC, direct cross-bank judging, private scope and remove/re-add');
+
+    const legacyOnlyPid = await problems.add(cpp, 'P1002', 'Legacy without a start time', 'Print 1.', teacherId, []);
+    await problems.edit(cpp, legacyOnlyPid, { config: 'type: default\ntime: 1s\nmemory: 256m\n' });
+    const legacyEnd = new Date(Date.now() + 86400000);
+    const legacyOnlyTid = await contests.add(cpp, 'Older homework', '', teacherId, 'homework',
+        new Date(Date.now() - 86400000), legacyEnd, [legacyOnlyPid], false, {
+            assignedUsers: [studentId], penaltySince: legacyEnd, penaltyRules: {},
+        });
+    await contests.attend(cpp, legacyOnlyTid, studentId);
+    assert.equal((await contests.getStatus(cpp, legacyOnlyTid, studentId)).startAt, undefined);
+    const legacyRow = (await queueRows(student)).find(({ key }) => key === legacyOnlyPid);
+    assert.equal(legacyRow.completed, false);
+    assert.match(legacyRow.href, /homeworkQueue=1/);
+    const homepage = response(await get(student, `/d/${cpp}/`)).assignedHomeworkProgress;
+    assert.deepEqual({ total: homepage.total, completed: homepage.completed, pending: homepage.pending }, { total: 3, completed: 2, pending: 1 });
+    assert.deepEqual(homepage.items[0], { url: legacyRow.href, title: legacyRow.title, completed: false });
+    const reviewRow = (await queueRows(teacher, { uid: studentId })).find(({ key }) => key === legacyOnlyPid);
+    assert.equal(response(await get(teacher, reviewRow.href)).homeworkReview.returnUrl, `${homeworkList}?uid=${studentId}`);
+    denied(await get(other, legacyRow.href));
+    assert.equal((await contests.getStatus(cpp, legacyOnlyTid, studentId)).startAt, undefined);
+    response(await get(student, legacyRow.href));
+    const legacyStart = (await contests.getStatus(cpp, legacyOnlyTid, studentId)).startAt;
+    assert(legacyStart instanceof Date);
+    response(await get(student, legacyRow.href));
+    assert.deepEqual((await contests.getStatus(cpp, legacyOnlyTid, studentId)).startAt, legacyStart);
+    console.log('PASS old assignments open directly for their learner, and teacher review returns to the same learner');
+
     if (process.env.HOMEWORK_CROSS_SERVE === '1') {
         response(await post(teacher, editUrl, { operation: 'add_students', assignedUsers: String(otherStudentId) }));
         assert.equal(await domains.collUser.findOne({ domainId: py, uid: otherStudentId, join: true }), null);

@@ -1,0 +1,23 @@
+{% if homeworkSourceDomains|length %}
+<div class="homework-picker" data-homework-picker hidden
+     data-search-url="{{ homeworkSourceSearchUrl }}" data-initial="{{ homeworkProblems|default([])|json }}">
+  <div class="homework-picker__fields">
+    <label>来源题库
+      <select class="textbox" data-homework-source>
+        {% for source in homeworkSourceDomains %}
+        <option value="{{ source.id }}"{% if homeworkQueue and homeworkProblems|length and homeworkProblems[0].domainId == source.id %} selected{% endif %}>{{ source.name }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>选择题目
+      <input class="textbox" type="search" data-homework-query autocomplete="off" placeholder="搜索题号或标题" aria-controls="homework-problem-results">
+    </label>
+  </div>
+  <div class="homework-picker__matches" data-homework-matches hidden>
+    <p data-homework-status role="status"></p>
+    <div id="homework-problem-results" class="homework-picker__results" data-homework-results></div>
+  </div>
+  <ul class="homework-picker__selected" aria-label="已选题目" data-homework-selected></ul>
+  <input type="hidden" name="problemSources" disabled>
+</div>
+{% endif %}

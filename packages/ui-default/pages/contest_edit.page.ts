@@ -10,6 +10,7 @@ import { NamedPage } from 'vj/misc/Page';
 import { i18n, request } from 'vj/utils';
 
 const page = new NamedPage(['contest_edit', 'contest_create', 'homework_create', 'homework_edit'], (pagename) => {
+  if (document.querySelector('[data-homework-queue-compose]')) return;
   UserSelectAutoComplete.getOrConstruct<true>($('[name="maintainer"]'), { multi: true, clearDefaultValue: false });
   if (pagename.startsWith('homework')) {
     const picker = document.querySelector<HTMLElement>('[data-homework-picker]');

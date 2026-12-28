@@ -1,40 +1,34 @@
-{% if assignedHomeworkProgress.items.length or assignedHomeworkProgress.completedItems.length or enrolledTrainingProgress.items.length or domain.bulletin %}
+{% set hasLearningProgress = assignedHomeworkProgress.total or enrolledTrainingProgress.items.length %}
+{% if hasLearningProgress or domain.bulletin %}
   <div class="section ui-v2-home-panel ui-v2-home-panel--bulletin ui-v2-home-training-overview">
-    {% if assignedHomeworkProgress.items.length or assignedHomeworkProgress.completedItems.length or enrolledTrainingProgress.items.length %}
+    {% if hasLearningProgress %}
       <div class="section__header ui-v2-home-training-overview__header">
         <div>
           <h1 class="section__title">我的作业与训练计划</h1>
         </div>
-        <span class="ui-v2-home-training-overview__count">{% if assignedHomeworkProgress.total %}作业 {{ assignedHomeworkProgress.total }}{% endif %}{% if assignedHomeworkProgress.total and enrolledTrainingProgress.total %} · {% endif %}{% if enrolledTrainingProgress.total %}训练 {{ enrolledTrainingProgress.total }}{% endif %}</span>
+        <span class="ui-v2-home-training-overview__count">{% if assignedHomeworkProgress.total %}作业 {{ assignedHomeworkProgress.total }} 题{% endif %}{% if assignedHomeworkProgress.total and enrolledTrainingProgress.total %} · {% endif %}{% if enrolledTrainingProgress.total %}训练 {{ enrolledTrainingProgress.total }}{% endif %}</span>
       </div>
       <div class="section__body ui-v2-home-training-overview__body">
-        {% if assignedHomeworkProgress.items.length or assignedHomeworkProgress.completedItems.length %}
+        {% if assignedHomeworkProgress.total %}
           <section class="ui-v2-home-learning-group ui-v2-home-learning-group--homework">
             <div class="ui-v2-home-learning-group__head">
               <h2><span class="icon icon-homework" aria-hidden="true"></span> 我的作业</h2>
               <a href="{{ url('homework_main') }}">查看全部 <span aria-hidden="true">→</span></a>
             </div>
+            <p class="ui-v2-home-homework-summary">未完成 {{ assignedHomeworkProgress.pending }} 题 <span aria-hidden="true">·</span> 已完成 {{ assignedHomeworkProgress.completed }} 题</p>
             <div class="ui-v2-home-homework-grid">
-              {% for homework in assignedHomeworkProgress.items %}
-                <a class="ui-v2-home-homework{% if homework.done %} is-done{% endif %}" href="{{ url('homework_detail', tid=homework.id) }}" data-emoji-enabled>
-                  <span class="ui-v2-home-homework__icon icon {% if homework.done %}icon-check{% else %}icon-homework{% endif %}" aria-hidden="true"></span>
+              {% for item in assignedHomeworkProgress.items %}
+                <a class="ui-v2-home-homework{% if item.completed %} is-done{% endif %}" href="{{ item.url }}" data-emoji-enabled>
+                  <span class="ui-v2-home-homework__icon icon {{ 'icon-check' if item.completed else 'icon-homework' }}" aria-hidden="true"></span>
                   <span class="ui-v2-home-homework__body">
-                    <span class="ui-v2-home-homework__topline"><span class="ui-v2-home-homework__title" title="{{ homework.title }}">{{ homework.title }}</span><span class="ui-v2-home-homework__percent">{{ homework.percent }}<small>%</small></span></span>
-                    <span class="ui-v2-home-homework__meter" role="progressbar" aria-label="{{ homework.title }} 完成进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ homework.percent }}" aria-valuetext="已完成 {{ homework.doneProblems }} / {{ homework.totalProblems }} 题"><span style="width: {{ homework.percent }}%;"></span></span>
+                    <span class="ui-v2-home-homework__topline">
+                      <span class="ui-v2-home-homework__title" title="{{ item.title }}">{{ item.title }}</span>
+                      <span class="ui-v2-home-homework__action">{{ '复习' if item.completed else '做题' }} <span aria-hidden="true">→</span></span>
+                    </span>
                   </span>
                 </a>
               {% endfor %}
             </div>
-            {% if assignedHomeworkProgress.completedItems.length %}
-              <div class="ui-v2-home-homework-completed" aria-label="已完成作业">
-                <span class="ui-v2-home-homework-completed__label"><span class="icon icon-check" aria-hidden="true"></span> 已完成</span>
-                <span class="ui-v2-home-homework-completed__items">
-                  {% for homework in assignedHomeworkProgress.completedItems %}
-                    <a class="ui-v2-home-homework-completed__item" href="{{ url('homework_detail', tid=homework.id) }}" title="{{ homework.title }} · 已完成" data-emoji-enabled><span>{{ homework.title }}</span><em>已完成</em></a>
-                  {% endfor %}
-                </span>
-              </div>
-            {% endif %}
           </section>
         {% endif %}
 
@@ -66,10 +60,10 @@
     {% endif %}
 
     {% if domain.bulletin %}
-      <div class="ui-v2-home-training-overview__welcome{% if assignedHomeworkProgress.items.length or assignedHomeworkProgress.completedItems.length or enrolledTrainingProgress.items.length %} has-progress{% endif %}">
+      <div class="ui-v2-home-training-overview__welcome{% if hasLearningProgress %} has-progress{% endif %}">
         <div class="ui-v2-home-training-overview__welcome-head">
           <span class="icon icon-comment" aria-hidden="true"></span>
-          <h2>{% if assignedHomeworkProgress.items.length or assignedHomeworkProgress.completedItems.length or enrolledTrainingProgress.items.length %}训练中心欢迎语{% else %}欢迎来到训练中心{% endif %}</h2>
+          <h2>{% if hasLearningProgress %}训练中心欢迎语{% else %}欢迎来到训练中心{% endif %}</h2>
         </div>
         <div class="typo richmedia ui-v2-home-bulletin-source">
           {{ domain.bulletin|markdown|safe }}
@@ -184,39 +178,15 @@
     .ui-v2-home-training-plan__topline { display: flex; align-items: center; justify-content: space-between; gap: 1rem; min-width: 0; }
     .ui-v2-home-homework__title,
     .ui-v2-home-training-plan__title { min-width: 0; overflow: hidden; font-size: .94rem; font-weight: 650; line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; }
-    .ui-v2-home-homework__percent,
     .ui-v2-home-training-plan__percent { flex: 0 0 auto; color: #347ecb; font-size: .96rem; font-weight: 750; line-height: 1.4; font-variant-numeric: tabular-nums; }
-    .ui-v2-home-homework__percent small,
     .ui-v2-home-training-plan__percent small { margin-left: .08rem; font-size: .68rem; font-weight: 600; }
-    .ui-v2-home-homework.is-done .ui-v2-home-homework__percent,
     .ui-v2-home-training-plan.is-done .ui-v2-home-training-plan__percent { color: #25966d; }
-    .ui-v2-home-homework__meter,
+    .ui-v2-home-homework-summary { margin: .2rem 0 0; color: #516b89; font-size: .8rem; }
+    .ui-v2-home-homework__action { flex: 0 0 auto; color: #286ab8; font-size: .82rem; font-weight: 700; }
     .ui-v2-home-training-plan__meter { display: block; width: 100%; height: 6px; overflow: hidden; border-radius: 999px; background: #ecf1f8; box-shadow: inset 0 1px 2px rgba(44, 77, 124, .04); }
-    .ui-v2-home-homework__meter > span,
     .ui-v2-home-training-plan__meter > span { position: relative; display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #3884e8, #64c9f2); box-shadow: 0 0 8px rgba(72, 158, 236, .24); }
-    .ui-v2-home-homework__meter > span::after,
     .ui-v2-home-training-plan__meter > span::after { content: ''; position: absolute; inset: 1px 2px 1px auto; width: 3px; max-width: 100%; border-radius: inherit; background: rgba(255, 255, 255, .55); }
-    .ui-v2-home-homework.is-done .ui-v2-home-homework__meter > span,
     .ui-v2-home-training-plan.is-done .ui-v2-home-training-plan__meter > span { background: linear-gradient(90deg, #2daf81, #73dbb1); box-shadow: 0 0 8px rgba(45, 175, 129, .18); }
-    .ui-v2-home-homework-completed {
-      display: flex;
-      align-items: center;
-      gap: .55rem;
-      min-width: 0;
-      margin: .7rem 0 .1rem;
-      padding: .7rem 0 .05rem;
-      border-top: 1px dashed #dce9e1;
-      color: #5b728f;
-      font-size: .74rem;
-    }
-    .ui-v2-home-homework-completed__label { display: inline-flex; flex: 0 0 auto; align-items: center; gap: .25rem; padding: .28rem .45rem; border: 1px solid #d6eddf; border-radius: 999px; color: #317757; background: #f3fbf6; font-weight: 750; white-space: nowrap; }
-    .ui-v2-home-homework-completed__label .icon { color: #37ad77; }
-    .ui-v2-home-homework-completed__items { display: flex; align-items: center; gap: .4rem; min-width: 0; overflow: hidden; }
-    a.ui-v2-home-homework-completed__item, a.ui-v2-home-homework-completed__item:visited, a.ui-v2-home-homework-completed__item:hover, a.ui-v2-home-homework-completed__item:focus { color: #45617d; text-decoration: none; }
-    .ui-v2-home-homework-completed__item { display: inline-flex; flex: 0 1 auto; align-items: center; gap: .32rem; min-width: 0; max-width: 12rem; padding: .25rem .32rem .25rem .48rem; border: 1px solid #e2ede6; border-radius: 6px; background: #fff; box-shadow: 0 2px 5px rgba(34, 86, 58, .04); vertical-align: middle; }
-    .ui-v2-home-homework-completed__item:hover { border-color: #b8dfc8; background: #f8fdf9; }
-    .ui-v2-home-homework-completed__item > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .ui-v2-home-homework-completed__item em { flex: 0 0 auto; padding: .14rem .3rem; border: 1px solid #bfe5cd; border-radius: 3px; color: #20754e; background: #eefaf2; font-size: .64rem; font-style: normal; font-weight: 800; line-height: 1.15; }
     .ui-v2-home-training-overview__grid {
       display: grid;
     }
@@ -265,8 +235,6 @@
       .ui-v2-home-training-plan__title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow-wrap: anywhere; font-size: .88rem; }
       .ui-v2-home-homework__icon,
       .ui-v2-home-training-plan__icon { width: 1.65rem; height: 1.65rem; border-radius: 8px; }
-      .ui-v2-home-homework-completed { align-items: flex-start; }
-      .ui-v2-home-homework-completed__items { flex-wrap: wrap; }
     }
   </style>
 {% endif %}

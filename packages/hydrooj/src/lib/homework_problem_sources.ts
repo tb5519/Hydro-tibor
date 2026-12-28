@@ -67,7 +67,7 @@ export async function searchHomeworkProblems(handler: Handler, sourceDomain: str
     const uid = handler.user._id;
     const teacher = sourceDomain === handler.domain._id ? handler.user : await user.getById(sourceDomain, uid, handler.user.scope);
     if (!teacher?.hasPerm(PERM.PERM_VIEW_PROBLEM)) return [];
-    const filters: Filter<ProblemDoc>[] = [];
+    const filters: Filter<ProblemDoc>[] = [{ homeworkReference: { $ne: true } }];
     if (!teacher.hasPerm(PERM.PERM_VIEW_PROBLEM_HIDDEN)) filters.push({ $or: [{ hidden: { $ne: true } }, { owner: uid }, { maintainer: uid }] });
     if (sourceDomain !== handler.domain._id) filters.push({
         $or: [{ reference: { $exists: false } }, { 'reference.domainId': { $in: banks.map((bank) => bank._id) } }],

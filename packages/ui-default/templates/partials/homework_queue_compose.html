@@ -1,0 +1,47 @@
+<div class="row">
+  <div class="medium-10 medium-centered columns">
+    <form method="post" class="homework-compose homework-queue-compose" data-homework-queue-compose>
+      <input type="hidden" name="operation" value="add_problems">
+      <input type="hidden" name="assignedUsers" value="{{ assignedUsers }}">
+      <div class="homework-compose__hero">
+        <h1>给学员添加题目</h1>
+      </div>
+      <div class="homework-compose__body">
+        <fieldset class="homework-queue-compose__students">
+          <legend>学员</legend>
+          {% if homeworkStudentOptions|length %}
+          <label class="homework-queue-compose__search">
+            <span class="icon icon-search" aria-hidden="true"></span>
+            <input class="textbox" type="search" autocomplete="off" data-homework-student-search aria-label="搜索学员" placeholder="搜索姓名、账号或 UID">
+          </label>
+          <div class="homework-queue-compose__roster">
+            {% for student in homeworkStudentOptions %}
+            <label class="homework-queue-compose__student" data-homework-student="{{ student.displayName }} {{ student.uname }} {{ student.uid }}">
+              <input type="checkbox" data-homework-recipient value="{{ student.uid }}"{% if (student.uid ~ '') in (assignedUsers or '').split(',') %} checked{% endif %}>
+              <span class="homework-queue-compose__student-name">{{ student.displayName }}</span>
+              <small>UID {{ student.uid }}</small>
+            </label>
+            {% endfor %}
+          </div>
+          <p class="homework-queue-compose__no-results" data-homework-no-students hidden>没有找到匹配的学员</p>
+          {% else %}
+          <p class="homework-queue-compose__no-results">当前域还没有可布置作业的学员</p>
+          {% endif %}
+        </fieldset>
+
+        <div class="homework-compose__block">
+          <div class="homework-compose__block-head"><h2>题目</h2></div>
+          {% include "partials/homework_problem_picker.html" %}
+        </div>
+      </div>
+
+      <div class="homework-queue-compose__footer">
+        <p data-homework-selection-summary role="status"></p>
+        <div class="homework-compose__actions">
+          <a href="{{ url('homework_main', query={uid: assignedUsers}) if assignedUsers else url('homework_main') }}" class="button">取消</a>
+          <button type="submit" class="primary button" data-homework-add disabled>添加到作业</button>
+        </div>
+      </div>
+    </form>
+  </div>
+</div>
