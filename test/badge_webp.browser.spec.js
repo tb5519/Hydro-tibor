@@ -66,7 +66,7 @@ for (const [name, engine] of Object.entries(engines)) {
             });
         });
         await page.waitForSelector('.profile-background-media > .profile-background-webp', { timeout: 5000 });
-        if (name === 'chromium') assert.equal(await page.locator('canvas.profile-background-webp').count(), 1);
+        assert.equal(await page.locator('canvas.profile-background-webp').count(), 1, 'both engines use buffered frame playback');
         const layer = page.locator('.profile-background-media > .profile-background-webp');
         assert.equal(await layer.evaluate(el => getComputedStyle(el.parentElement).contain), 'paint');
         assert.equal(await layer.evaluate(el => getComputedStyle(el).willChange), 'transform');
@@ -84,7 +84,10 @@ for (const [name, engine] of Object.entries(engines)) {
         const snapshot = async () => PNG.sync.read(await page.screenshot({ clip: { x: 0, y: 0, width: 240, height: 80 } }));
         const pixel = (png, x, y = 40) => [...png.data.subarray((png.width * y + x) * 4, (png.width * y + x) * 4 + 3)];
         const colors = new Set();
-        for (let i = 0; i < 20 && colors.size < 2; i++) {
+        // Headless WebKit can take 20 screenshots before a single 240 ms
+        // frame expires. Sample over elapsed time, not screenshot count.
+        const until = Date.now() + 3000;
+        while (Date.now() < until && colors.size < 2) {
             const png = await snapshot();
             const [r, , b] = pixel(png, 80);
             if (r > 150) colors.add('red');
@@ -92,8 +95,24 @@ for (const [name, engine] of Object.entries(engines)) {
             assert.deepEqual(pixel(png, 10, 10), [255, 255, 255], 'profile content remains above the animation');
             assert.deepEqual(pixel(png, 200), [255, 255, 255], 'sidebar remains visible alongside the animation');
             assert.ok(pixel(png, 10)[1] > 75, 'underlying image at the transparent edge, RGB ' + pixel(png, 10));
+            if (colors.size < 2) await new Promise(resolve => setTimeout(resolve, 45));
         }
         assert.equal(colors.size, 2, 'rendered pixels must change without a video player');
+        // Exercise browsers where worker creation or bitmap transfer is blocked.
+        await page.evaluate(() => {
+            Media.disposeBackgroundMedia(document.querySelector('.profile-header'));
+            Object.defineProperty(window, 'ImageDecoder', { value: undefined });
+            Object.defineProperty(window, 'Worker', { value: class { constructor() { throw Error('blocked'); } } });
+            Media.bindBackgroundMedia(document.querySelector('.profile-header'));
+        });
+        await page.waitForFunction(() => {
+            const context = document.querySelector('canvas.profile-background-webp')?.getContext('2d');
+            if (!context) return false;
+            const [r, , b] = context.getImageData(8, 4, 1, 1).data;
+            if (r > 150) window.sawRed = true;
+            if (b > 150) window.sawBlue = true;
+            return window.sawRed && window.sawBlue;
+        }, null, { timeout: 5000 });
         broken = true;
         await page.reload();
         await page.addScriptTag({ content: script });

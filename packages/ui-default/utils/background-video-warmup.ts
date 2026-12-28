@@ -1,12 +1,16 @@
 export interface BackgroundVideoWarmupConfig {
   scope?: string;
-  items?: { url: string; poster?: string; desktopOnly?: boolean }[];
+  items?: { url: string; poster?: string; desktopOnly?: boolean; kind?: 'webp' }[];
   catalog?: string;
 }
 
 export interface BackgroundVideoWarmupBinding { dispose: () => void }
 
 const READY_TTL = 5 * 60_000;
+// Avoid rereading a large cached file on every navigation. This hint only
+// suppresses speculative loads; the visible player always rechecks access.
+const WEBP_READY_TTL = 24 * 60 * 60_000;
+const WEBP_MAX_BYTES = 100 * 1024 * 1024;
 const READY_LIMIT = 32;
 const bindings = new WeakMap<Document, BackgroundVideoWarmupBinding>();
 
@@ -27,19 +31,19 @@ function stableUrl(value: string, win: any) {
   return url && ![...new URL(url).searchParams.keys()].some((key) => key !== 'v') ? url : null;
 }
 
-function readinessKey(win: any, scope?: string) {
+function readinessKey(win: any, scope?: string, webp = false) {
   const value = scope ?? win.UiContext?.backgroundVideoWarmup?.scope ?? 'guest';
-  return `onebyone-background-video-ready:v1:${String(value).slice(0, 256)}`;
+  return `onebyone-background-${webp ? 'webp' : 'video'}-ready:v1:${String(value).slice(0, 256)}`;
 }
 
-function readHints(win: any, scope?: string): Record<string, number> {
+function readHints(win: any, scope?: string, webp = false): Record<string, number> {
   try {
-    const value = JSON.parse(win.sessionStorage.getItem(readinessKey(win, scope)) || '{}');
+    const value = JSON.parse(win.sessionStorage.getItem(readinessKey(win, scope, webp)) || '{}');
     if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
     const now = Date.now();
     return Object.fromEntries(Object.entries(value).filter(([url, time]) => (
       stableUrl(url, win) === url && typeof time === 'number' && Number.isFinite(time)
-      && time > now - READY_TTL && time <= now + 60_000
+      && time > now - (webp ? WEBP_READY_TTL : READY_TTL) && time <= now + 60_000
     )).sort((a, b) => Number(b[1]) - Number(a[1])).slice(0, READY_LIMIT)) as Record<string, number>;
   } catch { return {}; }
 }
@@ -50,14 +54,22 @@ export function hasBackgroundVideoReadyHint(url: string, win: any = window, scop
   return !!source && !!readHints(win, scope)[source];
 }
 
-export function rememberBackgroundVideoReady(url: string, win: any = window, scope?: string) {
+function rememberReady(url: string, win: any, scope?: string, webp = false) {
   const source = stableUrl(url, win);
   if (!source) return;
-  const values = readHints(win, scope);
+  const values = readHints(win, scope, webp);
   delete values[source];
   const entries: [string, number][] = [[source, Date.now()], ...Object.entries(values)];
   entries.sort((a, b) => b[1] - a[1]);
-  try { win.sessionStorage.setItem(readinessKey(win, scope), JSON.stringify(Object.fromEntries(entries.slice(0, READY_LIMIT)))); } catch { /* Optional. */ }
+  try { win.sessionStorage.setItem(readinessKey(win, scope, webp), JSON.stringify(Object.fromEntries(entries.slice(0, READY_LIMIT)))); } catch { /* Optional. */ }
+}
+
+export function rememberBackgroundVideoReady(url: string, win: any = window, scope?: string) {
+  rememberReady(url, win, scope);
+}
+
+export function rememberProfileWebpReady(url: string, win: any = window, scope?: string) {
+  rememberReady(url, win, scope, true);
 }
 
 /** Low-priority HTTP-cache and first-frame warming for this domain and the current user's selected theme. */
@@ -75,7 +87,7 @@ export function startBackgroundVideoWarmup(config: BackgroundVideoWarmupConfig, 
   if (connection?.saveData || /^(slow-2g|2g|3g)$/.test(connection?.effectiveType || '') || motion?.matches) return noop;
   const sources = [...new Map((config.items || []).slice(0, 2).map((item) => {
     const url = stableUrl(item?.url, win);
-    return [url, { url, poster: stableUrl(item?.poster, win), desktopOnly: item?.desktopOnly }];
+    return [url, { url, poster: stableUrl(item?.poster, win), desktopOnly: item?.desktopOnly, kind: item?.kind }];
   })).values()].filter((item) => item.url);
   const catalog = sameOriginUrl(config.catalog, win);
   if (!sources.length && !catalog) return noop;
@@ -91,9 +103,71 @@ export function startBackgroundVideoWarmup(config: BackgroundVideoWarmupConfig, 
   let timerHandle: number | null = null;
   let catalogTimer: number | null = null;
   let controller: AbortController | null = null;
+  let webpController: AbortController | null = null;
+  let worker: ServiceWorkerContainer | undefined;
+  try { worker = win.navigator?.serviceWorker; } catch { /* Storage access can be disabled. */ }
+  const recoveryKey = `onebyone.lesson.recovery:${config.scope?.split(':')[0]}`;
+  const inLesson = () => {
+    try {
+      if (win.localStorage.getItem(recoveryKey)) return true;
+    } catch { /* Storage may be restricted in private browsing. */ }
+    try { return !!win.parent.document.querySelector('.lesson-session:not([hidden])'); } catch { return false; }
+  };
   const warmedUrls = new Set<string>();
   const allowed = () => !stopped && !doc.hidden && !motion?.matches
     && !connection?.saveData && !/^(slow-2g|2g|3g)$/.test(connection?.effectiveType || '');
+  const cancelWebp = () => webpController?.abort();
+  const checkWebp = () => {
+    if (!allowed() || inLesson()) cancelWebp();
+    else schedule();
+  };
+  const onStorage = (event: StorageEvent) => {
+    if (event.key !== recoveryKey) return;
+    if (event.newValue) cancelWebp();
+    else schedule();
+  };
+  // Consume a stream to populate the authorized media cache. Never create a
+  // hidden animated image or allocate another full-size image buffer.
+  const warmWebp = async (url: string) => {
+    if (webpController || !win.fetch || !win.AbortController || inLesson() || readHints(win, config.scope, true)[url]) return;
+    const source = new URL(url);
+    if (!/^\/(?:d\/[^/]+\/)?badge\/\d+\/background-video$/.test(source.pathname) || !source.searchParams.get('v')
+      || doc.querySelector('[data-background-webp-src]')) return;
+    const request: AbortController = new win.AbortController();
+    webpController = request;
+    warmedUrls.add(url);
+    const timeout = win.setTimeout(() => request.abort(), 180_000);
+    try {
+      const response: Response = await win.fetch(url, {
+        credentials: 'same-origin', priority: 'low', signal: request.signal,
+      });
+      const expected = Number(response.headers.get('Content-Length'));
+      if (!response.body || response.status !== 200 || !/^image\/webp(?:;|$)/i.test(response.headers.get('Content-Type') || '')
+        || !Number.isSafeInteger(expected) || expected < 1 || expected > WEBP_MAX_BYTES) {
+        request.abort();
+        return;
+      }
+      const reader = response.body.getReader();
+      let size = 0;
+      try {
+        while (!request.signal.aborted && allowed() && !inLesson()) {
+          const { done, value } = await reader.read();
+          if (done) {
+            if (size === expected && !request.signal.aborted && allowed()) rememberProfileWebpReady(url, win, config.scope);
+            return;
+          }
+          size += value.byteLength;
+          if (size > expected) break;
+        }
+        request.abort();
+      } finally { reader.releaseLock(); }
+    } catch { /* Optional prefetch failures must not interfere with playback. */ }
+    finally {
+      if (request.signal.aborted) warmedUrls.delete(url);
+      win.clearTimeout(timeout);
+      webpController = null;
+    }
+  };
   const cleanupVideo = (video: HTMLVideoElement) => {
     video.pause();
     video.removeAttribute('src');
@@ -120,6 +194,13 @@ export function startBackgroundVideoWarmup(config: BackgroundVideoWarmupConfig, 
       const item = { url: stableUrl(value?.url, win), poster: stableUrl(value?.poster, win), desktopOnly: value?.desktopOnly };
       if (!item.url || warmedUrls.has(item.url)) continue;
       if (narrow?.matches && isDesktopOnly(item)) continue;
+      if (value.kind === 'webp') {
+        // Without a controller a large signed response may be uncacheable.
+        // Retry at idle after the worker takes control of this document.
+        if (!worker?.controller) continue;
+        void warmWebp(item.url);
+        continue;
+      }
       warmedUrls.add(item.url);
       const video = [...doc.querySelectorAll<HTMLVideoElement>('video')].find((candidate) => (
         stableUrl(candidate.getAttribute('src') || candidate.currentSrc || candidate.querySelector('source')?.getAttribute('src'), win) === item.url
@@ -219,9 +300,14 @@ export function startBackgroundVideoWarmup(config: BackgroundVideoWarmupConfig, 
       if (timerHandle !== null) win.clearTimeout(timerHandle);
       if (catalogTimer !== null) win.clearTimeout(catalogTimer);
       controller?.abort();
+      cancelWebp();
+      worker?.removeEventListener?.('controllerchange', schedule);
+      win.removeEventListener('storage', onStorage);
+      doc.removeEventListener('visibilitychange', checkWebp);
+      connection?.removeEventListener?.('change', checkWebp);
+      motion?.removeEventListener?.('change', checkWebp);
       win.removeEventListener('load', schedule);
       win.removeEventListener('pagehide', binding.dispose);
-      doc.removeEventListener('visibilitychange', schedule);
       narrow?.removeEventListener?.('change', viewportChanged);
       for (const remove of cleanupListeners) remove();
       for (const video of hiddenVideos) cleanupVideo(video);
@@ -229,9 +315,13 @@ export function startBackgroundVideoWarmup(config: BackgroundVideoWarmupConfig, 
     },
   };
   bindings.set(doc, binding);
+  worker?.addEventListener?.('controllerchange', schedule);
+  win.addEventListener('storage', onStorage);
+  doc.addEventListener('visibilitychange', checkWebp);
+  connection?.addEventListener?.('change', checkWebp);
+  motion?.addEventListener?.('change', checkWebp);
   win.addEventListener('load', schedule, { once: true });
   win.addEventListener('pagehide', binding.dispose, { once: true });
-  doc.addEventListener('visibilitychange', schedule);
   narrow?.addEventListener?.('change', viewportChanged);
   schedule();
   return binding;

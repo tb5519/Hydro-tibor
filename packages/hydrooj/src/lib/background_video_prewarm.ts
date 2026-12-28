@@ -9,7 +9,7 @@ import {
 } from './profile_badge_background';
 import { badgeGrantProjection, badgeOwnershipDates, resolveBadgeLifetimes } from './user_badge_gallery';
 
-interface WarmVideo { url: string; poster: string; desktopOnly?: boolean }
+interface WarmVideo { url: string; poster: string; desktopOnly?: boolean; kind?: 'webp' }
 type RouteUrl = (routeName: string, args?: any) => string;
 
 /** The current domain's public homepage video needs no extra database reads. */
@@ -73,8 +73,17 @@ export async function getBackgroundVideoWarmup(
         backgrounds, profileBackgroundChoice(account, badgeDomainId),
     );
     const theme = selected?.badge;
-    // Keep WebP in theme selection so it never causes an older movie to be warmed instead.
-    if (theme && profileVideoKind(theme, badgeDomainId) === 'video') {
+    const kind = theme && profileVideoKind(theme, badgeDomainId);
+    if (kind === 'webp' && theme.backgroundVideoUpdatedAt) {
+        // Match the profile's explicit domain path even on the default domain.
+        items.push({
+            kind: 'webp',
+            url: routeUrl('badge_background_video', {
+                domainId: currentDomain._id, id: theme._id, query: { v: theme.backgroundVideoUpdatedAt },
+            }),
+            poster: '',
+        });
+    } else if (kind === 'video') {
         items.push({
             url: routeUrl('badge_background_video', { id: theme._id, query: { v: theme.backgroundVideoUpdatedAt || '' } }),
             poster: validProfileVideo(theme, badgeDomainId, true)

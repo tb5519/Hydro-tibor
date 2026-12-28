@@ -1,7 +1,25 @@
+import { rememberProfileWebpReady } from '../utils/background-video-warmup';
+import { webpBitmapSource, type WebpFrame, type WebpSource } from './webp_frames';
+
 type MediaWindow = Window & typeof globalThis;
 
-// Repaint only when the next complete frame is available. In particular,
-// decoding frame zero of a new loop must never expose the still underneath.
+function codecSource(decoder: ImageDecoder): WebpSource {
+  const track = decoder.tracks.selectedTrack;
+  if (!track?.frameCount) throw new Error('No WebP frames');
+  return {
+    frameCount: track.frameCount, repetitionCount: track.animated ? track.repetitionCount : 0, bufferSize: 2,
+    async decode(frameIndex) {
+      const { image } = await decoder.decode({ frameIndex, completeFramesOnly: true });
+      return {
+        width: image.displayWidth, height: image.displayHeight, duration: Math.max(10, (image.duration || 100000) / 1000),
+        paint: (ctx) => ctx.drawImage(image, 0, 0), close: () => image.close(),
+      };
+    },
+    close() { decoder.close(); },
+  };
+}
+
+// The visible canvas is replaced only by complete frames, including across loops.
 export function bindProfileWebp(target: HTMLElement, win = target.ownerDocument.defaultView as MediaWindow) {
   const doc = target.ownerDocument;
   const source = target.dataset.backgroundWebpSrc;
@@ -9,13 +27,15 @@ export function bindProfileWebp(target: HTMLElement, win = target.ownerDocument.
   const controller = new win.AbortController();
   const canvas = doc.createElement('canvas');
   canvas.className = 'profile-background-webp';
-  const pending: VideoFrame[] = [];
+  const pending: { frame?: WebpFrame }[] = [];
   let context: CanvasRenderingContext2D | null;
-  let decoder: ImageDecoder | undefined;
+  let decoder: WebpSource | undefined;
+  let opening: ImageDecoder | undefined;
   let fallback: HTMLImageElement | undefined;
+  let nativeUrl: string | undefined;
+  let original: ArrayBuffer | undefined;
   let disposed = false;
   let visible = true;
-  let decoding = false;
   let finished = false;
   let index = 0;
   let repeats = 0;
@@ -25,16 +45,22 @@ export function bindProfileWebp(target: HTMLElement, win = target.ownerDocument.
   function stop() {
     if (raf) win.cancelAnimationFrame(raf);
     raf = 0;
-    for (const frame of pending.splice(0)) frame.close();
+    for (const slot of pending.splice(0)) slot.frame?.close();
+    opening?.close();
+    opening = undefined;
     decoder?.close();
     decoder = undefined;
+    original = undefined;
   }
 
   function useNativeImage() {
-    stop();
     if (disposed || fallback) return;
-    // A decoder failure after playback starts leaves the last good frame
-    // visible until the browser has a fully loaded replacement.
+    const data = original;
+    stop();
+    // Reuse the original download for still WebP and unsupported animations.
+    if (data && win.URL.createObjectURL) {
+      nativeUrl = win.URL.createObjectURL(new win.Blob([data], { type: 'image/webp' }));
+    }
     fallback = doc.createElement('img');
     fallback.alt = '';
     fallback.className = canvas.className;
@@ -43,31 +69,28 @@ export function bindProfileWebp(target: HTMLElement, win = target.ownerDocument.
       if (canvas.parentNode) canvas.replaceWith(fallback);
       else target.append(fallback);
     };
-    fallback.src = source;
+    fallback.src = nativeUrl || source;
   }
 
   function schedule() {
-    if (visible && !doc.hidden && pending.length && !raf) raf = win.requestAnimationFrame(present);
+    if (visible && !doc.hidden && pending[0]?.frame && !raf) raf = win.requestAnimationFrame(present);
   }
 
   function present(now: number) {
     raf = 0;
-    if (!visible || doc.hidden || disposed || !pending.length) return;
-    if (now < deadline) { schedule(); return; }
-    const frame = pending.shift()!;
+    if (!visible || doc.hidden || disposed || !pending[0]?.frame) return;
+    if (now + 1 < deadline) { schedule(); return; }
+    const frame = pending.shift()!.frame!;
     try {
       if (!canvas.parentNode) {
-        canvas.width = frame.displayWidth;
-        canvas.height = frame.displayHeight;
+        canvas.width = frame.width;
+        canvas.height = frame.height;
         context!.globalCompositeOperation = 'copy';
       }
-      // A single replacement draw also restores transparent pixels. Clearing
-      // the visible canvas separately would allow a blank paint between frames.
-      context!.drawImage(frame, 0, 0);
+      frame.paint(context!);
       if (!canvas.parentNode) target.append(canvas);
-      const delay = Math.max(10, (frame.duration || 100000) / 1000);
-      // Preserve normal timing, but never replay a backlog in a burst.
-      deadline = (deadline && now - deadline < Math.min(17, delay / 2) ? deadline : now) + delay;
+      // Accept refresh-rate rounding. Never replay a backlog after a stall.
+      deadline = (deadline && now - deadline < Math.min(18, frame.duration) ? deadline : now) + frame.duration;
     } catch {
       useNativeImage();
       return;
@@ -75,30 +98,26 @@ export function bindProfileWebp(target: HTMLElement, win = target.ownerDocument.
       frame.close();
     }
     if (finished && !pending.length) stop();
-    else { schedule(); void fill(); }
+    else { schedule(); fill(); }
   }
 
-  async function fill() {
+  function fill() {
     const current = decoder;
-    const track = current?.tracks.selectedTrack;
-    if (!current || !track || decoding || finished) return;
-    decoding = true;
-    try {
-      // Keep at most two frames ahead, even for very large or long animations.
-      while (visible && !doc.hidden && pending.length < 2 && !finished) {
-        const { image } = await current.decode({ frameIndex: index, completeFramesOnly: true });
-        if (current !== decoder || disposed) { image.close(); break; }
-        pending.push(image);
+    if (!current || !visible || doc.hidden) return;
+    // Reserve slots before dispatching. A later frame may finish decoding
+    // first, but must never overtake the earlier one on screen.
+    while (pending.length < current.bufferSize && !finished) {
+      const slot: { frame?: WebpFrame } = {};
+      pending.push(slot);
+      current.decode(index).then((frame) => {
+        if (current !== decoder || disposed) { frame.close(); return; }
+        slot.frame = frame;
         schedule();
-        if (++index === track.frameCount) {
-          index = 0;
-          if (!track.animated || repeats++ >= track.repetitionCount) finished = true;
-        }
+      }).catch(() => { if (current === decoder) useNativeImage(); });
+      if (++index === current.frameCount) {
+        index = 0;
+        if (repeats++ >= current.repetitionCount) finished = true;
       }
-    } catch {
-      if (current === decoder) useNativeImage();
-    } finally {
-      decoding = false;
     }
   }
 
@@ -110,22 +129,39 @@ export function bindProfileWebp(target: HTMLElement, win = target.ownerDocument.
       deadline = 0;
     } else {
       schedule();
-      void fill();
+      fill();
     }
   }
 
   async function start() {
-    if (!win.ImageDecoder || !(context = canvas.getContext('2d'))) { useNativeImage(); return; }
+    const canUnpack = win.URL.createObjectURL && win.HTMLImageElement.prototype.decode;
+    if ((!win.ImageDecoder && !canUnpack) || !(context = canvas.getContext('2d'))) { useNativeImage(); return; }
     try {
       const response = await win.fetch(source, { credentials: 'same-origin', signal: controller.signal });
-      if (!response.ok) throw new Error('WebP unavailable');
+      // Do not retry an access denial, or cache a login page as a ready image.
+      if (!response.ok || !/^image\/webp(?:;|$)/i.test(response.headers.get('Content-Type') || '')) {
+        await response.body?.cancel();
+        return;
+      }
       const data = await response.arrayBuffer();
       if (disposed) return;
-      decoder = new win.ImageDecoder({ data, type: 'image/webp', preferAnimation: true, transfer: [data] });
-      await decoder.tracks.ready;
-      if (disposed) return;
-      if (!decoder.tracks.selectedTrack?.frameCount) throw new Error('No WebP frames');
-      await fill();
+      try {
+        if (win.navigator.serviceWorker?.controller) rememberProfileWebpReady(source, win);
+      } catch { /* A storage restriction must not affect decoding. */ }
+      if (win.ImageDecoder && (!win.ImageDecoder.isTypeSupported || await win.ImageDecoder.isTypeSupported('image/webp'))) {
+        if (disposed) return;
+        opening = new win.ImageDecoder({ data, type: 'image/webp', preferAnimation: true, transfer: [data] });
+        await opening.tracks.ready;
+        if (disposed) return;
+        decoder = codecSource(opening);
+        opening = undefined;
+      } else {
+        if (disposed) return;
+        original = data;
+        decoder = webpBitmapSource(data, win);
+        if (!decoder) { useNativeImage(); return; }
+      }
+      fill();
     } catch {
       if (!disposed) useNativeImage();
     }
@@ -150,6 +186,7 @@ export function bindProfileWebp(target: HTMLElement, win = target.ownerDocument.
         fallback.removeAttribute('src');
         fallback.remove();
       }
+      if (nativeUrl) win.URL.revokeObjectURL(nativeUrl);
     },
   };
 }

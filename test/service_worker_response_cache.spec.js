@@ -17,12 +17,13 @@ async function fixture(t) {
     fs.writeFileSync(path.join(publicDir, 'asset.abcdef.chunk.js'), 'window.reusableAsset = true;');
     const imports = {
         path, cac: () => ({ parse: () => ({ options: {} }) }), 'fs-extra': fs, 'koa-static-cache': staticCache, mongodb: {},
-        '@hydrooj/framework': { Handler: class {}, ConnectionHandler: class {}, applyApiHandler() {} },
+        '@hydrooj/framework': { Handler: class {}, ConnectionHandler: class {}, NotFoundError: class extends Error {}, applyApiHandler() {} },
         '@hydrooj/framework/api': {}, '@hydrooj/framework/decorators': {}, '@hydrooj/framework/validator': {}, '@hydrooj/utils': {},
         '../error': {}, '../lib/decorative_image_access': { isHomePosterImageRequest: () => false },
         '../lib/domain_avatar_access': { isDomainAvatarImageRequest: () => false },
         '../lib/scratch_share_access': { isScratchShareRequest: () => false },
         '../lib/domain_type': require('../packages/hydrooj/src/lib/domain_type'),
+        '../lib/teacher_domains': {}, '../lib/login_domain': {}, '../model/token': {},
         '../lib/public_media_cache': require('../packages/hydrooj/src/lib/public_media_cache'),
         '../logger': { Logger: class {} }, '../model/builtin': {}, '../model/opcount': {}, '../model/oplog': {},
         '../model/system': { get() {} }, './db': {}, './layers/base': {}, './layers/domain': {}, './layers/user': {}, './layers/workspace': {},

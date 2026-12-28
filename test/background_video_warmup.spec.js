@@ -352,3 +352,144 @@ test('navigation aborts the catalog request and ignores even an uncancellable st
         assert.equal(h.doc.querySelector('video'), null); assert.equal(h.win.sessionStorage.length, 0);
     } finally { h.close(); }
 });
+
+const webpItem = { kind: 'webp', url: '/d/python/badge/8/background-video?v=10', poster: '' };
+const webpKey = 'onebyone-background-webp-ready:v1:42:python';
+function webpHarness(options = {}) {
+    const h = harness(options);
+    const worker = new h.win.EventTarget();
+    worker.controller = options.uncontrolled ? null : {};
+    Object.defineProperty(h.win.navigator, 'serviceWorker', { value: worker });
+    const calls = [];
+    h.win.fetch = async (url, init) => {
+        calls.push({ url, init });
+        if (url.endsWith('background-video-warmup')) return catalogResponse({ scope: h.config.scope, items: [webpItem] });
+        if (options.fetch) return options.fetch(init);
+        const response = new Response('webp', { headers: { 'Content-Type': 'image/webp', 'Content-Length': '4' } });
+        response.arrayBuffer = () => assert.fail('warmup must stream rather than collect the file');
+        return response;
+    };
+    return { ...h, calls, worker, warm: (item = webpItem) => h.start({ scope: h.config.scope, items: [item] }) };
+}
+
+test('selected WebP warms once at idle via the active worker, without creating a decoder and without storing signed URLs', async () => {
+    const h = webpHarness({ uncontrolled: true, mobile: true });
+    try {
+        const binding = h.start({ scope: h.config.scope, catalog: '/background-video-warmup' });
+        assert.equal(h.calls.length, 0);
+        h.idle(); await flush();
+        assert.equal(h.calls.length, 1, 'defer large warmup until reusable storage is available');
+        h.worker.controller = {};
+        h.worker.dispatchEvent(new h.win.Event('controllerchange'));
+        assert.equal(h.calls.length, 1);
+        h.idle(); await flush();
+        assert.equal(h.calls.length, 2);
+        const { url, init } = h.calls[1];
+        assert.equal(url, new URL(webpItem.url, h.win.location.href).href);
+        assert.equal(init.credentials, 'same-origin');
+        assert.equal(init.priority, 'low');
+        assert.equal(h.counters.load, 0);
+        assert.equal(h.doc.querySelector('img,video,canvas'), null);
+        assert.deepEqual(Object.keys(JSON.parse(h.win.sessionStorage.getItem(webpKey))), [url]);
+        assert.equal(h.api.hasBackgroundVideoReadyHint(url, h.win), false, 'a byte hint is not a decoded video');
+        binding.dispose();
+        h.worker.dispatchEvent(new h.win.Event('controllerchange'));
+        assert.equal(h.callbacks.size, 0, 'disposed pages no longer react to controller changes');
+        const second = h.warm(); h.idle(); await flush();
+        assert.equal(h.calls.length, 2, 'a new page in the same tab avoids rereading the file');
+        second.dispose();
+        h.warm({ ...webpItem, url: webpItem.url + '1' }); h.idle(); await flush();
+        assert.equal(h.calls.length, 3, 'a replacement gets its own cache key');
+    } finally { h.close(); }
+});
+
+test('a complete WebP read skips further speculative loads for at most one day in that account and domain', async () => {
+    for (const [scope, hours, expected] of [['42:python', 23, 0], ['42:python', 24, 1], ['9:python', 0, 1], ['42:other', 0, 1]]) {
+        const h = webpHarness();
+        try {
+            h.api.rememberProfileWebpReady(webpItem.url, h.win, scope);
+            if (hours) {
+                const url = new URL(webpItem.url, h.win.location.href).href;
+                const value = JSON.parse(h.win.sessionStorage.getItem(webpKey));
+                value[url] -= hours * 3600000;
+                h.win.sessionStorage.setItem(webpKey, JSON.stringify(value));
+            }
+            h.warm(); h.idle(); await flush();
+            assert.equal(h.calls.length, expected);
+        } finally { h.close(); }
+    }
+});
+
+test('WebP warmup yields to a visible profile, active lessons, data saving and slow networks', async () => {
+    for (const options of [
+        { html: '<div data-background-webp-src="' + webpItem.url + '"></div>' },
+        { html: '<aside class="lesson-session"></aside>' }, { recovery: true },
+        { reduced: true }, { connection: { saveData: true } }, { connection: { effectiveType: '3g' } },
+        { url: '/d/python/badge/8/background-video' }, { url: '/d/python/badge/8/background-video?auth_key=x' },
+        { url: '/somewhere?v=1' }, { url: 'https://other.test/d/python/badge/8/background-video?v=10' },
+    ]) {
+        const h = webpHarness(options);
+        try {
+            if (options.recovery) h.win.localStorage.setItem('onebyone.lesson.recovery:42', '{"lessonId":"active"}');
+            h.warm({ ...webpItem, url: options.url || webpItem.url }); h.idle(); await flush();
+            assert.equal(h.calls.length, 0, JSON.stringify(options));
+            assert.equal(h.win.sessionStorage.length, 0);
+        } finally { h.close(); }
+    }
+});
+
+test('WebP warming rejects wrong types, partial and oversized reads, and survives network failures', async () => {
+    for (const fetch of [
+        async () => { throw Error('offline'); },
+        async () => new Response('denied', { status: 403 }),
+        async () => new Response('html', { headers: { 'Content-Type': 'text/html', 'Content-Length': '4' } }),
+        ...['0', '3', '5', String(100 * 1024 * 1024 + 1)].map(size => async () => new Response('webp', {
+            headers: { 'Content-Type': 'image/webp', 'Content-Length': size },
+        })),
+    ]) {
+        const h = webpHarness({ fetch });
+        try {
+            h.warm(); h.idle(); await flush();
+            assert.equal(h.calls.length, 1);
+            assert.equal(h.win.sessionStorage.length, 0);
+        } finally { h.close(); }
+    }
+});
+
+test('navigation, hidden tabs and classroom entry cancel pending WebP reads without recording readiness', async () => {
+    for (const event of ['pagehide', 'visibilitychange', 'storage']) {
+        let release;
+        const h = webpHarness({ fetch: () => new Promise(resolve => { release = resolve; }) });
+        try {
+            h.warm(); h.idle();
+            const signal = h.calls[0].init.signal;
+            assert.equal(signal.aborted, false);
+            if (event === 'storage') {
+                h.win.dispatchEvent(new h.win.StorageEvent(event, { key: 'onebyone.lesson.recovery:42', newValue: '{}' }));
+            } else if (event === 'visibilitychange') {
+                Object.defineProperty(h.doc, 'hidden', { value: true, configurable: true });
+                h.doc.dispatchEvent(new h.win.Event(event));
+            } else h.win.dispatchEvent(new h.win.Event(event));
+            assert.equal(signal.aborted, true);
+            release(new Response('webp', { headers: { 'Content-Type': 'image/webp', 'Content-Length': '4' } }));
+            await flush();
+            assert.equal(h.win.sessionStorage.length, 0);
+        } finally { h.close(); }
+    }
+});
+
+test('a page left open during a class warms the current WebP only after class ends and the browser is idle', async () => {
+    const h = webpHarness();
+    try {
+        const key = 'onebyone.lesson.recovery:42';
+        h.win.localStorage.setItem(key, '{"lessonId":"active"}');
+        h.warm(); h.idle(); await flush();
+        assert.equal(h.calls.length, 0);
+        h.win.localStorage.removeItem(key);
+        h.win.dispatchEvent(new h.win.StorageEvent('storage', { key, newValue: null }));
+        assert.equal(h.calls.length, 0);
+        h.idle(); await flush();
+        assert.equal(h.calls.length, 1);
+        assert.ok(h.win.sessionStorage.getItem(webpKey));
+    } finally { h.close(); }
+});

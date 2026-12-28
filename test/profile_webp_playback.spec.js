@@ -13,14 +13,37 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
 const source = '/badge/5/background-video?v=v1';
 const origin = 'https://example.test';
 
-function harness({ supported = true, stall = -1, frameCount = 3, repetitionCount = Infinity } = {}) {
+function harness({ supported = true, stall = -1, frameCount = 3, repetitionCount = Infinity, webkit = false } = {}) {
     const dom = new JSDOM('<div class="profile-background-media" data-background-webp-src="' + source
         + '"><img src="/still.png" alt=""></div>', { url: origin + '/user/1', pretendToBeVisual: true });
     const win = dom.window;
     const target = win.document.querySelector('.profile-background-media');
     const still = target.firstElementChild;
     const requests = []; const frames = []; const draws = []; const decodes = []; const decoders = [];
-    const bytes = new win.Uint8Array([1, 2, 3, 4]).buffer;
+    let bytes = new win.Uint8Array([1, 2, 3, 4]).buffer;
+    if (webkit) {
+        // Two full replacement frames with one pass. The mock worker controls
+        // completion order, independently of the requested frame order.
+        const riff = Buffer.from('UklGRqgAAABXRUJQVlA4WAoAAAASAAAADwAABwAAQU5JTQYAAAAAAAAAAABBTk1GTAAAAAAAAAAAAA8AAAcAAPAAAAJWUDhMNAAAAC8PwAEQFyAWTPGwQ0ggkAS71bICgSSc/WnGUZC2AVPju8oDVPoPgmyb3d+kpjeI6H8MPQBBTk1GKAAAAAIAAAAAAAsAAAcAAPAAAABWUDhMDwAAAC8LwAEABxDR//4HIqL/AQA=', 'base64');
+        const animation = Buffer.concat([riff.subarray(0, 44), riff.subarray(44, 128), riff.subarray(44, 128)]);
+        animation.writeUInt32LE(animation.length - 8, 4);
+        animation.writeUInt16LE(1, 42);
+        bytes = new win.Uint8Array(animation).buffer;
+        win.URL.createObjectURL = () => 'blob:worker';
+        win.URL.revokeObjectURL = () => {};
+        win.HTMLImageElement.prototype.decode = async () => {};
+        win.createImageBitmap = () => {};
+        win.Worker = class {
+            constructor() { decoders.push(this); }
+            postMessage(blob) { decodes.push(blob); }
+            terminate() { this.closed = true; }
+            complete(index) {
+                const image = { index, closed: false, close() { this.closed = true; } };
+                frames.push(image);
+                this.onmessage({ data: image });
+            }
+        };
+    }
     let clock = 0; let id = 0; let release; let fail; let nativeImage;
     const create = win.document.createElement.bind(win.document);
     win.document.createElement = (...args) => {
@@ -187,7 +210,31 @@ test('a decoder completing after disposal cannot repaint or leak its late frame'
     } finally { h.close(); }
 });
 
-test('without ImageDecoder the native WebP image overlays the existing still without a duplicate fetch', async () => {
+test('WebKit workers may finish out of order, but paint in order and terminate after the last finite frame', async () => {
+    const h = harness({ supported: false, webkit: true });
+    try {
+        await h.until(() => h.decodes.length === 2);
+        assert.equal(h.decoders.length, 2);
+        assert(h.decodes.every(blob => blob.type === 'image/webp'));
+        h.decoders[1].complete(1);
+        await h.tick(500);
+        assert.equal(h.draws.length, 0);
+        h.decoders[0].complete(0);
+        await h.until(() => h.draws.length === 1);
+        assert.equal(h.canvas.width, 16);
+        assert.equal(h.canvas.height, 8);
+        await h.tick(220);
+        assert.deepEqual(h.draws.map(d => d.index), [0]);
+        await h.tick(20);
+        assert.deepEqual(h.draws.map(d => d.index), [0, 1]);
+        assert(h.frames.every(frame => frame.closed));
+        assert(h.decoders.every(worker => worker.closed));
+        assert.equal(h.timers.size, 0);
+        assert.equal(h.requests.length, 1);
+    } finally { h.close(); }
+});
+
+test('without either decoder the native WebP image overlays the existing still without a duplicate fetch', async () => {
     const h = harness({ supported: false });
     try {
         await flush();

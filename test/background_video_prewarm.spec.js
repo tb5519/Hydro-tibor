@@ -49,10 +49,11 @@ function fixture(options = {}) {
         }, async findOne(query, projection) { calls.push({ name, query, projection }); return options.account || { badgeProfileBackgroundBadgeId: 7 }; } };
     } } };
     const user = { _id: options.uid ?? 42, hasPriv: () => options.profile !== false, hasPerm: () => options.canView !== false };
-    const domain = { _id: 'class-a', workspaceId: options.legacy ? 'tang' : 'workspace-a', homePoster: options.home ?? { image: '/photo.jpg', ...media('domain/class-a/home-video') } };
+    const domain = { _id: options.domainId || 'class-a', workspaceId: options.legacy ? 'tang' : 'workspace-a', homePoster: options.home ?? { image: '/photo.jpg', ...media('domain/class-a/home-video') } };
     const routes = { home_background_video: '/home/video', home_background_video_poster: '/home/video-poster',
         badge_background_video: '/badge/:id/background-video', badge_background_video_poster: '/badge/:id/background-video-poster' };
-    const url = (name, args) => `/d/${domain._id}${routes[name].replace(':id', args?.id || '')}?v=${encodeURIComponent(args.query.v)}`;
+    const prefix = (args) => domain._id === 'system' && !args.domainId ? '' : `/d/${args.domainId || domain._id}`;
+    const url = (name, args) => `${prefix(args)}${routes[name].replace(':id', args?.id || '')}?v=${encodeURIComponent(args.query.v)}`;
     return { ctx, domain, user, calls, run: () => getBackgroundVideoWarmup(ctx, domain, user, url, new Date('2026-10-12T02:00:00Z')) };
 }
 
@@ -112,7 +113,7 @@ it('selects the same eligible background for preloading, ignoring an AC-only bad
     assert.match((await g.run()).items[1].url, /badge\/8\/background-video/);
 });
 
-it('selects a WebP background on the profile without warming it or a previous badge video', async () => {
+it('warms only the selected WebP using the profile URL without warming its stale poster or previous movie', async () => {
     const source = fs.readFileSync(path.join(root, 'packages/hydrooj/src/handler/user.ts'), 'utf8');
     const helpers = source.slice(source.indexOf('function normalizeBadgeColor'), source.indexOf('async function successfulAuth'));
     const module = { exports: {} };
@@ -139,7 +140,10 @@ it('selects a WebP background on the profile without warming it or a previous ba
         assert.equal(active.currentTheme.videoIsWebp, true);
         assert.equal(active.themes[0].videoIsWebp, true);
         assert.equal(active.videoPoster, '');
-        assert.equal((await f.run()).items.length, 1, 'only the homepage video is warmed');
+        const catalog = await f.run();
+        assert.equal(catalog.items.length, 2);
+        assert.deepEqual({ ...catalog.items[1] }, { kind: 'webp', url: active.video, poster: '' });
+        assert.equal(JSON.stringify(catalog).includes('profile-video-'), false, 'storage paths stay private');
         const choice = { id: 7, after: { id: 8, at: owned[1].getAt.getTime() } };
         const manual = getBadgeProfileBackground(cards, choice);
         assert.equal(manual.selectedId, 7);
@@ -157,6 +161,20 @@ it('selects a WebP background on the profile without warming it or a previous ba
         assert.equal(invalid[0].isTheme, false);
         assert.equal(getBadgeProfileBackground(invalid).selectedId, 7);
     }
+});
+
+it('retains the explicit system domain on WebP URLs and never prefetches an unversioned or expired WebP', async () => {
+    const webp = badge(8, true, { backgroundVideoPath: `badge/8/profile-video-${stamp}.webp` });
+    const base = { legacy: true, domainId: 'system', home: {}, owned: [{ badgeId: 8, getAt: new Date('2026-10-11') }], badges: [webp] };
+    const result = await fixture(base).run();
+    assert.equal(result.items.length, 1);
+    assert.equal(result.items[0].url, `/d/system/badge/8/background-video?v=${encodeURIComponent(version)}`);
+    for (const options of [
+        { grants: [{ uid: 42, badgeId: 8, expiresAt: new Date('2026-10-11') }] },
+        { badges: [{ ...webp, backgroundVideoUpdatedAt: '' }] },
+        { badges: [{ ...webp, backgroundVideoPath: `domain/class-b/badge/8/profile-video-${stamp}.webp` }] },
+        { canView: false },
+    ]) assert.equal((await fixture({ ...base, ...options }).run()).items.length, 0);
 });
 
 it('prewarms the saved background until a later eligible award and ignores old badges that gain artwork', async () => {
