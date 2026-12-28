@@ -92,14 +92,15 @@ function waitForHomeworkView(dom, view) {
 describe('individual homework question lists', () => {
     const learners = [{ uid: 7, displayName: '小明', uname: 'ming' }, { uid: 8, displayName: '小红', uname: 'hong' }];
     const questions = [
-        { key: 1, pid: 'P1001', title: '循环求和', sourceName: 'Python 训练', href: '/p/P1001?tid=old', completed: false },
-        { key: 2, pid: 'P1002', title: '循环练习', sourceName: 'C++ 训练', href: '/p/P1002?tid=queue', completed: true },
+        { key: 1, pid: 'P1001', title: '循环求和', sourceName: 'Python 训练', href: '/p/P1001?tid=old', completed: false, score: 0 },
+        { key: 2, pid: 'P1002', title: '循环练习', sourceName: 'C++ 训练', href: '/p/P1002?tid=queue', completed: true, score: 100 },
+        { key: 3, pid: 'P1003', title: '数组求和', sourceName: '', href: '/p/P1003?tid=queue', completed: false, score: null },
     ];
     const homeworkQueue = { learners, selected: learners[0], questions, canRemove: true };
 
     it('groups individual questions only by completion and links straight to each problem', (t) => {
         const { find, doc, input } = harness(t, { canManageHomework: false, homeworkQueue });
-        assert.deepEqual([...doc.querySelectorAll('[data-homework-queue-view]')].map((tab) => tab.textContent.trim()), ['未完成 1', '已完成 1']);
+        assert.deepEqual([...doc.querySelectorAll('[data-homework-queue-view]')].map((tab) => tab.textContent.trim()), ['未完成 2', '已完成 1']);
         assert.equal(find('#homework-queue-pending a').getAttribute('href'), '/p/P1001?tid=old');
         assert.equal(find('[data-homework-question-remove]'), null);
         input('[data-homework-queue-search]', 'ｐ１００２');
@@ -110,6 +111,17 @@ describe('individual homework question lists', () => {
         assert.equal(find('#homework-queue-done a').getAttribute('href'), '/p/P1002?tid=queue');
     });
 
+    it('makes each student row one focusable link with its judged score inside the click area', (t) => {
+        const waiting = { ...questions[2], key: 4, hasSubmission: true };
+        const { doc } = harness(t, {
+            canManageHomework: false, homeworkQueue: { ...homeworkQueue, questions: [...questions, waiting] },
+        });
+        const rows = [...doc.querySelectorAll('[data-homework-question]')];
+        assert(rows.every((row) => row.children.length === 1 && row.firstElementChild.tagName === 'A'));
+        assert.deepEqual(rows.map((row) => row.querySelector('.homework-queue__score').textContent.trim()),
+            ['0 分', '未提交', '暂无分数', '100 分']);
+    });
+
     it('keeps teacher add and remove actions scoped to the selected learner', (t) => {
         const { dom, find, input } = harness(t, { homeworkQueue });
         assert.equal(find('[data-homework-queue-learner][aria-current]').getAttribute('href'), '/homework?uid=7');
@@ -118,6 +130,8 @@ describe('individual homework question lists', () => {
         assert.equal(find('[data-homework-queue-learner][aria-current]').hidden, true);
         assert.equal(find('[data-homework-queue-learner]:last-child').hidden, false);
         const remove = find('[data-homework-question-remove]');
+        assert.equal(find('.homework-queue__question-link'), null);
+        assert.equal(find('.homework-queue__score'), null);
         assert.equal(remove.getAttribute('action'), '/homework');
         assert.equal(remove.elements.operation.value, 'remove_problem');
         assert.equal(remove.elements.uid.value, '7');

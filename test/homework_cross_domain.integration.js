@@ -245,7 +245,7 @@ async function run() {
     const queueDoc = (uid) => contests.getMulti(cpp, { rule: 'homework', homeworkQueueUid: uid }).toArray();
     const initialRows = await queueRows(student);
     assert.deepEqual(initialRows.map(({ key }) => key).sort(), [alias, local].sort());
-    assert(initialRows.every(({ completed }) => completed));
+    assert(initialRows.every(({ completed, score, hasSubmission }) => completed && score === 100 && hasSubmission));
     assert.equal((await queueRows(other)).length, 0);
     denied(await addProblems(student, [otherStudentId], [choices[0]]));
     denied(await addProblems(teacher, [studentId, foreignOwner], [choices[0]]));
@@ -268,11 +268,15 @@ async function run() {
     assert.deepEqual((await contests.get(cpp, tid)).pids, assignment.pids);
     assert((await queueRows(student)).every(({ completed }) => completed));
     assert.equal((await queueRows(student)).length, 2);
-    assert.equal((await queueRows(teacher, { uid: studentId })).length, 2);
+    const teacherRows = await queueRows(teacher, { uid: studentId });
+    assert.equal(teacherRows.length, 2);
+    assert(teacherRows.every((item) => !Object.hasOwn(item, 'score')));
     assert.equal((await queueRows(other, { uid: studentId })).length, 1);
 
     const [pending] = await queueRows(other);
     assert.equal(pending.completed, false);
+    assert.equal(pending.score, null);
+    assert.equal(pending.hasSubmission, false);
     assert.equal(pending.key, alias);
     assert(pending.href.startsWith(`/d/${cpp}/p/${alias}?`));
     assert.equal(await foreignMembership(), null);
@@ -284,11 +288,38 @@ async function run() {
 
     const pendingSubmit = new URL(pending.href, origin);
     pendingSubmit.pathname += '/submit';
-    const queueSubmission = response(await post(other, pendingSubmit.pathname + pendingSubmit.search, { lang: 'py.py3', code: 'print(1)' }));
-    const queueRid = new ObjectId(queueSubmission.rid);
+    async function submitQueue(extra = {}) {
+        const result = response(await post(other, pendingSubmit.pathname + pendingSubmit.search, {
+            lang: 'py.py3', code: 'print(1)', ...extra,
+        }));
+        return new ObjectId(result.rid);
+    }
+    const testRid = await submitQueue({ pretest: true, input: ['1'] });
+    await JudgeResultCallbackContext.end(cpp, testRid, { status: STATUS.STATUS_ACCEPTED, score: 100 });
+    assert.equal((await queueRows(other))[0].hasSubmission, false);
+    assert.equal((await queueRows(other))[0].score, null);
+
+    const errorRid = await submitQueue();
+    assert.equal((await queueRows(other))[0].hasSubmission, true);
+    assert.equal((await queueRows(other))[0].score, null);
+    await JudgeResultCallbackContext.end(cpp, errorRid, { status: STATUS.STATUS_SYSTEM_ERROR, score: 90 });
+    assert.equal((await queueRows(other))[0].score, null);
+
+    for (const [graded, expected] of [[0, 0], [65.5, 65.5], [30, 65.5]]) {
+        const rid = await submitQueue();
+        await JudgeResultCallbackContext.end(cpp, rid, { status: STATUS.STATUS_WRONG_ANSWER, score: graded });
+        const [row] = await queueRows(other);
+        assert.equal(row.hasSubmission, true);
+        assert.equal(row.completed, false);
+        assert.equal(row.score, expected);
+    }
+
+    const queueRid = await submitQueue();
     assert((await records.get(cpp, queueRid)).contest.equals(otherQueue.docId));
     await JudgeResultCallbackContext.end(cpp, queueRid, { status: STATUS.STATUS_ACCEPTED, score: 100 });
-    assert.equal((await queueRows(other))[0].completed, true);
+    const [passed] = await queueRows(other);
+    assert.equal(passed.completed, true);
+    assert.equal(passed.score, 100);
     assert.equal(await foreignMembership(), null);
 
     const remove = (agent, uid, pid) => post(agent, homeworkList, { operation: 'remove_problem', uid, pid });

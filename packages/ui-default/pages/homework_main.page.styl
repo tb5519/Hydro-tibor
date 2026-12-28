@@ -253,13 +253,16 @@
     padding 0
     list-style none
 
-  .homework-queue__question
+  .homework-queue__question, .homework-queue__question-link
     display flex
     align-items center
     gap 12px
-    padding 12px 20px
     min-height 62px
 
+  .homework-queue__question:not(.homework-queue__question--linked), .homework-queue__question-link
+    padding 12px 20px
+
+  .homework-queue__question
     &:not(:first-child)
       border-top 1px solid #edf1f6
 
@@ -272,6 +275,31 @@
     .icon-check
       background #e8f7ef
       color #1c734b
+
+  a.homework-queue__question-link
+    align-self stretch
+    flex 1
+    min-width 0
+    border-radius inherit
+    &:hover .homework-queue__question-title
+      color var(--queue-blue)
+    &:focus-visible
+      outline-offset -3px
+
+  .homework-queue__score, .homework-queue__arrow
+    flex none
+    white-space nowrap
+    color var(--queue-blue)
+
+  .homework-queue__score
+    font-size 13px
+    font-variant-numeric tabular-nums
+    b
+      font-size 16px
+    &.is-completed
+      color #1c734b
+    &.is-unscored
+      color var(--queue-sub)
 
   .homework-queue__question-text
     display grid
@@ -345,7 +373,7 @@
       font-size 23px
       margin-bottom 12px
 
-    .homework-queue__overview, .homework-queue__tools, .homework-queue__question
+    .homework-queue__overview, .homework-queue__tools, .homework-queue__question:not(.homework-queue__question--linked), .homework-queue__question-link
       padding-left 12px
       padding-right 12px
 
@@ -356,7 +384,7 @@
       max-width none
       width 100%
 
-    .homework-queue__question
+    .homework-queue__question, .homework-queue__question-link
       gap 8px
 
     .homework-queue__question-icon

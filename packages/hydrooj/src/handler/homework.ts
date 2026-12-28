@@ -180,11 +180,12 @@ class HomeworkMainHandler extends Handler {
         const visibility = this.user.hasPerm(PERM.PERM_VIEW_HIDDEN_HOMEWORK, PERM.PERM_EDIT_HOMEWORK)
             ? {} : homeworkVisibilityQuery(this.user._id);
         const target = canManageHomework ? selected?.uid : this.user._id;
-        const items = target ? await loadHomeworkQueue(domainId, target, visibility) : [];
+        const items = target ? await loadHomeworkQueue(domainId, target, visibility, !canManageHomework) : [];
         const questions = items.map((item) => {
             const canReview = this.user.hasPerm(PERM.PERM_EDIT_HOMEWORK) || this.user.own(item, PERM.PERM_EDIT_HOMEWORK_SELF);
             return {
                 key: item.pid, title: item.title, pid: item.pidLabel, sourceName: item.sourceName, completed: item.completed,
+                ...(!canManageHomework ? { score: item.score, hasSubmission: item.hasSubmission } : {}),
                 href: !canManageHomework || canReview
                     ? this.url('problem_detail', {
                         pid: item.pid,

@@ -2,11 +2,12 @@ import { createHash } from 'crypto';
 import { ObjectId } from 'mongodb';
 import type { Collection, Filter, UpdateFilter } from 'mongodb';
 import type { Tdoc } from '../interface';
-import { STATUS } from '../model/builtin';
+import { NORMAL_STATUS, STATUS } from '../model/builtin';
 import * as contest from '../model/contest';
 import * as document from '../model/document';
 import domain from '../model/domain';
 import problem from '../model/problem';
+import record from '../model/record';
 import user from '../model/user';
 
 const queues = document.coll as Collection<Tdoc>;
@@ -41,7 +42,9 @@ export async function updateHomeworkQueue(domainId: string, uid: number, owner: 
     }
 }
 
-export async function loadHomeworkQueue(domainId: string, uid: number, legacyVisibility: Filter<Tdoc> = {}) {
+export async function loadHomeworkQueue(
+    domainId: string, uid: number, legacyVisibility: Filter<Tdoc> = {}, includeScores = false,
+) {
     const now = new Date();
     const tasks = await contest.getMulti(domainId, {
         rule: 'homework',
@@ -71,6 +74,8 @@ export async function loadHomeworkQueue(domainId: string, uid: number, legacyVis
     const targets = new Map<number, typeof available[number]>();
     const reviewTargets = new Map<number, { task: typeof available[number], done: boolean, rid: string }>();
     const accepted = new Set<number>();
+    const legacyScores = new Map<number, number>();
+    const legacySubmissions = new Set<number>();
     const detailByTask = new Map(statuses.map((status) => [String(status.docId), status.detail]));
     for (const task of available) {
         const detail = detailByTask.get(String(task.docId));
@@ -80,6 +85,12 @@ export async function loadHomeworkQueue(domainId: string, uid: number, legacyVis
             const result = detail?.[pid];
             const done = result?.status === STATUS.STATUS_ACCEPTED;
             if (done) accepted.add(pid);
+            if (includeScores && result) {
+                if (result.rid) legacySubmissions.add(pid);
+                if (NORMAL_STATUS.includes(result.status) && Number.isFinite(result.score)) {
+                    legacyScores.set(pid, Math.max(legacyScores.get(pid) ?? result.score, result.score));
+                }
+            }
             if (result?.rid) {
                 const current = reviewTargets.get(pid);
                 const rid = String(result.rid);
@@ -96,7 +107,7 @@ export async function loadHomeworkQueue(domainId: string, uid: number, legacyVis
         if (!sources.has(bank)) sources.set(bank, []);
         sources.get(bank).push(pid);
     }
-    const sourceData = new Map(await Promise.all([...sources].map(async ([bank, ids]) => {
+    const sourceDataPromise = Promise.all([...sources].map(async ([bank, ids]) => {
         const [ddoc, docs, results] = await Promise.all([
             domain.get(bank),
             bank === domainId && ids.length === pids.length
@@ -104,7 +115,33 @@ export async function loadHomeworkQueue(domainId: string, uid: number, legacyVis
             problem.getListStatus(bank, uid, ids),
         ]);
         return [bank, { name: ddoc?.name || bank, docs, results }] as const;
-    })));
+    }));
+    // Ordinary problem status only retains the latest non-AC result. Read the
+    // actual submissions so a lower retry cannot erase a higher earned score.
+    // Contest scores, pretests, and other learners' records are out of scope.
+    const recordsPromise = includeScores ? record.coll.aggregate<{ _id: { domainId: string; pid: number }, score: number | null }>([
+        {
+            $match: {
+                uid,
+                input: { $exists: false }, hackTarget: { $exists: false }, practiceContest: { $exists: false },
+                $or: [...sources].map(([bank, ids]) => ({
+                    domainId: bank, pid: { $in: [...new Set(ids)] },
+                    contest: bank === domainId ? { $in: [null, ...available.map((task) => task.docId)] } : null,
+                })),
+            },
+        },
+        {
+            $group: {
+                _id: { domainId: '$domainId', pid: '$pid' },
+                score: { $max: { $cond: [{ $and: [{ $in: ['$status', NORMAL_STATUS] }, { $isNumber: '$score' }] }, '$score', null] } },
+            },
+        },
+    ]).toArray() : [];
+    const [sourceEntries, scoredRecords] = await Promise.all([sourceDataPromise, recordsPromise]);
+    const sourceData = new Map(sourceEntries);
+    const scoresByProblem = new Map<string, number | null>(scoredRecords.map((item) => [
+        `${item._id.domainId}:${item._id.pid}`, item.score,
+    ] as const));
     const questions = [];
     for (const pid of pids) {
         const doc = pdict[pid];
@@ -116,12 +153,20 @@ export async function loadHomeworkQueue(domainId: string, uid: number, legacyVis
         const original = source?.docs[sourceId];
         if (!original) continue;
         const reviewTask = reviewTargets.get(pid)?.task || task;
+        const localKey = `${domainId}:${pid}`;
+        const sourceKey = `${bank}:${sourceId}`;
+        const scores = [legacyScores.get(pid), scoresByProblem.get(localKey), scoresByProblem.get(sourceKey)]
+            .filter((score): score is number => Number.isFinite(score));
+        const completed = accepted.has(pid) || source.results[sourceId]?.status === STATUS.STATUS_ACCEPTED
+            || sourceData.get(domainId).results[pid]?.status === STATUS.STATUS_ACCEPTED;
         questions.push({
             tid: task.docId, pid, pidLabel: String(original.pid || original.docId), title: original.title,
             reviewTid: reviewTask.docId, owner: reviewTask.owner, maintainer: reviewTask.maintainer,
             sourceName: bank === domainId ? '' : source.name,
-            completed: accepted.has(pid) || source.results[sourceId]?.status === STATUS.STATUS_ACCEPTED
-                || sourceData.get(domainId).results[pid]?.status === STATUS.STATUS_ACCEPTED,
+            completed,
+            score: scores.length ? contest.normalizeContestScore(Math.max(...scores)) : null,
+            hasSubmission: includeScores && (legacySubmissions.has(pid) || scoresByProblem.has(localKey)
+                || scoresByProblem.has(sourceKey) || completed),
         });
     }
     return questions;

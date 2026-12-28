@@ -2,16 +2,33 @@
 {% set questions = homeworkQueue.questions %}
 {% set pending = questions | rejectattr('completed') | list %}
 {% set done = questions | selectattr('completed') | list %}
+{% macro questionIdentity(question) %}
+  <small>{{ question.pid }}{% if question.pid and question.sourceName %} · {% endif %}{{ question.sourceName }}</small>
+{% endmacro %}
 {% macro questionRows(items, completed) %}
   {% if items.length %}
   <ul class="homework-queue__questions">
     {% for question in items %}
-    <li class="homework-queue__question" data-homework-question="{{ question.title }} {{ question.pid }} {{ question.sourceName }}">
+    {% set wholeRow = not canManageHomework and question.href %}
+    <li class="homework-queue__question{% if wholeRow %} homework-queue__question--linked{% endif %}" data-homework-question="{{ question.title }} {{ question.pid }} {{ question.sourceName }}">
+      {% if wholeRow %}
+      <a class="homework-queue__question-link" href="{{ question.href }}">
+        <span class="homework-queue__question-icon icon icon-{{ 'check' if completed else 'code' }}" aria-hidden="true"></span>
+        <span class="homework-queue__question-text">
+          <span class="homework-queue__question-title">{{ question.title }}</span>
+          {% if question.pid or question.sourceName %}{{ questionIdentity(question) }}{% endif %}
+        </span>
+        <span class="homework-queue__score {{ 'is-completed' if completed else '' }} {{ 'is-unscored' if question.score is not number else '' }}">
+          {% if question.score is number %}<b>{{ question.score }}</b> 分{% else %}{{ '暂无分数' if question.hasSubmission or completed else '未提交' }}{% endif %}
+        </span>
+        <span class="homework-queue__arrow" aria-hidden="true">→</span>
+      </a>
+      {% else %}
       <span class="homework-queue__question-icon icon icon-{{ 'check' if completed else 'code' }}" aria-hidden="true"></span>
       <div class="homework-queue__question-text">
         {% if question.href %}<a class="homework-queue__question-title" href="{{ question.href }}">{{ question.title }}</a>
         {% else %}<span class="homework-queue__question-title">{{ question.title }}</span>{% endif %}
-        {% if question.pid or question.sourceName %}<small>{{ question.pid }}{% if question.pid and question.sourceName %} · {% endif %}{{ question.sourceName }}</small>{% endif %}
+        {% if question.pid or question.sourceName %}{{ questionIdentity(question) }}{% endif %}
       </div>
       <div class="homework-queue__actions">
         {% if question.href %}
@@ -26,6 +43,7 @@
         </form>
         {% endif %}
       </div>
+      {% endif %}
     </li>
     {% endfor %}
   </ul>
