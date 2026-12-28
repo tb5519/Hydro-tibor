@@ -1,32 +1,56 @@
 import { NamedPage } from 'vj/misc/Page';
 
 export default new NamedPage(['scratch_assignments', 'scratch_assignment'], () => {
-  const people = document.querySelector<HTMLDetailsElement>('[data-saw-people]');
-  if (people) {
-    const search = people.querySelector<HTMLInputElement>('[data-saw-find]');
-    const rows = [...people.querySelectorAll<HTMLAnchorElement>('[data-saw-person]')];
-    const empty = people.querySelector<HTMLElement>('[data-saw-no-person]');
+  const roster = document.querySelector<HTMLElement>('[data-saw-roster]');
+  if (roster) {
+    const search = roster.querySelector<HTMLInputElement>('[data-saw-find]');
+    const pendingOnly = roster.querySelector<HTMLInputElement>('[data-saw-pending]');
+    const toggle = roster.querySelector<HTMLButtonElement>('[data-saw-toggle]');
+    const rows = [...roster.querySelectorAll<HTMLAnchorElement>('[data-saw-person]')];
+    const empty = roster.querySelector<HTMLElement>('[data-saw-no-person]');
+    const matches = () => rows.filter((row) => !row.hidden);
     const filter = () => {
       const value = search.value.trim().toLowerCase();
-      for (const row of rows) row.hidden = !row.dataset.sawPerson.toLowerCase().includes(value);
-      empty.hidden = rows.some((row) => !row.hidden);
+      for (const row of rows) {
+        row.hidden = !row.dataset.sawPerson.toLowerCase().includes(value) || (pendingOnly.checked && !Number(row.dataset.pending));
+      }
+      empty.hidden = matches().length > 0;
+      empty.textContent = !value && pendingOnly.checked ? '没有待批改的作品' : '没有匹配的学员';
     };
-    people.addEventListener('toggle', () => {
-      if (!people.open) return;
-      search.value = ''; filter(); search.focus();
-    });
+    const reveal = () => {
+      const selected = rows.find((row) => row.hasAttribute('aria-current'));
+      if (!selected || selected.hidden) return;
+      const list = selected.parentElement;
+      const offset = selected.getBoundingClientRect().top - list.getBoundingClientRect().top;
+      if (offset < 0 || offset + selected.offsetHeight > list.clientHeight) list.scrollTop += offset - list.clientHeight / 2;
+    };
     search.addEventListener('input', filter);
-    people.addEventListener('keydown', (event) => {
+    pendingOnly.addEventListener('change', filter);
+    roster.dataset.ready = 'true';
+    toggle.addEventListener('click', () => {
+      const open = toggle.getAttribute('aria-expanded') !== 'true';
+      toggle.setAttribute('aria-expanded', String(open));
+      if (open) { reveal(); search.focus(); }
+    });
+    roster.addEventListener('keydown', (event) => {
       if (event.isComposing) return;
-      if (event.key === 'Escape') { people.open = false; people.querySelector('summary').focus(); }
-      if (event.target !== search) return;
-      const matches = rows.filter((row) => !row.hidden);
-      if (event.key === 'Enter' && matches.length === 1) matches[0].click();
-      if (event.key === 'ArrowDown') { event.preventDefault(); matches[0]?.focus(); }
+      if (event.key === 'Escape' && search.value) {
+        event.preventDefault(); search.value = ''; filter(); search.focus(); reveal();
+      } else if (event.key === 'Escape' && toggle.getAttribute('aria-expanded') === 'true') {
+        toggle.click(); toggle.focus();
+      } else if (event.target === search && event.key === 'Enter' && matches().length === 1) {
+        matches()[0].click();
+      } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        const visible = matches();
+        const index = visible.indexOf(event.target as HTMLAnchorElement);
+        if (index < 0 && event.target !== search) return;
+        event.preventDefault();
+        const next = index + (event.key === 'ArrowDown' ? 1 : -1);
+        if (next < 0) search.focus();
+        else visible[next]?.focus();
+      }
     });
-    document.addEventListener('pointerdown', (event) => {
-      if (people.open && !people.contains(event.target as Node)) people.open = false;
-    });
+    filter(); reveal();
   }
   const dialog = document.querySelector<HTMLDialogElement>('[data-assignment-delete-dialog]');
   if (!dialog) return;

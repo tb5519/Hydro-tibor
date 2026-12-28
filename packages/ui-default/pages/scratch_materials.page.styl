@@ -1,0 +1,593 @@
+.scratch-app .sm-library
+  --ink: #192b46
+  --sub: #63758e
+  --line: #dfe7f3
+  --blue: #315fe9
+  --soft: #edf3ff
+  --danger: #b83147
+  margin: 22px 0 40px
+  color: var(--ink)
+  font-size: 14px
+  font-variant-numeric: tabular-nums
+
+  [hidden]
+    display: none !important
+
+  svg
+    display: block
+    flex: none
+
+  button, .sm-square
+    display: inline-flex
+    background: none
+    border: 0
+    color: inherit
+    cursor: pointer
+    align-items: center
+    justify-content: center
+    gap: 6px
+    padding: 0
+    font-weight: 600
+    line-height: 1.4
+    border-radius: 9px
+    white-space: nowrap
+    &:disabled
+      opacity: .55
+      cursor: not-allowed
+
+  button:hover, .sm-square:hover
+    color: var(--blue)
+
+  .sm-heading, .sm-tools, .sm-filters, .sm-search, nav, .sm-title, .sm-actions, .sm-dialog header, .sm-footer-row, .sm-files>div
+    display: flex
+    align-items: center
+    gap: 10px
+
+  .sm-heading, .sm-tools, .sm-dialog header
+    justify-content: space-between
+    flex-wrap: wrap
+
+  .sm-heading
+    margin-bottom: 20px
+    h1
+      color: var(--ink)
+      font-size: 27px
+      letter-spacing: -.5px
+
+  .sm-primary, .sm-cancel
+    padding: 0 17px
+    min-height: 42px
+    font-size: 15px
+    border-radius: 10px
+
+  .sm-primary
+    background: var(--blue)
+    color: #fff
+    box-shadow: 0 3px 7px #315fe921
+    &:hover
+      background: #234dd1
+      color: #fff
+
+  .sm-cancel
+    border: 1px solid var(--line)
+    color: var(--sub)
+
+  .sm-square
+    width: 36px
+    height: 36px
+    color: var(--sub)
+    &:hover
+      background: var(--soft)
+
+  .sm-shelf
+    background: white
+    border: 1px solid var(--line)
+    border-radius: 16px
+    box-shadow: 0 6px 20px #20385906
+
+  input:not([type=radio]):not([type=checkbox]):not([type=file]), select, .sm-search
+    box-sizing: border-box
+    min-width: 0
+    height: 39px
+    border: 1px solid #d6dfec
+    border-radius: 9px
+    margin: 0
+    padding: 0 11px
+    font-size: 14px
+    background-color: white
+    color: var(--ink)
+    font-weight: 400
+    box-shadow: none
+    &:focus, &:focus-within
+      border-color: var(--blue)
+      box-shadow: 0 0 0 3px #315fe916
+      outline: none
+
+  select
+    padding-right: 24px
+    cursor: pointer
+    text-overflow: ellipsis
+
+  .sm-tools
+    padding: 16px 21px
+    gap: 12px
+    nav
+      gap: 3px
+    button
+      padding: 9px 12px
+      color: #53647d
+      &[aria-pressed=true], &:hover
+        background: var(--soft)
+        color: var(--blue)
+      small
+        opacity: .8
+        font-size: 12px
+    select
+      width: 160px
+      padding-inline: 10px 18px
+      color: #415572
+      &:first-child
+        width: 134px
+
+  .sm-search
+    width: 222px
+    color: var(--sub)
+    gap: 7px
+    svg
+      color: var(--sub)
+    input[type=search]:not([type=radio]):not([type=checkbox]):not([type=file])
+      padding: 0
+      height: 34px
+      width: 100%
+      box-shadow: none
+      border: 0
+      outline: none
+
+  .sm-columns, .sm-card
+    display: grid
+    align-items: center
+    padding: 14px 24px
+    grid-template-columns: minmax(0,1.65fr) minmax(0,.7fr) minmax(0,.85fr) minmax(0,1fr) 225px
+    gap: 18px
+    > *
+      min-width: 0
+
+  .sm-columns
+    font-size: 13px
+    background: #f7f9fc
+    color: var(--sub)
+    padding-block: 10px
+    border-top: 1px solid var(--line)
+    span:last-child
+      text-align: right
+      padding-right: 12px
+
+  .sm-card
+    border-top: 1px solid var(--line)
+    min-height: 83px
+    &:hover
+      background: #fbfcff
+
+  .sm-title
+    gap: 13px
+    >div
+      min-width: 0
+    h3
+      font-size: 16px
+      font-weight: 650
+      color: var(--ink)
+    small
+      color: var(--sub)
+      font-size: 12px
+
+  .sm-title h3, .sm-tag span, .sm-task, .sm-audience
+    display: block
+    text-overflow: ellipsis
+    white-space: nowrap
+    overflow: hidden
+
+  .sm-card .sm-thumb, .sm-empty-art svg
+    display: grid
+    place-items: center
+    flex: none
+    position: relative
+    width: 50px
+    height: 50px
+    border-radius: 12px
+    background: #eaf1ff
+    color: #3863e2
+    overflow: hidden
+    svg
+      width: 25px
+      height: 25px
+      stroke-width: 1.65
+    img
+      position: absolute
+      inset: 0
+      width: 100%
+      height: 100%
+      object-fit: contain
+      background: #f3f6fc
+      opacity: 0
+      &.is-ready
+        opacity: 1
+
+  [data-type=audio] .sm-thumb, .sm-empty-art svg:last-child
+    background: #f2eeff
+    color: #7355c7
+  [data-type=image] .sm-thumb, .sm-empty-art svg:first-child
+    background: #e4f7f1
+    color: #128468
+  [data-type=document] .sm-thumb
+    color: #c07328
+    background: #fff2df
+
+  .sm-tag span
+    width: fit-content
+    max-width: 100%
+    font-size: 13px
+    padding: 3px 9px
+    background: #f2f5fa
+    border-radius: 7px
+    color: #536681
+
+  .sm-audience, .sm-task
+    color: #405775
+  .sm-task
+    font-size: 13px
+  .sm-actions
+    justify-content: flex-end
+    gap: 8px
+    form
+      margin: 0
+    .sm-use
+      color: var(--blue)
+      font-weight: 500
+      &:hover
+        text-decoration: underline
+    .sm-edit
+      background: var(--soft)
+      color: var(--blue)
+      height: 36px
+      padding: 0 12px
+      svg
+        width: 16px
+      &:hover
+        background: #dce8fc
+
+  .sm-more
+    width: 100%
+    padding: 18px
+    color: var(--blue)
+    border-top: 1px solid var(--line)
+
+  .sm-empty, .sm-drop, .sm-drop-mask
+    display: flex
+    align-items: center
+    flex-direction: column
+    justify-content: center
+    gap: 8px
+    color: var(--sub)
+    text-align: center
+    strong
+      font-size: 16px
+      color: var(--ink)
+
+  .sm-empty
+    padding: 50px 16px
+    .sm-primary
+      margin-top: 8px
+    [data-sm-reset]
+      color: var(--blue)
+    .sm-empty-art
+      display: flex
+      gap: 3px
+      margin-bottom: 18px
+      svg
+        padding: 11px
+        &:first-child
+          transform: rotate(-12deg) translateY(8px)
+        &:last-child
+          transform: rotate(12deg) translateY(8px)
+
+  .sm-drop-mask
+    position: fixed
+    inset: 12px
+    background: #f4f8ffed
+    z-index: 9999
+    border: 2px dashed var(--blue)
+    border-radius: 18px
+    font-size: 22px
+    font-weight: 650
+    color: var(--blue)
+    pointer-events: none
+    svg
+      width: 38px
+      height: 38px
+
+  .sm-dialog
+    background: white
+    padding: 0
+    border-radius: 18px
+    width: unquote('min(610px, calc(100vw - 28px))')
+    max-width: none
+    margin: auto
+    border: 0
+    font-size: 14px
+    color: var(--ink)
+    box-shadow: 0 20px 80px #0c1d4640
+    &::backdrop
+      background: #10223e66
+      backdrop-filter: blur(3px)
+    form
+      display: flex
+      flex-direction: column
+      margin: 0
+      max-height: calc(100dvh - 44px)
+    header
+      padding: 14px 21px 13px 25px
+      border-bottom: 1px solid var(--line)
+      flex-wrap: nowrap
+      h2
+        font-size: 21px
+        margin: 0
+        overflow-wrap: anywhere
+      button
+        flex: none
+    .sm-body
+      overflow-y: auto
+      padding: 20px 25px
+      overscroll-behavior: contain
+    footer
+      border-top: 1px solid var(--line)
+      padding: 14px 25px
+      margin: 0
+      background: white
+    .sm-footer-row
+      justify-content: flex-end
+      flex-wrap: wrap
+    input:not([type=radio]):not([type=checkbox]):not([type=file]), select
+      width: 100%
+    input[type=checkbox], input[type=radio]
+      margin: 0
+      width: 16px
+      height: 16px
+      flex: none
+      accent-color: var(--blue)
+    [role=alert], [data-failed], .sm-danger
+      color: var(--danger)
+      overflow-wrap: anywhere
+    [role=alert]
+      margin-bottom: 10px
+    .sm-danger
+      margin-right: auto
+
+  .sm-drop
+    padding: 17px 10px
+    border: 1px dashed #9eb8f1
+    background: #f5f8ff
+    border-radius: 12px
+    position: relative
+    gap: 3px
+    cursor: pointer
+    margin: 0
+    &:hover, &:focus-within
+      background: #ecf2ff
+      border-color: var(--blue)
+    strong, svg
+      color: var(--blue)
+      font-size: 15px
+    svg
+      width: 25px
+      height: 25px
+      margin-bottom: 4px
+    small
+      font-size: 12px
+    input
+      position: absolute
+      opacity: 0
+      inset: 0
+      width: 100%
+      height: 100%
+      cursor: pointer
+
+  .sm-body:has(.sm-files > div) .sm-drop
+    flex-direction: row
+    flex-wrap: wrap
+    gap: 5px 8px
+    padding: 9px
+    svg
+      width: 18px
+      height: 18px
+      margin: 0
+    strong
+      font-size: 14px
+
+  .sm-files
+    max-height: 176px
+    overflow-y: auto
+    >div
+      padding: 12px 2px 0
+      >div
+        flex: 1
+        min-width: 0
+      small
+        display: block
+        font-size: 12px
+        color: var(--sub)
+        overflow-wrap: anywhere
+        margin-top: 3px
+    button
+      color: var(--sub)
+      font-size: 13px
+    [data-uploaded] small
+      color: #087358
+
+  .sm-pair, .sm-modes, .sm-options
+    display: grid
+    grid-template-columns: repeat(2,minmax(0,1fr))
+    gap: 14px
+
+  .sm-pair
+    margin: 15px 0
+    label
+      display: grid
+      min-width: 0
+      gap: 6px
+      margin: 0
+      font-weight: 600
+
+  .sm-people
+    border: none
+    margin: 0
+    padding: 0
+    min-width: 0
+    legend
+      padding: 0
+      margin: 0 0 7px
+      font-weight: 600
+      font-size: 14px
+    label
+      display: flex
+      align-items: center
+      gap: 7px
+      cursor: pointer
+      margin: 0
+    [data-sm-picker]
+      margin-top: 10px
+
+  .sm-modes label
+    border-radius: 9px
+    border: 1px solid var(--line)
+    padding: 9px 13px
+    font-weight: 550
+    &:has(:checked)
+      border-color: #b1c7f7
+      color: var(--blue)
+      background: #f3f7ff
+
+  .sm-options
+    margin-top: 6px
+    gap: 2px 10px
+    max-height: 155px
+    overflow-y: auto
+    label
+      padding: 6px 8px
+      border-radius: 7px
+      &:hover
+        background: #f5f8fc
+    span
+      white-space: nowrap
+      text-overflow: ellipsis
+      overflow: hidden
+    small
+      margin-left: auto
+      color: var(--sub)
+    p
+      grid-column: 1 / -1
+      text-align: center
+
+  .sm-people .sm-summary
+    font-size: 13px
+    margin: 9px 0 0
+    color: var(--sub)
+    max-height: 65px
+    overflow: auto
+    overflow-wrap: anywhere
+
+  .sm-confirm
+    width: unquote('min(400px, calc(100vw - 28px))')
+    padding: 23px
+    p
+      color: var(--sub)
+      margin: 12px 0 23px
+      overflow-wrap: anywhere
+    .sm-primary
+      background: var(--danger)
+  .sm-preview
+    width: unquote('min(840px, calc(100vw - 28px))')
+    [data-sm-media]
+      display: grid
+      place-items: center
+      padding: 20px
+      background: #f4f7fb
+      img, audio
+        max-width: 100%
+        max-height: 68vh
+
+  @media(max-width: 1000px)
+    .sm-filters
+      flex: 1 1 100%
+    .sm-search
+      flex: 1
+    .sm-columns, .sm-card
+      gap: 12px
+      padding-inline: 16px
+      grid-template-columns: minmax(0,1.6fr) minmax(0,.8fr) minmax(0,.95fr) minmax(0,1fr) 196px
+    .sm-edit svg
+      display: none
+
+  @media(max-width: 760px)
+    .sm-heading h1
+      font-size: 23px
+    .sm-heading .sm-primary
+      font-size: 14px
+      min-height: 38px
+      padding: 0 12px
+    .sm-tools
+      padding: 13px
+      nav
+        flex-wrap: wrap
+        gap: 2px
+      nav button
+        padding: 7px
+        font-size: 13px
+        gap: 4px
+      .sm-filters
+        flex-wrap: wrap
+        gap: 8px
+        min-width: 0
+      select, select:first-child
+        flex: 1 1 0
+        width: 0
+      .sm-search
+        flex: 1 1 100%
+        width: 100%
+    .sm-columns
+      display: none
+    .sm-card
+      grid-template-columns: minmax(0,1fr) auto
+      gap: 8px 12px
+    .sm-tag
+      max-width: 90px
+    .sm-audience, .sm-task, .sm-actions
+      grid-column: 1 / -1
+    .sm-task, .sm-audience
+      font-size: 13px
+      color: var(--sub)
+    .sm-task::before
+      content: '关联作业 · '
+    .sm-audience::before
+      content: '可见范围 · '
+    .sm-actions
+      justify-content: flex-end
+    .sm-dialog
+      header, footer, .sm-body
+        padding: 13px 15px
+      header h2
+        font-size: 19px
+      .sm-footer-row
+        gap: 6px
+      .sm-primary, .sm-cancel
+        min-height: 40px
+        padding: 0 10px
+        font-size: 14px
+      .sm-pair, .sm-modes
+        gap: 9px
+  @media(max-width: 430px)
+    .sm-pair, .sm-options
+      grid-template-columns: minmax(0, 1fr)
+    .sm-modes label
+      padding: 9px 7px
+    .sm-drop small
+      font-size: 11px

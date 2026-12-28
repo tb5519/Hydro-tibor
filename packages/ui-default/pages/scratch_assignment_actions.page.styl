@@ -232,3 +232,263 @@
       > .sc-actions
         width: 100%
         justify-content: space-between
+
+.scratch-app .saw
+  .saw-views, .saw-archive, .saw-roster-top, .saw-roster-top label, .saw-learners a, .saw-profile, .saw-commands
+    display: flex
+    align-items: center
+    gap: 10px
+
+  .saw-views
+    padding: 3px
+    border-radius: 10px
+    border: 1px solid #dce4ef
+    background: #f5f8fc
+    gap: 2px
+    a
+      padding: 5px 14px
+      font-weight: 600
+      color: var(--sub)
+      border-radius: 7px
+    a[aria-current]
+      background: white
+      color: var(--accent)
+      box-shadow: 0 1px 4px #26375420
+
+  .saw-archive
+    color: var(--sub)
+    gap: 5px
+    &:hover
+      color: var(--accent)
+
+  .saw-split
+    display: grid
+    grid-template-columns: clamp(246px, 24%, 286px) minmax(0, 1fr)
+    align-items: start
+    gap: 20px
+
+  .saw-roster
+    background: white
+    border: 1px solid var(--line)
+    border-radius: 16px
+    padding: 16px 10px 10px
+    position: sticky
+    top: 68px
+    .saw-toggle, [hidden]
+      display: none
+    .saw-search
+      display: flex
+      align-items: center
+      width: auto
+      margin: 10px 6px
+    input[type=checkbox]
+      width: 15px
+      height: 15px
+      accent-color: var(--accent)
+      margin: 0
+
+  .saw-roster-top, .saw-profile
+    justify-content: space-between
+
+  .saw-roster-top
+    padding: 0 7px
+    strong
+      font-size: 16px
+    small
+      margin-left: 4px
+      color: var(--sub)
+      font-size: 13px
+    label
+      color: var(--sub)
+      cursor: pointer
+      font-size: 13px
+      gap: 5px
+      margin: 0
+
+  .saw-learners
+    max-height: clamp(230px, calc(100vh - 220px), 800px)
+    overflow: auto
+    overscroll-behavior: contain
+    scrollbar-width: thin
+    scrollbar-color: #dce4ef transparent
+    p
+      color: var(--sub)
+      padding: 24px 0
+      text-align: center
+    a
+      border-radius: 10px
+      padding: 10px
+      min-height: 62px
+      line-height: 1.45
+      &:hover
+        background: #f5f8fc
+      &:focus-visible
+        outline-offset: -3px
+      &[aria-current]
+        background: #ecf2ff
+        color: #214acf
+        .saw-initial
+          background: var(--accent)
+          color: white
+    .saw-label
+      min-width: 0
+      flex: 1
+      b
+        font-size: 15px
+        display: block
+        white-space: nowrap
+        overflow: hidden
+        text-overflow: ellipsis
+    small
+      font-size: 12px
+      color: var(--sub)
+      white-space: nowrap
+    .saw-pending
+      font-size: 12px
+      padding: 3px 7px
+    .saw-revise
+      color: #b23f46
+    .saw-initial
+      display: grid
+      place-items: center
+      flex: none
+      width: 35px
+      height: 35px
+      color: #506889
+      background: #edf2f8
+      border-radius: 50%
+      font-size: 16px
+      font-weight: 650
+
+  .saw-profile
+    border-bottom: 1px solid var(--line)
+    padding: 20px 24px
+    flex-wrap: wrap
+    h2
+      overflow-wrap: anywhere
+      color: var(--ink)
+      font-size: 23px
+      small
+        display: inline-block
+        color: var(--sub)
+        font-size: 13px
+        font-weight: 500
+        margin-left: 6px
+    .saw-ratio
+      margin-top: 4px
+      min-width: 185px
+    .saw-commands
+      flex-wrap: wrap
+    .saw-commands a
+      height: 40px
+      padding: 0 14px
+      font-size: 14px
+
+  .saw-split
+    .saw-columns, .saw-desk .saw-row
+      grid-template-columns: minmax(0, 1fr) 150px 76px 164px
+      padding-inline: 22px
+      gap: 13px
+    .saw-tools
+      padding: 14px 20px
+      gap: 9px
+    .sc-assignment-list-tabs a
+      padding: 7px 9px
+    .saw-actions
+      gap: 10px
+    .saw-status
+      display: inline-flex
+      padding: 3px 10px
+      border-radius: 6px
+      font-size: 13px
+      color: var(--sub)
+      background: #f1f4f8
+      &.done
+        background: #e9f8f1
+        color: #087358
+      &.working
+        background: #eef4ff
+        color: #2859c7
+      &.pending
+        background: #fff3df
+        color: #99500b
+      &.revise
+        color: #ae3b53
+        background: #ffeff2
+    .saw-quiz-link
+      color: var(--accent)
+      white-space: nowrap
+    .saw-quiz-link:hover
+      text-decoration: underline
+
+  @media(max-width: 1100px)
+    .saw-split
+      gap: 12px
+      .saw-columns, .saw-desk .saw-row
+        grid-template-columns: minmax(0, 1fr) 132px 66px 151px
+        padding-inline: 14px
+        gap: 9px
+      .saw-actions .saw-action
+        min-width: 76px
+        padding-inline: 8px
+      .saw-fields
+        flex: 1 1 150px
+      .saw-tools
+        padding: 12px 14px
+      .saw-search
+        width: auto
+        flex: 1
+        min-width: 140px
+
+  @media(max-width: 900px)
+    .saw-split
+      grid-template-columns: minmax(0,1fr)
+    .saw-roster
+      position: static
+      padding: 0
+      border-radius: 12px
+      #saw-choices
+        padding: 8px 12px 10px
+      &[data-ready=true] .saw-toggle
+        display: flex
+        align-items: center
+        gap: 7px
+        padding: 11px 15px
+        width: 100%
+        color: var(--accent)
+        font-weight: 600
+        svg:last-child
+          margin-left: auto
+      &[data-ready=true] .saw-toggle[aria-expanded=false] + #saw-choices
+        display: none
+    .saw-learners
+      max-height: 42vh
+
+  @media(max-width: 800px)
+    .saw-split .saw-fields
+      flex-basis: 100%
+    .saw-profile
+      padding: 15px
+    .saw-split .saw-desk .saw-row
+      grid-template-columns: minmax(0,1fr) auto
+      padding: 15px
+      .saw-date
+        grid-column: 1 / -1
+      .saw-progress, .saw-actions
+        grid-column: auto
+      .saw-type
+        display: grid
+
+  @media(max-width: 480px)
+    .saw-heading
+      gap: 8px
+    .saw-views a
+      padding: 4px 8px
+      font-size: 13px
+    .saw-archive
+      font-size: 12px
+      svg
+        display: none
+    .saw-split .sc-assignment-list-tabs a
+      font-size: 13px
+      padding: 5px 7px

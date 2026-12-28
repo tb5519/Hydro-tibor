@@ -1,0 +1,109 @@
+{% macro icon(name) %}
+<svg viewBox="0 0 24 24" width="19" height="19" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none" aria-hidden="true">
+  {% if name == 'upload' %}<path d="M12 16V3m-5 5 5-5 5 5M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/>
+  {% elif name == 'search' %}<circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/>
+  {% elif name == 'download' %}<path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/>
+  {% elif name == 'project' %}<path d="M9 4H5a1 1 0 0 0-1 1v5a2.7 2.7 0 1 1 0 5v4a1 1 0 0 0 1 1h5a2.7 2.7 0 1 1 5 0h4a1 1 0 0 0 1-1v-5a2.7 2.7 0 1 0 0-5V5a1 1 0 0 0-1-1h-5a2.7 2.7 0 1 1-5 0z"/>
+  {% elif name == 'audio' %}<path d="M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4"/>
+  {% elif name == 'image' %}<rect x="2.5" y="4" width="19" height="16" rx="3"/><circle cx="8" cy="9" r="1.5"/><path d="m3 18 6-5 3 3 4-5 5 6"/>
+  {% elif name == 'document' %}<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M8 12h8m-8 4h5"/>
+  {% elif name == 'close' %}<path d="m6 6 12 12M6 18 18 6"/>
+  {% elif name == 'edit' %}<path d="m14 6 4 4M4 16 16.5 3.5a2.83 2.83 0 1 1 4 4L8 20l-5 1z"/>
+  {% endif %}
+</svg>
+{% endmacro %}
+{% macro tab(value, label) %}<button type="button" data-sm-kind="{{ value }}" aria-pressed="{{ 'false' if value else 'true' }}">{{ label }}<small></small></button>{% endmacro %}
+<section class="sm-library" data-sm-library aria-label="课堂素材">
+  <header class="sm-heading"><h1>课堂素材</h1><button type="button" class="sm-primary" data-sm-new>{{ icon('upload') }}上传素材</button></header>
+  <div class="sm-shelf">
+    <div class="sm-tools">
+      <nav aria-label="文件类型">{{ tab('', '全部') }}{{ tab('project', '项目') }}{{ tab('image', '图片') }}{{ tab('audio', '声音') }}{{ tab('document', '文档') }}</nav>
+      <div class="sm-filters">
+        <select data-sm-category-filter aria-label="按分类筛选"><option value="">全部分类</option>{% for category in categories %}<option value="{{ category }}">{{ category }}</option>{% endfor %}</select>
+        <select data-sm-learner aria-label="按学员查看可见素材"><option value="">按学员查看</option>{% for person in students %}<option value="{{ person.uid }}">{{ person.name }} · {{ person.uid }}</option>{% endfor %}</select>
+        <label class="sm-search">{{ icon('search') }}<input type="search" placeholder="搜索素材、文件或作业" aria-label="搜索素材" data-sm-search autocomplete="off"></label>
+      </div>
+    </div>
+    <div class="sm-columns" aria-hidden="true"><span>素材名称</span><span>分类</span><span>可见范围</span><span>关联作业</span><span>操作</span></div>
+    <div data-sm-list>
+    {% for item in materials %}
+    {% set ext = item.fileName.toLowerCase().split('.').pop() %}
+    {% set kind = 'project' if ext == 'sb3' else ('audio' if ext in ['mp3','wav','ogg'] else ('image' if ext in ['jpg','jpeg','png','webp','gif'] else 'document')) %}
+    <article class="sm-card" data-sm-card data-type="{{ kind }}" data-title="{{ item.title }}" data-file="{{ item.fileName }}" data-category="{{ item.category or '未分类' }}" data-assignment="{{ item.assignmentId or '' }}" data-recipients="{{ item.recipientIds|join(',') }}" data-edit-url="{{ url('scratch_material', materialId=item._id) }}"{% if loop.index > 24 %} hidden{% endif %}>
+      <div class="sm-title">
+        {% if kind == 'image' or kind == 'audio' %}
+        <button type="button" class="sm-thumb" data-sm-preview title="{{ '查看大图' if kind == 'image' else '试听声音' }}" aria-label="{{ '预览' if kind == 'image' else '试听' }}{{ item.title }}">{{ icon(kind) }}{% if kind == 'image' %}<img alt="" loading="lazy" decoding="async" data-sm-image>{% endif %}</button>
+        {% else %}<span class="sm-thumb">{{ icon(kind) }}</span>{% endif %}
+        <div><h3 title="{{ item.title }}">{{ item.title }}</h3>
+        <small title="{{ item.fileName }}">{{ ext|upper }} · {% if item.size >= 1048576 %}{{ (item.size / 1048576)|round(1) }} MB{% else %}{{ (item.size / 1024)|round(1) }} KB{% endif %}</small></div>
+      </div>
+      <div class="sm-tag"><span>{{ item.category or '未分类' }}</span></div>
+      <span class="sm-audience" data-sm-audience></span>
+      <span class="sm-task" data-sm-task></span>
+      <div class="sm-actions">
+        {% if kind == 'project' %}<form method="post" action="{{ url('scratch_works') }}"><input type="hidden" name="materialId" value="{{ item._id }}"><input type="hidden" name="title" value="{{ item.title }}"><button type="submit" class="sm-use">用它创作</button></form>
+        {% elif kind == 'audio' or kind == 'image' %}<button type="button" class="sm-use" data-sm-preview>{{ '试听' if kind == 'audio' else '预览' }}</button>{% endif %}
+        <a href="{{ url('scratch_file', fileId=item.fileId) }}" class="sm-square" aria-label="下载{{ item.title }}" data-sm-download title="下载素材">{{ icon('download') }}</a>
+        <button type="button" data-sm-edit class="sm-edit" aria-label="编辑并分发{{ item.title }}">{{ icon('edit') }}编辑与分发</button>
+      </div>
+    </article>
+    {% endfor %}
+    </div>
+    <div class="sm-empty" data-sm-empty{% if materials|length %} hidden{% endif %}>
+      {% if materials|length %}<strong>没有匹配的素材</strong><button type="button" data-sm-reset>清除筛选</button>
+      {% else %}<div class="sm-empty-art">{{ icon('image') }}{{ icon('project') }}{{ icon('audio') }}</div><strong>把素材拖到这里，或点击上传</strong><p>支持 Scratch 项目、图片、声音和文档，可一次选择多个文件。</p><button type="button" class="sm-primary" data-sm-new>选择文件</button>{% endif %}
+    </div>
+    <button type="button" class="sm-more" data-sm-more hidden>显示更多</button>
+  </div>
+  <div class="sm-drop-mask" data-sm-mask hidden>{{ icon('upload') }}松开以添加素材</div>
+  <dialog class="sm-dialog" data-sm-dialog aria-labelledby="sm-dialog-title">
+    <form method="post" action="{{ url('scratch_materials') }}" enctype="multipart/form-data" data-sm-form>
+      <header><h2 id="sm-dialog-title">上传素材</h2><button type="button" data-sm-close class="sm-square" aria-label="关闭">{{ icon('close') }}</button></header>
+      <div class="sm-body">
+        <label class="sm-drop" data-sm-drop>
+          <input type="file" name="file" data-sm-files multiple accept=".sb3,.png,.jpg,.jpeg,.gif,.webp,.mp3,.wav,.ogg,.pdf,.txt">
+          {{ icon('upload') }}<strong data-sm-prompt>拖入文件，或点击选择</strong><small>SB3、图片、音频、PDF、TXT · 每个文件最大 20 MB</small>
+        </label>
+        <div class="sm-files" data-sm-queue></div>
+        <div class="sm-pair">
+          <label>分类<input type="text" name="category" maxlength="40" list="sm-categories" placeholder="选择或输入分类" autocomplete="off"></label>
+          <datalist id="sm-categories">{% for category in categories %}<option value="{{ category }}"></option>{% endfor %}</datalist>
+          <label>关联作业<select name="assignmentId"><option value="">不关联作业</option>{% for task in assignments %}<option value="{{ task._id }}" data-scope="{{ 'selected' if task.audience == 'selected' else 'all' }}" data-ids="{{ task.recipientIds|join(',') }}">{{ task.title }}</option>{% endfor %}</select></label>
+        </div>
+        <fieldset class="sm-people">
+          <legend>谁能看到</legend>
+          <div class="sm-modes">
+            <label><input type="radio" name="audience" value="all" checked><span data-sm-all>全体学员</span></label>
+            <label><input type="radio" name="audience" value="selected"><span>指定学员</span></label>
+          </div>
+          <p class="sm-summary" data-sm-summary aria-live="polite"></p>
+          <div data-sm-picker hidden>
+            <input type="search" data-sm-find placeholder="搜索姓名、账号或 UID" aria-label="搜索学员" autocomplete="off">
+            <div class="sm-options">
+              {% for person in students %}<label data-sm-person="{{ person.name }} {{ person.uname }} {{ person.uid }}"><input type="checkbox" data-sm-recipient value="{{ person.uid }}"><span>{{ person.name }}</span><small>#{{ person.uid }}</small></label>{% endfor %}
+              <p data-sm-none hidden>没有可选的学员</p>
+            </div>
+          </div>
+        </fieldset>
+      </div>
+      <footer>
+        <p data-sm-error role="alert" hidden></p>
+        <div class="sm-footer-row">
+          <button type="button" data-sm-remove class="sm-danger" hidden>删除素材</button>
+          <button type="button" data-sm-close class="sm-cancel">取消</button>
+          <button type="submit" class="sm-primary" data-sm-submit>上传并发送</button>
+        </div>
+      </footer>
+    </form>
+  </dialog>
+  <dialog class="sm-dialog sm-preview" data-sm-viewer aria-labelledby="sm-preview-title">
+    <header><h2 id="sm-preview-title"></h2><button class="sm-square" type="button" data-sm-dismiss aria-label="关闭预览">{{ icon('close') }}</button></header>
+    <div data-sm-media></div>
+  </dialog>
+  <dialog class="sm-dialog sm-confirm" data-sm-confirm aria-labelledby="sm-confirm-title">
+    <h2 id="sm-confirm-title">删除素材？</h2>
+    <p>删除后，学员将无法再使用「<strong data-sm-delete-name></strong>」。此操作无法撤销。</p>
+    <p data-sm-delete-error role="alert" hidden></p>
+    <div class="sm-footer-row"><button type="button" class="sm-cancel" data-sm-keep autofocus>取消</button><button type="button" data-sm-delete class="sm-primary">确认删除</button></div>
+  </dialog>
+</section>

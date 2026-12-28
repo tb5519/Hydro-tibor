@@ -71,3 +71,45 @@ export function sortAssignmentLearners(rows: AssignmentLearnerState[]) {
     return rows.sort((a, b) => Number(!!a.historical) - Number(!!b.historical) || priority(a) - priority(b)
         || (a.submittedAt?.getTime() || 0) - (b.submittedAt?.getTime() || 0) || a.uid - b.uid);
 }
+
+interface AssignmentLearner {
+    uid: number; name: string; uname: string;
+}
+
+// Count class-wide assignments once. Only explicit recipients and actual
+// activity need individual processing, not every learner × assignment pair.
+export function assignmentLearnerRoster(
+    learners: AssignmentLearner[], assignments: ScratchAssignment[], activity: Map<string, Set<number>>,
+    stateFor: (assignment: ScratchAssignment, uid: number) => AssignmentLearnerState,
+) {
+    const shared = assignments.filter((item) => item.audience !== 'selected').length;
+    const roster = new Map(learners.map((person) => [person.uid, {
+        ...person, total: shared, completed: 0, pendingReview: 0, changesRequested: 0,
+        firstPendingId: null as unknown, firstPendingAt: Infinity,
+    }]));
+    for (const assignment of assignments) {
+        const recipients = assignment.audience === 'selected' ? new Set(assignment.recipientIds) : null;
+        for (const uid of recipients || []) {
+            const learner = roster.get(uid);
+            if (learner) learner.total++;
+        }
+        for (const uid of activity.get(assignment._id.toHexString()) || []) {
+            const learner = roster.get(uid);
+            if (!learner || (recipients && !recipients.has(uid))) continue;
+            const state = stateFor(assignment, uid);
+            if (state.completed) learner.completed++;
+            if (state.changesRequested) learner.changesRequested++;
+            if (!state.projectSubmitted || state.reviewed) continue;
+            learner.pendingReview++;
+            const time = state.submittedAt?.getTime() || 0;
+            if (time < learner.firstPendingAt || (time === learner.firstPendingAt && String(state.submissionId) < String(learner.firstPendingId))) {
+                learner.firstPendingAt = time;
+                learner.firstPendingId = state.submissionId;
+            }
+        }
+    }
+    const priority = (row: { total: number, completed: number }) => !row.total ? 2 : row.completed < row.total ? 0 : 1;
+    return [...roster.values()].sort((a, b) => a.firstPendingAt - b.firstPendingAt || priority(a) - priority(b)
+        || a.name.localeCompare(b.name, 'zh-CN') || a.uid - b.uid)
+        .map(({ firstPendingAt, ...row }) => row);
+}

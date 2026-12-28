@@ -15,7 +15,10 @@ const base = {
     work: { _id: 'w1', owner: 42 }, isTeacher: false,
     udict: { 42: { uname: 'student42', displayName: '星星' } }, handler: { user: { _id: 42 } },
     datetimeSpan: String,
-    url: (name, values = {}) => `/${name}${values.assignmentId ? `/${values.assignmentId}` : values.problemId ? `/${values.problemId}` : values.fileId ? `/${values.fileId}` : ''}${values.query ? `?${new URLSearchParams(values.query)}` : ''}`,
+    url: (name, values = {}) => {
+        const id = values.assignmentId || values.problemId || values.fileId || values.submissionId;
+        return `/${name}${id ? `/${id}` : ''}${values.query ? `?${new URLSearchParams(values.query)}` : ''}`;
+    },
 };
 function render(t, values = {}) {
     const dom = new JSDOM(env.renderString(source, { ...base, ...values }), { url: 'https://class.test/scratch/submission/s1' });
@@ -24,6 +27,53 @@ function render(t, values = {}) {
 }
 
 describe('Scratch submission feedback experience', () => {
+    it('preserves the learner review queue only when the teacher opens that learner’s own assignment submission', t => {
+        const doc = render(t, { isTeacher: true, selectedStudent: 42 });
+        assert.equal(doc.querySelector('.sc-submission-back').getAttribute('href'), '/scratch_assignments?student=42');
+        assert.equal(new doc.defaultView.FormData(doc.querySelector('form')).get('student'), '42');
+        assert.match(doc.querySelector('.sc-mark-hint').textContent, /仍是这位学员/);
+        assert(doc.querySelector('button[name=afterReview][value=next]'));
+        for (const extra of [{}, { selectedStudent: 12 }, { selectedStudent: 42, isTeacher: false },
+            { selectedStudent: 42, assignment: { ...base.assignment, kind: 'problem' } },
+            { selectedStudent: 42, assignment: { ...base.assignment, deletedAt: '2026-11-01' } }]) {
+            const other = render(t, { isTeacher: true, ...extra });
+            assert.equal(other.querySelector('input[name=student]'), null);
+            assert.equal(other.querySelector('.sc-submission-back').search, '');
+        }
+    });
+
+    it('keeps learner detail, history, edit and create links in scope and separates whole-class changes', t => {
+        env.addFilter('markdown', String);
+        env.addFilter('json', JSON.stringify);
+        const renderPage = (name, extra) => {
+            const template = fs.readFileSync(path.join(templates, name + '.html'), 'utf8')
+                .replace('{% extends "scratch_base.html" %}', '');
+            const dom = new JSDOM(env.renderString(template, {
+                ...base, isTeacher: true, selectedStudent: 42, assignmentProgress: { total: 1, pendingReview: 1 },
+                studentProgress: [{ uid: 42, projectSubmitted: true, submissionId: 's1' }], submissions: [base.submission],
+                works: [], materials: [], assignmentStudents: [], objectiveResults: [], projectProblems: [], objectivePapers: [], ...extra,
+            }));
+            t.after(() => dom.window.close());
+            return dom.window.document;
+        };
+        const roster = '/scratch_assignments?student=42';
+        const shared = renderPage('scratch_assignment', { assignment: { ...base.assignment, audience: 'selected', recipientIds: [42, 43] } });
+        assert.equal(shared.querySelector('.scd-back').getAttribute('href'), roster);
+        assert.equal(shared.querySelector('[data-progress-search], [data-assignment-action=delete], a[href*=scratch_assignment_edit]'), null);
+        assert.equal(shared.querySelector('.scd-actions a').textContent, '管理整份作业');
+        const reviewLinks = shared.querySelectorAll('a[href*=scratch_submission]');
+        assert.equal(reviewLinks.length, 2);
+        for (const link of reviewLinks) assert.equal(link.getAttribute('href'), '/scratch_submission/s1?student=42');
+        const assignment = { ...base.assignment, audience: 'selected', recipientIds: [42] };
+        const personal = renderPage('scratch_assignment', { assignment });
+        assert.equal(personal.querySelector('.scd-actions a').getAttribute('href'), '/scratch_assignment_edit/a1?student=42');
+        for (const options of [{ assignment }, { assignment: null, initialRecipientId: 42 }]) {
+            const editor = renderPage('scratch_assignment_edit', options);
+            assert.equal(editor.querySelector('.sc-compose-heading a').getAttribute('href'), roster);
+            assert.equal(editor.querySelector('input[name=student]').value, '42');
+        }
+    });
+
     it('puts the reviewed feedback first for the learner and retains exact submitted-version playback', (t) => {
         const doc = render(t, { submission: { ...base.submission, grade: '优秀', feedback: '动作很流畅\n试试加一个开场。', reviewedAt: '2026-11-01 13:00' } });
         assert(doc.querySelector('.sc-submission-layout').firstElementChild.matches('.sc-submission-feedback'));

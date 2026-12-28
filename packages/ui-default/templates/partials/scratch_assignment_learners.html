@@ -1,0 +1,23 @@
+<aside class="saw-roster" data-saw-roster aria-label="课堂学员">
+  <button type="button" class="saw-toggle" data-saw-toggle aria-controls="saw-choices" aria-expanded="false">{{ symbol('user') }}切换学员 · {{ studentOptions|length }} 人{{ symbol('down') }}</button>
+  <div id="saw-choices">
+    <div class="saw-roster-top">
+      <strong>学员 <small>{{ studentOptions|length }}</small></strong>
+      <label><input type="checkbox" data-saw-pending>只看待批改</label>
+    </div>
+    <label class="saw-search">{{ symbol('search') }}<input type="search" data-saw-find placeholder="姓名、账号或 UID" aria-label="搜索学员" autocomplete="off"></label>
+    <div class="saw-learners">
+      {% for person in studentOptions %}
+      <a href="{{ url('scratch_assignments', query={student:person.uid}) }}" data-saw-person="{{ person.name }} {{ person.uname }} {{ person.uid }}" data-pending="{{ person.pendingReview or 0 }}" {% if selectedStudent == person.uid %}aria-current="true"{% endif %} title="{{ person.name }} · UID {{ person.uid }}">
+        <span class="saw-initial" aria-hidden="true">{{ person.name.slice(0, 1) }}</span>
+        <span class="saw-label"><b>{{ person.name }}</b><small>UID {{ person.uid }}</small></span>
+        {% if person.pendingReview %}<span class="saw-pending">{{ person.pendingReview }} 待批改</span>
+        {% elif person.changesRequested %}<small class="saw-revise">{{ person.changesRequested }} 需修改</small>
+        {% elif person.total %}<small class="{{ 'is-done' if person.completed == person.total }}">{{ '全部完成' if person.completed == person.total else (person.completed ~ ' / ' ~ person.total ~ ' 完成') }}</small>
+        {% else %}<small>暂无作业</small>{% endif %}
+      </a>
+      {% endfor %}
+      <p hidden data-saw-no-person role="status">没有匹配的学员</p>
+    </div>
+  </div>
+</aside>

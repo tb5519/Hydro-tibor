@@ -72,11 +72,11 @@ before(async () => {
 });
 after(async () => { await client?.close(); await server?.stop(); });
 
-async function get(query, uid = teacher, edit = false, params = {}) {
+async function get(query, uid = teacher, edit = false, params = {}, activeDomain = domainId) {
     const Type = edit ? handlers.ScratchAssignmentEditHandler : handlers.ScratchAssignmentsHandler;
     const handler = Object.assign(new Type(), {
         request: { method: 'get', query, params }, response: { addHeader() {} }, checkPriv() {}, UiContext: {}, url: name => '/' + name,
-        domain: { _id: domainId, roles: { coach: 1n } }, user: { _id: uid, hasPerm: () => uid === teacher },
+        domain: { _id: activeDomain, roles: { coach: 1n } }, user: { _id: uid, hasPerm: () => uid === teacher },
     });
     await handler.prepare();
     await handler.get();
@@ -102,8 +102,33 @@ it('filters assignments before pagination, while keeping title and learner scope
     assert.equal(page.page, 2);
     assert.equal(page.assignments.length, 1);
 });
-it('separates pending work counts from assignment counts and excludes former learners and other domains', async () => {
-    const result = await get({ q: 'scratch', filter: 'pending' });
+it('defaults to a learner, keeping the full roster stable across title searches, statuses and pages', async () => {
+    const home = await get({});
+    assert.equal(home.studentView, true);
+    assert.equal(home.selectedStudent, home.studentOptions[0].uid);
+    assert.equal(home.selectedName, home.selectedLearner.name);
+    assert.equal(home.count, 34);
+    assert.equal(home.assignmentSummary.total, home.selectedLearner.total);
+    const counts = Array.from(home.studentOptions, s => [s.uid, s.total, s.completed, s.pendingReview, s.changesRequested]).sort();
+    assert.deepEqual(counts, [[alice, 34, 1, 1, 1], [bob, 34, 0, 2, 0]]);
+    assert(home.studentOptions.find(row => row.uid === alice).firstPendingId.equals(reviewId));
+    const visible = await get({ q: '分页', student: alice, filter: 'incomplete', page: 2 });
+    assert.equal(visible.assignments.length, 1);
+    assert.equal(visible.selectedLearner.total, 34);
+    assert.deepEqual(visible.studentOptions, home.studentOptions);
+    const bobView = await get({ student: bob, q: 'Scratch' });
+    assert.equal(bobView.assignmentSummary.pendingReview, 2);
+    assert(!bobView.assignments.some(a => a._id.equals(personal._id)));
+    const groupState = bobView.assignmentStates[String(group._id)];
+    assert.equal(groupState.reviewed, false);
+    assert.equal(groupState.submittedAt.getTime(), 100);
+    assert(groupState.firstPendingId.equals(groupState.submissionId));
+    assert(!groupState.submissionId.equals(reviewId));
+});
+it('offers the class-wide view explicitly, counts assignments separately and excludes former learners and other domains', async () => {
+    const result = await get({ view: 'assignments', q: 'scratch', filter: 'pending' });
+    assert.equal(result.studentView, false);
+    assert.equal(result.selectedStudent, 0);
     assert.equal(result.assignmentSummary.pendingReview, 3);
     assert.equal(result.assignmentSummary.pendingAssignments, 2);
     assert.equal(result.assignmentSummary.completed, 0);
@@ -113,22 +138,51 @@ it('separates pending work counts from assignment counts and excludes former lea
     assert.equal(empty.count, 0);
     assert.equal(empty.studentOptions.length, 2);
     const deleted = await get({ status: 'deleted', q: '已删除', student: bob, filter: 'completed' });
+    assert.equal(deleted.studentView, false);
     assert.equal(deleted.count, 1);
     assert.equal(deleted.studentOptions.length, 0);
     assert.equal(deleted.filter, '');
 });
 it('rejects ineligible learners and keeps teacher-only filters and other learners’ progress out of student pages', async () => {
-    for (const student of [teacher, 22, 23, 24, 25, 26, -1, 1.1, 'abcd']) {
+    for (const student of [teacher, 22, 23, 24, 25, 26, -1, 1.1, 'abcd', '0', [alice], '2e1']) {
         await assert.rejects(get({ student }), ValidationError);
     }
-    const result = await get({ student: bob, q: '其他学员', filter: 'pending' }, alice);
+    const result = await get({ student: bob, q: '其他学员', filter: 'pending', view: 'assignments' }, alice);
     assert.equal(result.count, 34);
     assert.equal(result.filter, '');
-    assert(!Object.hasOwn(result, 'studentOptions') && !Object.hasOwn(result, 'selectedStudent'));
+    assert(!['studentOptions', 'selectedStudent', 'selectedLearner', 'studentView'].some(key => Object.hasOwn(result, key)));
     assert(Object.values(result.assignmentStates).every(row => row.uid === alice));
     await assert.rejects(get({ status: 'deleted' }, alice), PermissionError);
     await assert.rejects(get({}, 23), PermissionError);
     await assert.rejects(get({ student: alice }, bob, true), PermissionError);
+});
+
+it('scopes teacher detail rows, saved works and submission history to the selected recipient', async () => {
+    const assignment = task('指定学员详情', { audience: 'selected', recipientIds: [alice, bob] });
+    await scratch.assignments.insertOne(assignment);
+    const works = [alice, bob].map(owner => ({ _id: new ObjectId(), owner, domainId, assignmentId: assignment._id,
+        currentFileId: new ObjectId(), revision: 1, title: assignment.title }));
+    await scratch.works.insertMany(works);
+    await scratch.submissions.insertMany(works.map(work => ({ _id: new ObjectId(), owner: work.owner, domainId,
+        assignmentId: assignment._id, workId: work._id, revision: 1, createdAt: new Date(), reviewedAt: null })));
+    const detail = async student => {
+        const handler = Object.assign(new handlers.ScratchAssignmentHandler(), {
+            actor: { domainId, uid: teacher, isTeacher: true }, domain: { _id: domainId, roles: { coach: 1n } },
+            request: { params: { assignmentId: assignment._id.toHexString() }, query: { student } },
+            response: {}, user: { _id: teacher, hasPerm: () => true }, url: name => '/' + name,
+        });
+        await handler.get();
+        return handler.response.body;
+    };
+    const learner = await detail(alice);
+    assert.equal(learner.selectedStudent, alice);
+    assert.equal(learner.assignmentProgress.total, 1);
+    assert.equal(learner.assignmentProgress.pendingReview, 1);
+    for (const key of ['works', 'submissions', 'studentProgress']) {
+        assert.deepEqual(Array.from(learner[key], row => row.owner), [alice]);
+    }
+    assert.equal((await detail()).assignmentProgress.total, 2);
+    await assert.rejects(detail(22), ValidationError);
 });
 it('preselects a single learner in both the visible form and submitted fields, without overwriting existing recipients', async t => {
     const body = await get({ student: alice }, teacher, true);
@@ -178,4 +232,86 @@ it('saves a review before choosing the next current submission, then returns to 
     assert.equal(await post(first), '/scratch_submission/' + first._id);
     const assignmentId = await scratch.reviewSubmission({ domainId, uid: teacher, isTeacher: true }, first._id, null, '', 'accepted');
     assert(assignmentId instanceof ObjectId && assignmentId.equals(assignment._id));
+});
+
+it('handles empty classes, no homework, targeted work and revision-specific objective progress', async () => {
+    const activeDomain = 'scratch-roster-empty';
+    const list = (query = {}) => get(query, teacher, false, {}, activeDomain);
+    const empty = await list();
+    assert.equal(empty.selectedStudent, 0);
+    assert.equal(empty.studentOptions.length, 0);
+    assert.equal(empty.assignments.length, 0);
+    const db = client.db('scratch_filters');
+    await db.collection('domain.user').insertMany([alice, bob, 22].map(uid => ({ domainId: activeDomain, uid, join: true })));
+    const blank = await list();
+    assert.equal(blank.studentOptions.length, 3);
+    assert(blank.studentOptions.every(s => !s.total && !s.completed && !s.pendingReview));
+    const quiz = task('知识练习', { domainId: activeDomain, audience: 'selected', recipientIds: [alice],
+        projectRequired: false, objectiveQuiz: { revision: 'v2', items: [{ id: 'a', score: 3 }, { id: 'b', score: 4 }] } });
+    await scratch.assignments.insertOne(quiz);
+    const results = db.collection('scratch.objective.result');
+    await results.insertMany(['v1', 'v2'].map(revision => ({ domainId: activeDomain, owner: alice,
+        assignmentId: quiz._id, revision, answers: { a: { correct: true }, ...(revision === 'v1' ? { b: { correct: true } } : {}) } })));
+    const partial = await list();
+    assert.equal(partial.selectedStudent, alice);
+    assert.equal(partial.selectedLearner.completed, 0);
+    const quizState = partial.assignmentStates[String(quiz._id)];
+    assert.equal(quizState.objectiveTotal, 2);
+    assert.equal(quizState.objectiveAnswered, 1);
+    assert.equal(quizState.objectiveCorrect, 1);
+    assert.equal((await list({ student: bob })).count, 0);
+    await results.updateOne({ assignmentId: quiz._id, revision: 'v2' }, { $set: { 'answers.b': { correct: false } } });
+    const completed = await list();
+    assert.equal(completed.selectedStudent, alice);
+    assert.equal(completed.selectedLearner.completed, 1);
+    const project = task('项目', { domainId: activeDomain, audience: 'selected', recipientIds: [bob] });
+    await scratch.assignments.insertOne(project);
+    const work = { _id: new ObjectId(), assignmentId: project._id, domainId: activeDomain, owner: bob, currentFileId: new ObjectId() };
+    await scratch.works.insertOne(work);
+    const projectView = await list();
+    assert.deepEqual(Array.from(projectView.studentOptions, s => s.uid), [bob, alice, 22]);
+    const projectState = projectView.assignmentStates[String(project._id)];
+    assert(projectState.hasSavedWork && projectState.workId.equals(work._id));
+});
+
+it('reviews the current learner across assignments without reviving stale versions or crossing learners', async () => {
+    const activeDomain = 'scratch-roster-reviews';
+    const db = client.db('scratch_filters');
+    await db.collection('domain.user').insertMany([alice, bob].map(uid => ({ domainId: activeDomain, uid, join: true })));
+    const tasks = [{}, { audience: 'selected', recipientIds: [alice] }, { kind: 'problem' },
+        { deletedAt: new Date() }, { audience: 'selected', recipientIds: [bob] }, {}]
+        .map((fields, index) => task('任务 ' + index, { ...fields, domainId: activeDomain }));
+    await scratch.assignments.insertMany(tasks);
+    const submit = (index, owner, time, reviewedAt = null) => ({ _id: new ObjectId(), domainId: activeDomain,
+        assignmentId: tasks[index]._id, owner, createdAt: new Date(time), reviewedAt });
+    const first = submit(0, alice, 10);
+    const second = submit(1, alice, 30);
+    const elsewhere = submit(0, bob, 5);
+    await scratch.submissions.insertMany([first, second, elsewhere, submit(1, alice, 1), submit(2, alice, 2),
+        submit(3, alice, 3), submit(4, alice, 4), submit(5, alice, 5), submit(5, alice, 50, new Date(100))]);
+    const list = query => get(query, teacher, false, {}, activeDomain);
+    const home = await list({});
+    assert.equal(home.selectedStudent, bob);
+    assert(home.selectedLearner.firstPendingId.equals(elsewhere._id));
+    const learner = await list({ student: alice });
+    assert.equal(learner.selectedLearner.total, 3);
+    assert.equal(learner.selectedLearner.pendingReview, 2);
+    assert(learner.selectedLearner.firstPendingId.equals(first._id));
+    const post = async (submission, query, body = {}) => {
+        const handler = Object.assign(new handlers.ScratchSubmissionHandler(), {
+            actor: { domainId: activeDomain, uid: teacher, isTeacher: true }, domain: { _id: activeDomain },
+            request: { params: { submissionId: submission._id.toHexString() }, query,
+                body: { afterReview: 'next', reviewStatus: 'completed', ...body } },
+            response: {}, url: (name, params) => ({ name, id: params.submissionId, student: params.query.student }),
+        });
+        await handler.post();
+        return handler.response.redirect;
+    };
+    await assert.rejects(post(first, { student: bob }), ValidationError);
+    await assert.rejects(post(first, { student: alice }, { student: bob }), ValidationError);
+    assert.equal((await scratch.submissions.findOne({ _id: first._id })).reviewedAt, null);
+    assert.deepEqual(await post(first, { student: String(alice) }), { name: 'scratch_submission', id: String(second._id), student: alice });
+    assert.deepEqual(await post(second, {}, { student: alice }), { name: 'scratch_assignments', id: undefined, student: alice });
+    assert.equal((await list({ student: alice })).selectedLearner.pendingReview, 0);
+    assert.equal((await scratch.submissions.findOne({ _id: elsewhere._id })).reviewedAt, null);
 });

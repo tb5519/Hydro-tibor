@@ -2,6 +2,7 @@
 {% block scratch_content %}
 {% set bankProblem = assignment.kind == 'problem' %}
 {% set assignmentDeleted = assignment.deletedAt and not bankProblem %}
+{% set learnerReview = isTeacher and selectedStudent and selectedStudent == submission.owner and not bankProblem and not assignmentDeleted %}
 {% set canContinue = work.owner == handler.user._id and not assignmentDeleted %}
 {% set resolvedReviewStatus = reviewStatus or submission.reviewStatus or ('completed' if submission.reviewedAt else '') %}
 {% set needsChanges = resolvedReviewStatus == 'changes_requested' %}
@@ -20,13 +21,14 @@
   </div>
 </section>
 {% endmacro %}
-{% macro feedback(assignmentDeleted, canContinue, resolvedReviewStatus, needsChanges) %}
+{% macro feedback(assignmentDeleted, canContinue, resolvedReviewStatus, needsChanges, learnerReview) %}
 <section class="sc-panel sc-submission-feedback {{ 'needs-changes' if needsChanges else ('is-reviewed' if submission.reviewedAt) }}" aria-labelledby="sc-submission-feedback-title">
   <div class="sc-panel-head"><h2 id="sc-submission-feedback-title">{{ ('批改记录' if assignmentDeleted else '填写批改') if isTeacher else '老师的反馈' }}</h2>{% if submission.reviewedAt %}<span class="sc-badge {{ 'sc-badge-warm' if needsChanges else 'sc-badge-success' }}">{{ '需修改' if needsChanges else ('AC通过 · 完全正确' if resolvedReviewStatus == 'accepted' else '已批改 · 已完成') }}</span>{% endif %}</div>
   <div class="sc-panel-body">
     {% if isTeacher and not assignmentDeleted %}
     {% if submission.reviewedAt %}<p class="sc-submission-last-review">上次批改于 {{ datetimeSpan(submission.reviewedAt)|safe }}，可以继续补充反馈。</p>{% else %}<p class="sc-submission-last-review">看完作品后，告诉孩子做得好的地方和下一步建议。</p>{% endif %}
     <form class="sc-form scb-review-form sc-submission-review-form" method="post">
+      {% if learnerReview %}<input type="hidden" name="student" value="{{ selectedStudent }}">{% endif %}
       {% if not bankProblem %}
       <fieldset class="sc-mark-outcome sc-submission-review-result">
         <legend>批改结果</legend>
@@ -47,7 +49,7 @@
         <button class="sc-button sc-button-primary" type="submit">{{ '更新批改' if submission.reviewedAt else '完成批改' }}</button>
         <button class="sc-button" type="submit" name="afterReview" value="next">保存并批改下一份 <span aria-hidden="true">→</span></button>
       </div>
-      <p class="sc-mark-hint">保存后学员即可看到反馈。全部批完后返回本次作业。</p>
+      <p class="sc-mark-hint">{{ '下一份仍是这位学员的作品，批完后返回该学员的作业。' if learnerReview else '保存后学员即可看到反馈。全部批完后返回本次作业。' }}</p>
       {% else %}
       <div class="sc-submission-save"><button class="sc-button sc-button-primary" type="submit">{{ '更新批改与反馈' if submission.reviewedAt else '完成批改，发送反馈' }}</button><span>保存后，学员即可看到反馈。</span></div>
       {% endif %}
@@ -65,14 +67,18 @@
 </section>
 {% endmacro %}
 <div class="sc-submission-detail {{ 'sc-submission-teacher' if isTeacher else 'sc-submission-student' }}">
+  {% if learnerReview %}
+  <a class="sc-submission-back" href="{{ url('scratch_assignments', query={student:selectedStudent}) }}"><span aria-hidden="true">←</span> 返回学员作业</a>
+  {% else %}
   <a class="sc-submission-back" href="{{ url('scratch_problem_review') if bankProblem and isTeacher else (url('scratch_problem_detail', problemId=assignment._id) if bankProblem else url('scratch_assignment', assignmentId=assignment._id)) }}"><span aria-hidden="true">←</span> {{ '返回批改列表' if bankProblem and isTeacher else ('返回题目' if bankProblem else '返回作业') }}</a>
+  {% endif %}
   <div class="sc-heading sc-submission-heading">
     <div><div class="sc-eyebrow">{{ ('已删除作业 · 提交记录' if assignmentDeleted else ('创作题批改' if bankProblem else '作业批改')) if isTeacher else '我的作品反馈' }}</div><h1>{{ assignment.title }}</h1><p class="sc-muted">{% if isTeacher %}{{ (udict[submission.owner].displayName or udict[submission.owner].uname) if udict[submission.owner] else ('学员 ' ~ submission.owner) }} · {% endif %}提交版本 v{{ submission.revision }} · 提交于 {{ datetimeSpan(submission.createdAt)|safe }}</p></div>
     <span class="sc-submission-status {{ 'needs-changes' if needsChanges else ('is-reviewed' if submission.reviewedAt) }}"><span aria-hidden="true">{{ '↻' if needsChanges else ('✓' if submission.reviewedAt else '◷') }}</span>{{ '需修改 · 等待重新提交' if needsChanges else (('AC通过 · 完全正确' if resolvedReviewStatus == 'accepted' else '已批改 · 已完成') if submission.reviewedAt else ('待批改' if isTeacher else '已提交 · 等待批改')) }}</span>
   </div>
   {% if assignmentDeleted %}<div class="sc-submission-archive" role="status"><strong>这份作业已删除</strong><p>提交作品和批改记录已保留。恢复作业后，可以继续批改。</p></div>{% endif %}
   <div class="sc-submission-layout">
-    {% if isTeacher %}{{ submitted_work() }}{{ feedback(assignmentDeleted, canContinue, resolvedReviewStatus, needsChanges) }}{% else %}{{ feedback(assignmentDeleted, canContinue, resolvedReviewStatus, needsChanges) }}{{ submitted_work() }}{% endif %}
+    {% if isTeacher %}{{ submitted_work() }}{{ feedback(assignmentDeleted, canContinue, resolvedReviewStatus, needsChanges, learnerReview) }}{% else %}{{ feedback(assignmentDeleted, canContinue, resolvedReviewStatus, needsChanges, learnerReview) }}{{ submitted_work() }}{% endif %}
   </div>
 </div>
 <style>

@@ -6,11 +6,13 @@
 {% set hasProject = (assignment.projectRequired != false) if assignment else (selectedProjectId or not hasQuestions) %}
 {% set selectedRecipients = assignment.recipientIds or ([initialRecipientId] if not assignment and initialRecipientId else []) %}
 {% set selectedAudience = assignment.audience == 'selected' or (not assignment and initialRecipientId) %}
+{% set learner = selectedStudent or (initialRecipientId if not assignment) %}
 <div class="sc-compose-heading">
   <h1>{{ '编辑作业' if assignment else '布置作业' }}</h1>
-  <a href="{{ url('scratch_assignment', assignmentId=assignment._id) if assignment else url('scratch_assignments') }}"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m10 5-7 7 7 7M3 12h18"/></svg>{{ '返回作业' if assignment else '返回作业列表' }}</a>
+  <a href="{{ url('scratch_assignments', query={student:learner}) if learner else (url('scratch_assignment', assignmentId=assignment._id) if assignment else url('scratch_assignments', query={view:'assignments'})) }}"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m10 5-7 7 7 7M3 12h18"/></svg>{{ '返回学员作业' if learner else ('返回作业' if assignment else '返回作业列表') }}</a>
 </div>
 <form class="sc-assignment-form" method="post" enctype="multipart/form-data" data-scratch-assignment-form data-editing="{{ 'true' if assignment else 'false' }}" data-original-project-id="{{ selectedProjectId }}" data-original-template="{{ 'true' if assignment.templateFileId else 'false' }}" data-initial-project="{{ selectedProjectProblem|json }}">
+  {% if learner %}<input type="hidden" name="student" value="{{ learner }}">{% endif %}
   <section class="sc-compose-card sc-compose-content">
     <h2>作业内容</h2>
     <fieldset class="sc-assignment-modes"><legend class="sc-assignment-sr-only">作业形式</legend>

@@ -13,18 +13,52 @@
 </svg>
 {% endmacro %}
 {% macro tab(key, label, amount) %}
-<a href="{{ url('scratch_assignments', query={filter:key, q:q or '', student:selectedStudent or ''}) }}" {% if (filter or '') == key %}aria-current="page"{% endif %}>{{ label }} <span>{{ amount or 0 }}</span></a>
+<a href="{{ url('scratch_assignments', query={filter:key, q:q or '', student:selectedStudent or '', view:'' if studentView else 'assignments'}) }}" {% if (filter or '') == key %}aria-current="page"{% endif %}>{{ label }} <span>{{ amount or 0 }}</span></a>
 {% endmacro %}
 <section class="saw" aria-label="教师作业管理">
   <header class="saw-heading">
-    <div><h1>作业管理</h1>{% if not showDeleted and assignmentSummary.pendingReview %}<a class="saw-pending" href="{{ url('scratch_assignments', query={filter:'pending', q:q or '', student:selectedStudent or ''}) }}">{{ assignmentSummary.pendingReview }} 份作品待批改</a>{% endif %}</div>
-    <a class="saw-primary" href="{{ url('scratch_assignment_create', query={student:selectedStudent}) if selectedStudent else url('scratch_assignment_create') }}">{{ symbol('create') }}<span>{{ ('给' ~ selectedName ~ '布置作业') if selectedStudent else '布置作业' }}</span></a>
+    <div>
+      <h1>作业管理</h1>
+      <nav class="saw-views" aria-label="作业视图">
+        <a href="{{ url('scratch_assignments') }}" {% if studentView %}aria-current="page"{% endif %}>按学员</a>
+        <a href="{{ url('scratch_assignments', query={view:'assignments'}) }}" {% if not studentView %}aria-current="page"{% endif %}>按作业</a>
+      </nav>
+    </div>
+    {% if studentView %}
+      <a class="saw-archive" href="{{ url('scratch_assignments', query={status:'deleted'}) }}">{{ symbol('delete') }} 已删除</a>
+    {% else %}
+      <a class="saw-primary" href="{{ url('scratch_assignment_create', query={student:selectedStudent}) if selectedStudent else url('scratch_assignment_create') }}">{{ symbol('create') }}<span>{{ ('给' ~ selectedName ~ '布置作业') if selectedStudent else '布置作业' }}</span></a>
+    {% endif %}
   </header>
   <p class="sc-assignment-action-status" data-assignment-action-status role="status" aria-live="polite"></p>
-  <div class="saw-desk">
+  {% if studentView and not selectedLearner %}
+    <div class="saw-desk"><div class="sc-empty saw-empty"><strong>暂无学员</strong><p>学员加入课堂后，就能在这里查看每个人的作业。</p></div></div>
+  {% else %}
+  <div{% if studentView %} class="saw-split"{% endif %}>
+    {% if studentView %}{% include "partials/scratch_assignment_learners.html" %}{% endif %}
+    <div class="saw-desk">
+    {% if studentView %}
+      <header class="saw-profile">
+        <div class="saw-identity">
+          <h2>{{ selectedName }} <small>UID {{ selectedStudent }}</small></h2>
+          <div class="saw-ratio {{ 'is-done' if selectedLearner.total and selectedLearner.completed == selectedLearner.total }}">
+            {% if selectedLearner.total %}
+            <span>已完成 <strong>{{ selectedLearner.completed }}</strong> / {{ selectedLearner.total }} 份</span>
+            <progress value="{{ selectedLearner.completed }}" max="{{ selectedLearner.total }}" aria-label="个人作业进度"></progress>
+            {% else %}暂无作业{% endif %}
+          </div>
+        </div>
+        <div class="saw-commands">
+          {% if selectedLearner.firstPendingId %}
+          <a class="saw-action" href="{{ url('scratch_submission', submissionId=selectedLearner.firstPendingId, query={student:selectedStudent}) }}">开始批改 · {{ selectedLearner.pendingReview }}</a>
+          {% endif %}
+          <a class="saw-primary" aria-label="给{{ selectedName }}布置作业" href="{{ url('scratch_assignment_create', query={student:selectedStudent}) }}">{{ symbol('create') }}<span>布置作业</span></a>
+        </div>
+      </header>
+    {% endif %}
     <div class="saw-tools">
       <nav class="sc-assignment-list-tabs" aria-label="作业状态">
-        {% if showDeleted %}<a href="{{ url('scratch_assignments') }}">当前作业</a>
+        {% if showDeleted %}<a href="{{ url('scratch_assignments', query={view:'assignments'}) }}">当前作业</a>
         {% else %}
           {{ tab('', '全部', assignmentSummary.total) }}
           {{ tab('pending', '待批改', assignmentSummary.pendingAssignments) }}
@@ -32,37 +66,23 @@
           {{ tab('changes_requested', '需修改', assignmentSummary.returnedAssignments) }}
           {{ tab('completed', '已完成', assignmentSummary.completed) }}
         {% endif %}
-        <a class="saw-trash" href="{{ url('scratch_assignments', query={status:'deleted'}) }}" {% if showDeleted %}aria-current="page"{% endif %}>已删除</a>
+        {% if not studentView %}<a class="saw-trash" href="{{ url('scratch_assignments', query={status:'deleted'}) }}" {% if showDeleted %}aria-current="page"{% endif %}>已删除</a>{% endif %}
       </nav>
       <div class="saw-fields">
-        {% if not showDeleted and studentOptions|length %}
-        <details class="saw-people" data-saw-people>
-          <summary>{{ symbol('user') }}<span>{{ selectedName or '全部学员' }}</span>{{ symbol('down') }}</summary>
-          <div class="saw-popover">
-            <input type="search" data-saw-find aria-label="搜索学员" placeholder="姓名、账号或 UID" autocomplete="off">
-            <div class="saw-options">
-              <a href="{{ url('scratch_assignments', query={filter:filter or '', q:q or ''}) }}" {% if not selectedStudent %}aria-current="true"{% endif %}>全部学员</a>
-              {% for person in studentOptions %}
-              <a href="{{ url('scratch_assignments', query={filter:filter or '', q:q or '', student:person.uid}) }}" data-saw-person="{{ person.name }} {{ person.uname }} {{ person.uid }}" {% if selectedStudent == person.uid %}aria-current="true"{% endif %}><span>{{ person.name }}</span><small>#{{ person.uid }}</small></a>
-              {% endfor %}
-              <p hidden data-saw-no-person>没有匹配的学员</p>
-            </div>
-          </div>
-        </details>
-        {% endif %}
         <form class="saw-search" action="{{ url('scratch_assignments') }}" method="get" role="search">
+          {% if not studentView %}<input type="hidden" name="view" value="assignments">{% endif %}
           {% if filter %}<input type="hidden" name="filter" value="{{ filter }}">{% endif %}
           {% if showDeleted %}<input type="hidden" name="status" value="deleted">{% endif %}
           {% if selectedStudent %}<input type="hidden" name="student" value="{{ selectedStudent }}">{% endif %}
           <button type="submit" aria-label="搜索作业">{{ symbol('search') }}</button>
           <input type="search" name="q" maxlength="120" value="{{ q }}" placeholder="搜索作业名称" aria-label="搜索作业名称" autocomplete="off">
-          {% if q %}<a aria-label="清除搜索" href="{{ url('scratch_assignments', query={filter:filter or '', student:selectedStudent or '', status:'deleted' if showDeleted else ''}) }}">×</a>{% endif %}
+          {% if q %}<a aria-label="清除搜索" href="{{ url('scratch_assignments', query={filter:filter or '', student:selectedStudent or '', status:'deleted' if showDeleted else '', view:'' if studentView else 'assignments'}) }}">×</a>{% endif %}
         </form>
       </div>
     </div>
     {% if showDeleted %}<p class="sc-assignment-archive-note">已删除作业对学员不可见。作品、答题与批改记录已保留，恢复后按原发送范围开放。</p>{% endif %}
     {% if assignments|length %}
-    <div class="saw-columns" aria-hidden="true"><span>作业 / 发送范围</span><span>截止时间</span><span>{{ '个人进度' if selectedStudent else '完成进度' }}</span><span>操作</span></div>
+    <div class="saw-columns" aria-hidden="true"><span>{{ '作业' if studentView else '作业 / 发送范围' }}</span><span>截止时间</span><span>{{ '个人进度' if selectedStudent else '完成进度' }}</span><span>操作</span></div>
     <ul class="saw-list">
       {% for item in assignments %}
       {% set state = assignmentStates[item._id] %}
@@ -74,13 +94,17 @@
         <div class="saw-name">
           <i class="saw-type saw-{{ kind }}">{{ symbol(kind) }}</i>
           <div><h3><a href="{{ roster }}">{{ item.title }}</a></h3>
+            {% if studentView %}
+            <div class="saw-meta">{{ '知识练习' if kind == 'quiz' else ('练习 + 创作' if kind == 'mixed' else '作品创作') }}{% if state.objectiveTotal %} · 已答 {{ state.objectiveAnswered or 0 }}/{{ state.objectiveTotal }} 题{% if state.objectiveAnswered %}，答对 {{ state.objectiveCorrect or 0 }} 题{% endif %}{% elif state.hasSavedWork and not state.submissionId %} · 已存草稿{% endif %}</div>
+            {% else %}
             <div class="saw-meta">{{ '知识练习' if kind == 'quiz' else ('练习 + 创作' if kind == 'mixed' else '作品创作') }} · <span class="sc-assignment-audience-label">{{ ('指定 ' ~ (item.recipientIds|length) ~ ' 位学员') if item.audience == 'selected' else '全体学员' }}</span>{% if item.audience == 'selected' and item.recipientIds|length == 1 and udict[item.recipientIds[0]] %} · {{ udict[item.recipientIds[0]].displayName or udict[item.recipientIds[0]].uname }}{% endif %}</div>
+          {% endif %}
           </div>
         </div>
         <div class="saw-date">{% if item.deadline %}{{ datetimeSpan(item.deadline)|safe }}{% if item.deadline < now %}<small>已截止</small>{% endif %}{% else %}不限时{% endif %}</div>
         <div class="saw-progress">
-          {% if selectedStudent %}
-          <a href="{{ roster }}#student-progress" class="{{ 'is-done' if done }}">{{ '已完成' if done else ('已提交，待批改' if state.pendingReview else ('需修改' if state.changesRequested else ('未开始' if state.notStarted else '进行中'))) }}</a>
+          {% if studentView %}
+          <a href="{{ roster }}#student-progress" class="saw-status {{ 'done' if done else ('pending' if state.pendingReview else ('revise' if state.changesRequested else ('idle' if state.notStarted else 'working'))) }}">{{ '已完成' if done else ('待批改' if state.pendingReview else ('需修改' if state.changesRequested else ('未开始' if state.notStarted else '进行中'))) }}</a>
           {% elif state.total %}
           <a class="saw-ratio {{ 'is-done' if done }}" href="{{ detail }}#student-progress" title="查看全员进度"><strong>{{ state.completed or 0 }}</strong> / {{ state.total }} 人 <progress aria-label="{{ item.title }}完成进度" max="{{ state.total }}" value="{{ state.completed or 0 }}"></progress></a>
           {% if not showDeleted and not done %}<div class="saw-sub">
@@ -89,7 +113,14 @@
           {% else %}<span>暂无学员</span>{% endif %}
         </div>
         <div class="saw-actions">
-          {% if showDeleted %}
+          {% if studentView %}
+            {% if state.objectiveAnswered %}<a class="saw-quiz-link" target="_blank" rel="noopener" href="{{ url('scratch_objective_quiz', assignmentId=item._id, query={uid:selectedStudent}) }}">查看作答</a>{% endif %}
+            {% if state.submissionId %}
+            <a class="saw-action {{ 'is-review' if state.pendingReview }}" href="{{ url('scratch_submission', submissionId=state.submissionId, query={student:selectedStudent}) }}">{{ '去批改' if state.pendingReview else '查看批改' }}</a>
+            {% elif state.workId and state.hasSavedWork %}
+            <a class="saw-action" target="_blank" rel="noopener" href="{{ url('scratch_work', workId=state.workId) }}">查看创作</a>
+            {% elif not state.objectiveAnswered %}<a class="saw-action" href="{{ roster }}">查看详情</a>{% endif %}
+          {% elif showDeleted %}
             <a class="saw-action" href="{{ detail }}">查看记录</a>
             <button class="saw-action" type="button" data-assignment-action="restore" data-assignment-url="{{ detail }}" data-assignment-title="{{ item.title }}">恢复作业</button>
           {% else %}
@@ -104,14 +135,16 @@
       {% endfor %}
     </ul>
     {% else %}
-    <div class="sc-empty saw-empty"><strong>{{ '没有匹配的作业' if q or selectedStudent else ('没有已删除的作业' if showDeleted else ('这个分类下暂无作业' if filter else '尚未布置作业')) }}</strong>
-      {% if q or filter or selectedStudent %}<a href="{{ url('scratch_assignments', query={status:'deleted'}) if showDeleted else url('scratch_assignments') }}">清除筛选</a>{% endif %}
+    <div class="sc-empty saw-empty"><strong>{{ '还没有给这位学员布置作业' if studentView and not q and not filter else ('没有匹配的作业' if q or selectedStudent else ('没有已删除的作业' if showDeleted else ('这个分类下暂无作业' if filter else '尚未布置作业'))) }}</strong>
+      {% if q or filter %}<a href="{{ url('scratch_assignments', query={student:selectedStudent}) if studentView else url('scratch_assignments', query={view:'assignments', status:'deleted' if showDeleted else ''}) }}">清除筛选</a>{% endif %}
     </div>
     {% endif %}
-    {% if numPages > 1 %}<div class="sc-pagination">{{ paginator.render(page, numPages, add_qs=utils.buildQueryString(status='deleted' if showDeleted else '', filter=filter or '', student=selectedStudent or '', q=q or '')) }}</div>{% endif %}
+    {% if numPages > 1 %}<div class="sc-pagination">{{ paginator.render(page, numPages, add_qs=utils.buildQueryString(view='' if studentView else 'assignments', status='deleted' if showDeleted else '', filter=filter or '', student=selectedStudent or '', q=q or '')) }}</div>{% endif %}
+    </div>
   </div>
+  {% endif %}
 </section>
-{% include "partials/scratch_assignment_delete_dialog.html" %}
+{% if not studentView %}{% include "partials/scratch_assignment_delete_dialog.html" %}{% endif %}
 <style>
 .scratch-app .saw {
   --ink:#192b46; --sub:#65758f; --line:#e3eaf4; --accent:#315fe9; --good:#0b896c;
@@ -122,7 +155,7 @@
 .scratch-app .saw button:disabled { opacity:.5; cursor:wait }
 .scratch-app .saw a { color:inherit }
 .scratch-app .saw a:hover { color:var(--accent) }
-.saw-heading,.saw-heading>div,.saw-tools,.saw-fields,.saw-actions,.saw-name,.saw-ratio,.saw-people summary,.saw-search { display:flex; align-items:center }
+.saw-heading,.saw-heading>div,.saw-tools,.saw-fields,.saw-actions,.saw-name,.saw-ratio,.saw-search { display:flex; align-items:center }
 .saw-heading,.saw-tools { justify-content:space-between; gap:16px; flex-wrap:wrap }
 .saw-heading { margin-bottom:20px }
 .saw-heading>div { gap:14px }
@@ -140,26 +173,12 @@
 .scratch-app .saw .sc-assignment-list-tabs a[aria-current] { font-weight:700 }
 .scratch-app .saw .sc-assignment-list-tabs .saw-trash { margin-left:5px; color:var(--sub) }
 .saw-fields { gap:10px; min-width:0 }
-.saw-search,.saw-people summary { border:1px solid #d6dfec; border-radius:9px; height:38px; color:var(--sub) }
-.saw-search:focus-within,.saw-people[open] summary { border-color:var(--accent); box-shadow:0 0 0 3px #315fe913 }
+.saw-search { border:1px solid #d6dfec; border-radius:9px; height:38px; color:var(--sub) }
+.saw-search:focus-within { border-color:var(--accent); box-shadow:0 0 0 3px #315fe913 }
 .saw-search { width:188px; padding:0 10px; gap:7px }
 .scratch-app .saw input[type=search] { margin:0; font:inherit; box-shadow:none; width:100%; min-width:0; border:0; color:var(--ink); background:none; padding:0 2px; height:34px; outline:0 }
-.saw-search input::-webkit-search-cancel-button { display:none }
+form.saw-search input::-webkit-search-cancel-button { display:none }
 .saw-search a { font-size:20px }
-.saw-people { position:relative; min-width:0 }
-.scratch-app .saw-people>summary { cursor:pointer; list-style:none; min-height:38px; height:38px; padding:0 11px; font-size:14px; gap:7px; color:#415572 }
-.scratch-app .saw input[type=search] { box-sizing:border-box }
-.saw-people summary::-webkit-details-marker { display:none }
-.saw-people summary span { overflow:hidden; white-space:nowrap; max-width:108px; text-overflow:ellipsis }
-.saw-people summary svg:last-child { width:14px; margin-left:auto }
-.saw-popover { position:absolute; z-index:20; top:calc(100% + 7px); left:0; width:min(268px,calc(100vw - 60px)); border:1px solid var(--line); padding:8px; border-radius:12px; background:#fff; box-shadow:0 10px 26px #152d5221 }
-.scratch-app .saw .saw-popover input[type=search] { background:#f4f7fb; padding:7px 10px; border-radius:7px; margin:0 0 6px }
-.scratch-app .saw .saw-popover input:focus { box-shadow:0 0 0 1px var(--accent) }
-.saw-options { overflow:auto; max-height:min(300px,46vh); overscroll-behavior:contain }
-.saw-options a:not([hidden]) { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:7px 10px; border-radius:6px; overflow-wrap:anywhere }
-.scratch-app .saw-options a:is(:hover,[aria-current]) { background:#edf3ff; color:var(--accent) }
-.saw-options small,.saw-options p { color:var(--sub) }
-.saw-options small { font-size:12px }
 .saw-columns,.scratch-app .saw .saw-row { display:grid; grid-template-columns:minmax(0,1.9fr) minmax(145px,.9fr) minmax(148px,.9fr) 186px; align-items:center; gap:20px; padding:17px 26px }
 .saw-columns { font-size:13px; color:var(--sub); background:#f7f9fc; padding-block:10px; border-block:1px solid var(--line) }
 .saw-columns span:last-child { text-align:right; padding-right:10px }

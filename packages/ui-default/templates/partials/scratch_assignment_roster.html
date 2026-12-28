@@ -7,17 +7,20 @@
   <div class="scd-roster-head">
     <div class="scd-heading">
       <h2 id="scd-title">学员进度</h2>
+      {% if not selectedStudent %}
       <div class="scd-progress">
         <span>已完成 <b>{{ completed }}</b> / {{ total }}</span>
         <progress max="{{ total or 1 }}" value="{{ completed }}" aria-label="作业完成进度"></progress>
         <button type="button" data-progress-quick="incomplete">{{ total - completed }} 人未完成</button>
       </div>
+      {% endif %}
     </div>
-    {% if hasProject and pending|length and not assignment.deletedAt %}
+    {% if hasProject and pending|length and not assignment.deletedAt and not selectedStudent %}
       <a class="sc-button sc-button-primary scd-start" href="{{ url('scratch_submission', submissionId=pending[0].submissionId) }}" data-progress-review>开始批改<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a>
     {% endif %}
   </div>
   {% if studentProgress|length %}
+  {% if not selectedStudent %}
   <div class="scd-tools">
     <div class="scd-filters" role="group" aria-label="筛选学员进度">
       <button type="button" data-progress-filter="all" aria-pressed="true">全部<span>{{ total }}</span></button>
@@ -41,6 +44,7 @@
     <span data-progress-count role="status" aria-live="polite">{{ total }} 位学员</span>
     <button type="button" data-progress-reset hidden>清除筛选</button>
   </div>
+  {% endif %}
   <div class="scd-table-wrap" data-progress-table>
     <table class="sc-table scd-table">
       <thead><tr>
@@ -90,9 +94,9 @@
         </td>
         <td class="scd-row-action">
           <div>
-          {% if hasQuestions and item.objectiveAnswered %}<a class="scd-link" href="{{ item.objectiveUrl }}">查看作答</a>{% endif %}
+          {% if hasQuestions and item.objectiveAnswered %}<a class="scd-link" href="{{ item.objectiveUrl }}" {% if selectedStudent %}target="_blank" rel="noopener"{% endif %}>查看作答</a>{% endif %}
           {% if hasProject and item.submissionId %}
-            <a class="sc-button {{ 'scd-review' if needsReview and not assignment.deletedAt and not item.historical }}" href="{{ url('scratch_submission', submissionId=item.submissionId) }}" aria-label="{{ studentName }} · {{ '查看记录' if assignment.deletedAt or item.historical else ('查看批改' if item.reviewed else '批改作品') }}">{{ '查看记录' if assignment.deletedAt or item.historical else ('查看批改' if item.reviewed else '批改作品') }}</a>
+            <a class="sc-button {{ 'scd-review' if needsReview and not assignment.deletedAt and not item.historical }}" href="{{ url('scratch_submission', submissionId=item.submissionId, query={student:selectedStudent}) if selectedStudent and selectedStudent == item.uid else url('scratch_submission', submissionId=item.submissionId) }}" aria-label="{{ studentName }} · {{ '查看记录' if assignment.deletedAt or item.historical else ('查看批改' if item.reviewed else '批改作品') }}">{{ '查看记录' if assignment.deletedAt or item.historical else ('查看批改' if item.reviewed else '批改作品') }}</a>
           {% elif hasProject and item.workId %}<a class="sc-button" href="{{ url('scratch_work', workId=item.workId) }}">查看创作</a>
           {% elif not (hasQuestions and item.objectiveAnswered) %}<span class="scd-discreet">—</span>{% endif %}
           </div>
