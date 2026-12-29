@@ -4,6 +4,7 @@ import { sharedSash, resizeSharedSash, SHARED_SPLIT_SELECTOR } from './splitter'
 import { attachSourceScratchControl, attachViewerScratchControl, scratchTargetFingerprint, ScratchInput } from './scratch_control';
 import { AnnotationScope, TextBookmark, bookmarkText, resolveTextBookmark, readAnnotationCache, writeAnnotationCache } from './annotation_cache';
 import { attachRemotePointer, attachSourcePointer } from './pointer';
+import { attachThemeArt, missingThemeArtStyle } from './theme_art';
 import { attachProblemImages, missingProblemImageStyle } from './problem_images';
 import { attachReplayImageInput } from './replay_image_input';
 
@@ -670,9 +671,11 @@ export function attachSourceMirror(options: SourceOptions) {
   const embedPlaceholders = new Map<number, { node: Element; hidden: boolean }>();
   const newlyBlockedEditors = new WeakSet<Element>();
   const problemImageUpdate = Symbol('problem-image');
-  const problemImages = attachProblemImages(blocked, (id, attributes) => {
+  function publishImage(id: number, attributes: Record<string, unknown>) {
     emit({ type: 3, timestamp: Date.now(), data: { source: 0, adds: [], removes: [], texts: [], attributes: [{ id, attributes }] } }, problemImageUpdate);
-  });
+  }
+  const problemImages = attachProblemImages(blocked, publishImage);
+  const themeArt = attachThemeArt(blocked, publishImage);
   const editorGeometry = (node: Element) => {
     const rect = node.getBoundingClientRect();
     const computed = getComputedStyle(node);
@@ -691,7 +694,7 @@ export function attachSourceMirror(options: SourceOptions) {
   function preserveEditorMarkers(event: RREvent) {
     // rrweb strips attributes on blocked nodes. Restore the marker and layout
     // for a shared editor, or just visibility for an unsupported embed.
-    if (event.type === 2) { editorPlaceholders.clear(); embedPlaceholders.clear(); problemImages.reset(); }
+    if (event.type === 2) { editorPlaceholders.clear(); embedPlaceholders.clear(); problemImages.reset(); themeArt.reset(); }
     const stack = event.type === 2 ? [event.data.node] : event.type === 3 && event.data.source === 0
       ? (event.data.adds || []).map((entry) => entry.node) : [];
     while (stack.length) {
@@ -699,6 +702,9 @@ export function attachSourceMirror(options: SourceOptions) {
       if (!serialized) continue;
       if (serialized.tagName === 'img' || serialized.tagName === 'source' || serialized.tagName === 'a') {
         problemImages.rewrite((record as any).mirror?.getNode(serialized.id), serialized.id, serialized.attributes ||= {}, true);
+      }
+      if (serialized.tagName === 'img' || serialized.tagName === 'video' || serialized.attributes?.style) {
+        themeArt.rewrite((record as any).mirror?.getNode(serialized.id), serialized.id, serialized.attributes ||= {}, true);
       }
       // maskAllInputs removes option.selected even when maskInputFn allows a
       // language selector. Restore only that allowlisted control's actual state
@@ -802,7 +808,10 @@ export function attachSourceMirror(options: SourceOptions) {
       // A source inline-style replacement can remove the replay's raster layer.
       for (const entry of event.data.attributes || []) {
         const node = (record as any).mirror?.getNode(entry.id);
-        if (origin !== problemImageUpdate) problemImages.rewrite(node, entry.id, entry.attributes, false);
+        if (origin !== problemImageUpdate) {
+          problemImages.rewrite(node, entry.id, entry.attributes, false);
+          themeArt.rewrite(node, entry.id, entry.attributes, false);
+        }
         if (['CANVAS', 'IMG'].includes(node?.tagName) && (entry.attributes?.style !== undefined || entry.attributes?.src !== undefined
           || entry.attributes?.width !== undefined || entry.attributes?.height !== undefined)) canvasImages.delete(node);
       }
@@ -967,6 +976,7 @@ export function attachSourceMirror(options: SourceOptions) {
     canvasFrame = 0;
     if (disposed || !connected || !hasSnapshot || document.hidden || options.scratchFlow?.blocked) return;
     problemImages.capture();
+    themeArt.capture();
     const now = performance.now();
     canvasBudget = Math.min(CANVAS_BYTES_PER_SECOND, canvasBudget + (now - canvasBudgetAt) * CANVAS_BYTES_PER_SECOND / 1000);
     canvasBudgetAt = now;
@@ -1213,7 +1223,7 @@ export function attachSourceMirror(options: SourceOptions) {
       stopScrolling();
       cancelAnimationFrame(canvasFrame); canvasFrame = 0;
       generation++;
-      problemImages.reset();
+      problemImages.reset(); themeArt.reset();
       stop?.(); stop = undefined;
       queue = []; queuedBytes = 0; snapshotRequested = false;
       needsFreshSnapshot = false; refreshAfter = 0;
@@ -1226,7 +1236,7 @@ export function attachSourceMirror(options: SourceOptions) {
       scratchControl?.dispose();
       clearInterval(editorGeometryTimer); editorPlaceholders.clear(); embedPlaceholders.clear();
       clearInterval(canvasTimer); clearInterval(mediaTimer); cancelAnimationFrame(canvasFrame); canvasCopy = null;
-      problemImages.reset();
+      problemImages.reset(); themeArt.reset();
       document.removeEventListener('input', localFieldEdit, true);
       document.removeEventListener('change', localFieldEdit, true);
       document.querySelectorAll(`[${FIELD_REVISION}]`).forEach((field) => field.removeAttribute(FIELD_REVISION));
@@ -1376,7 +1386,7 @@ export function attachViewerMirror(options: ViewerOptions) {
     // rrweb captures the outer box of a blocked editor. Its empty placeholder
     // must not add the textarea's padding and border to those dimensions again.
     style.textContent = '[data-live-share-editor]{box-sizing:border-box!important} [data-live-share-unavailable][hidden]{display:none!important} [data-live-share-unavailable]::after{content:"此区域暂不支持实时共享";display:block;padding:32px;color:#64748b;font:14px system-ui;text-align:center} [data-teacher-assistant],[data-live-share-ui]{visibility:hidden!important} .live-share-annotation-source,.live-share-code-focus-layer,.teacher-broadcast-bar,.teacher-broadcast-picker,.teacher-broadcast-flash,.teacher-assistant,.voice-call-toast,.voice-call-card,.voice-call-floating{display:none!important}';
-    style.textContent += missingProblemImageStyle;
+    style.textContent += missingProblemImageStyle + missingThemeArtStyle;
     doc.head?.appendChild(style);
     const cleanupScratch = options.scratchControls
       ? attachViewerScratchControl({ document: doc, send: (node, input) => command(node, 'scratch', { input, target: scratchTargetFingerprint(node) }) }) : () => {};

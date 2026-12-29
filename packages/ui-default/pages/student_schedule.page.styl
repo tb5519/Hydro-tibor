@@ -1,4 +1,12 @@
 .home-course-strip
+  // A lone calendar belongs to the right column of the existing float grid.
+  // It comes first in the DOM so it stays above the list on narrow screens.
+  &--standalone
+    float right
+    &:not(.has-schedule)
+      display none
+    & ~ .ui-v2-home__col--side:last-child
+      clear right
   .home-course-strip__calendar
     display none
   &:not(.has-schedule) .home-course-strip__contest

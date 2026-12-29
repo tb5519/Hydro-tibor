@@ -25,13 +25,15 @@ before(async () => { if (executablePath) browser = await playwright.chromium.lau
 after(async () => { await browser?.close(); });
 const test = (name, fn) => it(name, { skip: !executablePath && 'Install Playwright and Chromium' }, fn);
 const theme = read('packages/ui-default/public/theme-4.58.0-beta.21.css');
-const css = process.env.HERO_USE_BUILT_CSS ? '' : stylus.render(read('packages/ui-default/pages/home_popout.page.styl'));
+const css = process.env.HERO_USE_BUILT_CSS ? '' : stylus.render(read('packages/ui-default/pages/home_popout.page.styl'))
+    + stylus(`rupture.desktop-cutoff = ${require('../packages/ui-default/breakpoints.json').desktop}px\n`
+        + read('packages/ui-default/pages/student_schedule.page.styl')).use(require('rupture')()).render();
 const artwork = (mobile) => `<svg xmlns="http://www.w3.org/2000/svg" width="${mobile ? 1200 : 3600}" height="${mobile ? 1500 : 1080}">
   <rect x="${mobile ? 60 : 360}" y="${mobile ? 120 : 140}" width="${mobile ? 1080 : 2880}" height="${mobile ? 1260 : 800}" rx="34" fill="#e0f2fe"/>
   <path d="${mobile ? 'M650 800h400v600H650z' : 'M2900 300h560v640H2900z'}" fill="#f4b84a"/>
 </svg>`;
 
-async function fixture({ width = 1440, mobile = true, layout = 'popout', broken = '', video = false, image = true } = {}) {
+async function fixture({ width = 1440, mobile = true, layout = 'popout', broken = '', video = false, image = true, dashboard = {} } = {}) {
     const page = await browser.newPage({ viewport: { width, height: 1050 } });
     page.setDefaultTimeout(5000);
     const requests = []; const errors = [];
@@ -47,6 +49,7 @@ async function fixture({ width = 1440, mobile = true, layout = 'popout', broken 
         const body = env.renderString(template, {
             homePoster: { layout, image: image ? '/desktop.svg' : '', mobileImage: mobile ? '/mobile.svg' : '', video: video ? '/video.mp4' : '', videoPoster: video ? '/cover.svg' : '' },
             pointLottery: { enabled: true, points: 100, cost: 50, prizes: [] }, contents: [], _: (text) => text, url: (name) => `/#${name}`,
+            ...dashboard,
         });
         return route.fulfill({ contentType: 'text/html', body: `<!doctype html><html class="layout--basic page--homepage theme--default hasjs"><head><meta charset="utf-8">
             <style>${theme}</style><style>${css}</style></head><body><nav style="position:fixed;top:0;left:0;right:0;height:45px;z-index:100;background:white">OneByOne</nav>
@@ -57,6 +60,73 @@ async function fixture({ width = 1440, mobile = true, layout = 'popout', broken 
         || !document.querySelector('.ui-v2-home__hero--poster'));
     return { page, requests, errors };
 }
+
+test('the next lesson shares the first row with the first panel when no contest is pinned', async () => {
+    const controller = require('esbuild').transformSync(read('packages/ui-default/components/student_schedule.ts'), {
+        loader: 'ts', format: 'iife', globalName: 'ScheduleModule',
+    }).code;
+    const tdoc = { title: '周赛', docId: '1', rule: 'ioi', duration: 2, pids: [1, 2] };
+    for (const [pinned, side] of [[false, 3], [false, 4], [true, 3], [false, 0]]) {
+        const contents = [{ width: 12 - side, sections: [['contest', [[tdoc], {}]]] }];
+        if (side) contents.push({ width: side, sections: [['problem_search', {}]] });
+        const { page } = await fixture({ dashboard: {
+            contents, handler: { user: { _id: 10 } }, pinnedContest: pinned ? { tdoc } : null,
+            url: (name) => '/' + name, templateExists: () => true, datetimeSpan: () => '12-21',
+            model: { contest: { isOngoing: () => pinned, isUpcoming: () => false, isDone: () => !pinned,
+                RULES: { ioi: { TEXT: 'IOI' } }, getDisplayAttend: () => 2 } },
+        } });
+        try {
+            // The fixture renders the template without hydro.ts's page-ready hook.
+            await page.locator('.section').evaluateAll(nodes => nodes.forEach(node => node.classList.add('visible')));
+            const main = page.locator('.ui-v2-home__col--main .section').first();
+            const card = page.locator('[data-course-open]');
+            const widget = page.locator('.ui-v2-home__col--side .section').first();
+            const top = page.locator('.ui-pinned-contest');
+            assert.equal(await card.count(), 1);
+            assert.equal(await page.locator('[data-course-dialog]').count(), 1);
+            assert.equal(await card.isVisible(), false);
+            const before = await main.boundingBox();
+            if (side && !pinned) assert.equal(before.y, (await widget.boundingBox()).y);
+            await page.route('**/classflow_my_schedule?*', (route) => route.fulfill({ json: {
+                available: true, month: new URL(route.request().url()).searchParams.get('month'), lessons: [],
+                nextLesson: { title: '测试', startAt: '2027-01-05T09:30:00Z', endAt: '2027-01-05T10:30:00Z' },
+            } }));
+            await page.addScriptTag({ content: controller + ';ScheduleModule.bindStudentSchedule(document);' });
+            await card.waitFor({ state: 'visible' });
+            for (const width of [1440, 1024, 1000, 768, 390, 1280]) {
+                await page.setViewportSize({ width, height: 900 });
+                // WebKit may reserve a scrollbar at the breakpoint. Match the actual grid.
+                const desktop = await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() =>
+                    resolve(matchMedia('(min-width: 1000px)').matches))));
+                const [mainBox, cardBox, sideBox, pinBox] = await Promise.all([
+                    main.boundingBox(), card.boundingBox(), side && widget.boundingBox(), pinned && top.boundingBox(),
+                ]);
+                if (side && desktop) {
+                    assert.equal(cardBox.y, (pinned ? pinBox : mainBox).y, 'the left and right cards start together');
+                    assert.equal(cardBox.x, sideBox.x);
+                    assert.equal(cardBox.width, sideBox.width);
+                    assert(cardBox.x >= mainBox.x + mainBox.width && sideBox.y >= cardBox.y + cardBox.height);
+                    if (pinned) assert.equal(mainBox.y, sideBox.y);
+                    else if (width === 1440) assert.equal(mainBox.y, before.y, 'loading the lesson cannot push the main column down');
+                } else {
+                    if (width < 600) {
+                        const hero = await page.locator('.ui-v2-home__hero').boundingBox();
+                        assert.equal(cardBox.x, hero.x);
+                        assert.equal(cardBox.width, hero.width);
+                    } else assert.equal(cardBox.width, mainBox.width);
+                    assert(cardBox.y + cardBox.height <= mainBox.y);
+                    if (pinned) assert(pinBox.y + pinBox.height <= cardBox.y);
+                }
+            }
+            await card.click();
+            assert(await page.locator('[data-course-dialog]').isVisible());
+            await page.locator('[data-course-close]').click();
+            await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+            assert.equal(await card.isVisible(), false);
+            if (side && !pinned) assert.equal((await main.boundingBox()).y, (await widget.boundingBox()).y);
+        } finally { await page.close(); }
+    }
+});
 
 test('popout artwork preserves its ratio, aligns the core and leaves buttons clickable across screen sizes', async () => {
     for (const width of [1920, 1440, 1280, 1024, 768]) {

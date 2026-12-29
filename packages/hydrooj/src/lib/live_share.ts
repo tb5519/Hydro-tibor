@@ -292,7 +292,8 @@ export function validateRelayData(role: ShareRole, kind: ShareRelayKind, data: a
                 'borderTopWidth', 'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth', 'scrollbarWidth', 'scrollbarHeight'];
             if (role !== 'student' || !['edit:init', 'edit:layout'].includes(data.type)
                 || !style || typeof style !== 'object' || Array.isArray(style)
-                || Object.keys(style).some((key) => ![...pixels, 'wrap', 'fontWeight', 'fontStyle', 'letterSpacing', 'wordSpacing', 'textIndent', 'tabSize'].includes(key))
+                || Object.keys(style).some((key) => ![...pixels, 'wrap', 'color', 'fontWeight', 'fontStyle', 'letterSpacing', 'wordSpacing', 'textIndent', 'tabSize'].includes(key))
+                || (style.color !== undefined && (typeof style.color !== 'string' || !/^#[\da-f]{6}$/i.test(style.color)))
                 || !['off', 'soft', 'hard'].includes(style.wrap) || !['normal', 'italic', 'oblique'].includes(style.fontStyle)
                 || typeof style.fontWeight !== 'string' || !/^(?:normal|bold|[1-9]\d{0,2}|1000)$/.test(style.fontWeight)
                 || !pixels.every((key) => finite(style[key]) && style[key] >= 0 && style[key] <= 256)

@@ -107,7 +107,7 @@ async function fixture({ latency = 0, editorMarkup = '', inlineLocalImages = fal
     for (const context of [studentContext, teacherContext]) {
         await context.route(`${origin}/**`, async (route) => {
             const pathname = new URL(route.request().url()).pathname;
-            if (serveImage && (pathname.includes('/figures/') || pathname.startsWith('/d/S0001/file/'))) return serveImage(route, context === teacherContext);
+            if (serveImage && (pathname.includes('/figures/') || pathname.includes('/code-editor/theme-asset/') || pathname.startsWith('/d/S0001/file/'))) return serveImage(route, context === teacherContext);
             if (pathname === '/sample.webm' && videoData) {
                 const range = /bytes=(\d+)-(\d*)/.exec(route.request().headers().range || '');
                 const start = range ? Number(range[1]) : 0;
@@ -1495,4 +1495,85 @@ it('keeps an ordinary public external problem figure visible without CORS and ne
     const expectedCorsErrors = new Set([publicUrl, privateUrl].map(url =>
         'student: ' + url.replace('http:/', '') + ' due to access control checks.'));
     assert.deepEqual(f.errors.filter(message => !expectedCorsErrors.has(message)), []);
+});
+
+for (const readOnly of [true, false]) it(`shares protected editor theme artwork as pixels in ${readOnly ? 'broadcasts' : 'assistance'}`, async (t) => {
+    const { PNG } = require('pngjs');
+    const png = new PNG({ width: 80, height: 28 });
+    png.data.fill(255);
+    const white = PNG.sync.write(png);
+    for (let i = 0; i < png.data.length; i += 4) png.data[i] = 0;
+    const blue = PNG.sync.write(png);
+    const path = '/d/C0001/code-editor/theme-asset/' + 'a'.repeat(32) + '/';
+    const first = path + 'b'.repeat(24), second = path + 'c'.repeat(24), denied = path + 'd'.repeat(24);
+    const viewerRequests = [], sourceReads = [];
+    const cdn = require('node:http').createServer((req, res) => {
+        res.writeHead(200, { 'Content-Type': 'image/png' });
+        res.end(req.url.startsWith(first) ? white : blue);
+    });
+    await new Promise(resolve => cdn.listen(0, '127.0.0.1', resolve));
+    t.after(() => new Promise(resolve => { cdn.closeAllConnections(); cdn.close(resolve); }));
+    // A real redirect is necessary to reproduce a tainted canvas in WebKit.
+    const app = require('node:http').createServer((req, res) => {
+        res.writeHead(302, { Location: `http://127.0.0.1:${cdn.address().port}${req.url}?signature=source-only` });
+        res.end();
+    });
+    await new Promise(resolve => app.listen(0, '127.0.0.1', resolve));
+    t.after(() => new Promise(resolve => { app.closeAllConnections(); app.close(resolve); }));
+    const origin = `http://127.0.0.1:${app.address().port}`;
+    const f = await fixture({ origin, readOnly, editorMarkup: `
+        <div class="scratchpad__coding-area" data-scratchpad-skin="true" style="--scratchpad-skin-toolbar-image:url('${first}');color:#222">
+        <div class="scratchpad__skin-background" style="height:84px;background-image:url('${first}')"></div>
+        <button><span class="scratchpad__control-art" data-ready="true" data-active="true" style="display:inline-block;position:relative">
+        <img id="art" data-art-variant="base" style="opacity:0" src="${first}" alt="">
+        <img id="selected-art" data-art-variant="active" style="position:absolute;inset:0" src="${first}" alt=""></span>
+        <span class="scratchpad__art-sr-only">运行</span></button>
+        <div class="scratchpad__theme-picker" style="--scratchpad-skin-toolbar-image:url('${first}')"></div>
+        <span class="scratchpad__control-art" data-ready="true"><img id="missing-art" data-art-variant="base" src="${denied}" alt=""></span>
+        <span id="art-fallback" class="scratchpad__art-sr-only" style="width:1px;clip:rect(0,0,0,0);position:absolute">提交</span>
+        </div>`,
+        async serveImage(route, viewer) {
+            const pathname = new URL(route.request().url()).pathname;
+            if (viewer) viewerRequests.push(pathname);
+            if (route.request().headers()['x-hydro-media-cache'] === 'share-raster-v1') sourceReads.push(pathname);
+            if (viewer || pathname === denied) return route.fulfill({ status: 404, body: 'unavailable' });
+            if (readOnly && !route.request().headers()['x-hydro-media-cache']) return route.continue();
+            return route.fulfill({ contentType: 'image/png', body: pathname === first ? white : blue });
+        } });
+    t.after(f.close);
+    const waitForTheme = (previous) => f.teacher.waitForFunction(previous => {
+        const doc = document.querySelector('#mirror iframe').contentDocument;
+        const img = doc.querySelector('#art');
+        const bg = doc.querySelector('.scratchpad__skin-background').style.backgroundImage;
+        const toolbar = doc.querySelector('.scratchpad__coding-area').style.getPropertyValue('--scratchpad-skin-toolbar-image');
+        return img?.src.startsWith('data:image/') && img.naturalWidth > 0 && doc.querySelector('#selected-art')?.naturalWidth > 0
+            && bg.includes('data:image/') && toolbar.includes('data:image/')
+            && (!previous || (img.src !== previous.src && bg !== previous.bg && toolbar !== previous.toolbar));
+    }, previous);
+    await waitForTheme(null);
+    const previous = await f.frame().locator('.scratchpad__coding-area').evaluate(node => ({
+        src: node.querySelector('#art').src, bg: node.querySelector('.scratchpad__skin-background').style.backgroundImage,
+        toolbar: node.style.getPropertyValue('--scratchpad-skin-toolbar-image'), html: node.outerHTML,
+    }));
+    assert(!previous.html.includes('/code-editor/theme-asset/'));
+    assert.equal(await f.frame().locator('#art-fallback').evaluate(e => getComputedStyle(e).position), 'static');
+    assert.equal(sourceReads.includes(first), readOnly, 'only a tainted CDN canvas needs a private same-origin raster read');
+    assert(await f.frame().locator('#selected-art').isVisible());
+    await f.student.evaluate(url => {
+        document.querySelector('#art').src = url;
+        document.querySelector('.scratchpad__skin-background').style.backgroundImage = `url("${url}")`;
+        document.querySelector('.scratchpad__coding-area').style.setProperty('--scratchpad-skin-toolbar-image', `url("${url}")`);
+    }, second);
+    await waitForTheme(previous);
+    await f.student.evaluate(() => {
+        document.querySelector('.scratchpad__coding-area').style.removeProperty('--scratchpad-skin-toolbar-image');
+        document.querySelector('.scratchpad__skin-background').style.backgroundImage = 'none';
+    });
+    await f.teacher.waitForFunction(() => {
+        const doc = document.querySelector('#mirror iframe').contentDocument;
+        return !doc.querySelector('.scratchpad__coding-area').style.getPropertyValue('--scratchpad-skin-toolbar-image')
+            && doc.querySelector('.scratchpad__skin-background').style.backgroundImage === 'none';
+    });
+    assert.deepEqual(viewerRequests, [], 'the viewer must never request protected source artwork');
+    assert.deepEqual(f.errors, []);
 });

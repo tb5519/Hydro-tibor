@@ -8,6 +8,7 @@ import { AnnotationScope, annotationFingerprint, readAnnotationCache, writeAnnot
 export interface EditorRect { x: number; y: number; width: number; height: number }
 export interface SharedTextareaStyle {
   wrap: 'off' | 'soft' | 'hard'; fontWeight: string; fontStyle: 'normal' | 'italic' | 'oblique';
+  color?: string;
   paddingTop: number; paddingRight: number; paddingBottom: number; paddingLeft: number;
   borderTopWidth: number; borderRightWidth: number; borderBottomWidth: number; borderLeftWidth: number;
   scrollbarWidth: number; scrollbarHeight: number;
@@ -512,6 +513,13 @@ function editorView(editor: any, model: any): SharedEditorView | undefined {
   if (padding) view.padding = { top: padding.top, bottom: padding.bottom };
   return view;
 }
+// The transparent peer textarea is outside the replay iframe, so it cannot
+// inherit the scratchpad's reading color. Send only the resolved solid color.
+function textareaColor(value: string) {
+  const rgb = /^rgb\((\d{1,3}),\s*(\d{1,3}),\s*(\d{1,3})\)$/.exec(value);
+  return rgb ? '#' + rgb.slice(1).map((channel) => Number(channel).toString(16).padStart(2, '0')).join('') : undefined;
+}
+
 function bindTextarea(node: HTMLTextAreaElement, shared: CollaborativeText, notifyInput: boolean) {
   let applying = false;
   let composing = false;
@@ -552,6 +560,7 @@ function bindTextarea(node: HTMLTextAreaElement, shared: CollaborativeText, noti
     else shared.undo();
   };
   node.addEventListener('input', input);
+  if (notifyInput) node.addEventListener('scratchpad:pretest-value', input);
   node.addEventListener('compositionstart', compositionStart);
   node.addEventListener('compositionend', compositionEnd);
   node.addEventListener('keydown', key, true);
@@ -562,6 +571,7 @@ function bindTextarea(node: HTMLTextAreaElement, shared: CollaborativeText, noti
     shared.text.unobserve(observer);
     shared.doc.off('beforeTransaction', beforeTransaction);
     node.removeEventListener('input', input);
+    if (notifyInput) node.removeEventListener('scratchpad:pretest-value', input);
     node.removeEventListener('compositionstart', compositionStart);
     node.removeEventListener('compositionend', compositionEnd);
     node.removeEventListener('keydown', key, true);
@@ -1057,6 +1067,7 @@ export function attachSourceEditors(options: CommonOptions): EditorController {
       const fontId = (window as any).monaco?.editor?.EditorOptions?.fontInfo?.id;
       const font = editor && fontId !== undefined ? editor.getOption(fontId) : raw;
       const textStyle: SharedTextareaStyle | undefined = editor ? undefined : {
+        color: textareaColor(style.color),
         wrap: ['soft', 'hard'].includes(textarea.wrap) ? textarea.wrap as 'soft' | 'hard' : 'off',
         fontWeight: style.fontWeight, fontStyle: ['italic', 'oblique'].includes(style.fontStyle) ? style.fontStyle as 'italic' | 'oblique' : 'normal',
         paddingTop: parseFloat(style.paddingTop) || 0, paddingRight: parseFloat(style.paddingRight) || 0,
@@ -1458,8 +1469,9 @@ export function attachViewerEditors(options: CommonOptions & {
             node.style.fontSize = `${message.fontSize || 14}px`; node.style.fontFamily = message.fontFamily || 'monospace';
             node.style.lineHeight = `${message.lineHeight || 20}px`;
             if (message.textStyle) {
-              const { wrap, fontWeight, fontStyle, tabSize, scrollbarWidth, scrollbarHeight, ...pixels } = message.textStyle;
+              const { wrap, color, fontWeight, fontStyle, tabSize, scrollbarWidth, scrollbarHeight, ...pixels } = message.textStyle;
               (node as HTMLTextAreaElement).wrap = wrap;
+              node.style.color = color || '';
               Object.assign(node.style, { fontWeight, fontStyle, tabSize: String(tabSize), borderStyle: 'solid', borderColor: 'transparent' });
               for (const [key, value] of Object.entries(pixels)) node.style[key] = `${value}px`;
               // Reserve the learner's actual scrollbar space even when the

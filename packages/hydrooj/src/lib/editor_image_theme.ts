@@ -17,7 +17,7 @@ export const EDITOR_THEME_POSITIONS = ['center', 'left', 'right', 'top', 'bottom
 export const EDITOR_THEME_ZIP_LIMIT = 64 * 1024 * 1024;
 export const EDITOR_THEME_TOTAL_LIMIT = 120 * 1024 * 1024;
 export const EDITOR_THEME_ASSET_LIMIT = 80 * 1024 * 1024;
-const IMAGE_LIMIT = 16 * 1024 * 1024;
+export const EDITOR_THEME_IMAGE_LIMIT = 16 * 1024 * 1024;
 const FILE_LIMIT = 64;
 const MANIFEST_LIMIT = 64 * 1024;
 
@@ -216,7 +216,7 @@ export function parseEditorThemeZip(data: Buffer, filename = '图片主题.zip')
         }
         const type = editorThemeMediaType(name, bytes);
         if (!type) fail(`不支持 ${name}，请只放入 PNG、JPG、WebP、GIF、AVIF 图片，或 MP4、WebM 视频。`);
-        if (type.startsWith('image/') && bytes.length > IMAGE_LIMIT) fail(`图片 ${name} 超过 16 MB。`);
+        if (type.startsWith('image/') && bytes.length > EDITOR_THEME_IMAGE_LIMIT) fail(`图片 ${name} 超过 16 MB。`);
         if (files.length >= FILE_LIMIT) fail('主题包最多包含 64 个素材文件。');
         files.push({ id: createHash('sha256').update(name).digest('hex').slice(0, 24), name, type, size: bytes.length, data: bytes });
     }
@@ -255,7 +255,7 @@ export async function exportEditorThemeZip(
         if (!safeEditorThemeFilename(name) || name.toLowerCase() === 'theme.json' || names.has(name.toLowerCase())) fail('主题素材文件名无效。');
         names.add(name.toLowerCase());
         if (!Number.isSafeInteger(asset.size) || asset.size < 1 || asset.size > EDITOR_THEME_ASSET_LIMIT
-            || (asset.type.startsWith('image/') && asset.size > IMAGE_LIMIT)) fail('主题素材大小无效。');
+            || (asset.type.startsWith('image/') && asset.size > EDITOR_THEME_IMAGE_LIMIT)) fail('主题素材大小无效。');
         total += asset.size;
         if (total > EDITOR_THEME_TOTAL_LIMIT) fail('导出素材总量超过 120 MB，请精简主题后重试。');
     }

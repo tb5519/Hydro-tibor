@@ -245,11 +245,17 @@ const workspace = { LEGACY_WORKSPACE_ID: 'tang', resolveDomainWorkspaceId: (doma
 const handlerModule = load('packages/hydrooj/src/handler/editor_theme.ts', {
     '../error': { NotFoundError: Error, PermissionError: Error, ValidationError: Error },
     '../lib/asset_delivery': { tryRedirectAsset: (...args) => redirectThemeAsset(...args) },
+    '../lib/inline_image': load('packages/hydrooj/src/lib/inline_image.ts'),
     '../lib/asset_storage': { signDownloadLink: (...args) => signThemeAsset(...args) },
     '../lib/badge_theme_choice': load('packages/hydrooj/src/lib/badge_theme_choice.ts'),
     '../lib/editor_image_theme': lib, '../lib/user_badge_gallery': { getUserBadgeGallery: (...args) => galleryForUser(...args) },
     '../model/builtin': { PERM: { PERM_EDIT_DOMAIN: 1n }, PRIV: { PRIV_USER_PROFILE: 1, PRIV_EDIT_SYSTEM: 2, PRIV_MANAGE_ALL_DOMAIN: 4 } },
-    '../model/storage': { getMeta: async (target) => storageMeta.get(target), del: async (paths) => {
+    '../model/storage': { getMeta: async (target) => storageMeta.get(target),
+        get: async (target, range, meta) => {
+            assert.equal(target, 'cached-theme.png');
+            assert.equal(meta, storageMeta.get(target));
+            return Readable.from([image]);
+        }, del: async (paths) => {
         if (retireFailure?.(paths)) throw new Error('Storage retirement interrupted');
         retired.push(...paths);
     } },
@@ -688,6 +694,15 @@ it('reuses an authorized theme redirect privately for five minutes with either C
         assert.equal(headers.get('Vary'), 'Cookie, Authorization');
     }
     assert.equal(redirects, 2);
+    handler.request = { headers: { 'x-hydro-media-cache': 'share-raster-v1' } };
+    reset();
+    await read();
+    assert.equal(handler.response.type, 'image/png');
+    assert(handler.response.body instanceof Readable);
+    assert.equal(handler.response.redirect, undefined);
+    assert.equal(headers.get('Cache-Control'), 'private, no-store');
+    assert.match(headers.get('Vary'), /Cookie, Authorization, X-Hydro-Media-Cache/);
+    assert.equal(redirects, 2);
     held = false;
     reset();
     await assert.rejects(read());
@@ -699,6 +714,7 @@ it('reuses an authorized theme redirect privately for five minutes with either C
     reset();
     await assert.rejects(read());
     assert.equal(redirects, 2, 'The same theme version must not cross classroom boundaries');
+    handler.request = {};
     handler.domain = { _id: 'A', workspaceId: 'school' };
     reset();
     signThemeAsset = async () => { throw new Error('Object signing unavailable'); };

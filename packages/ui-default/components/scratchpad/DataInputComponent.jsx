@@ -1,5 +1,6 @@
 import classNames from 'classnames';
 import PropTypes from 'prop-types';
+import { useLayoutEffect, useRef } from 'react';
 import { ScratchpadControlLabel, useScratchpadControlArt } from './ScratchpadControlArt';
 
 export default function DataInputComponent(props) {
@@ -15,6 +16,13 @@ export default function DataInputComponent(props) {
     ...rest
   } = props;
   const placeholderArt = useScratchpadControlArt(html ? undefined : 'inputPlaceholder');
+  const inputRef = useRef(null);
+  useLayoutEffect(() => {
+    // Filling a sample updates React state without firing a native input event.
+    // Notify only the bound textarea, without sending another change to Redux.
+    const input = inputRef.current;
+    if (input?.hasAttribute('data-live-share-editor')) input.dispatchEvent(new window.Event('scratchpad:pretest-value'));
+  }, [value]);
   return (
     <div {...rest} className={classNames(className, 'scratchpad__data-pane')}>
       <div className="scratchpad__data-label">
@@ -31,6 +39,7 @@ export default function DataInputComponent(props) {
         <div className="scratchpad__data-entry">
           {!value && <span className="scratchpad__input-art-placeholder" aria-hidden="true">{placeholderArt.art}</span>}
           <textarea
+            ref={inputRef}
             className="scratchpad__data-input"
             aria-label={title}
             wrap="off"

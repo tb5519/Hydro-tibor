@@ -7,9 +7,10 @@ import { tryRedirectAsset } from '../lib/asset_delivery';
 import assetStorage from '../lib/asset_storage';
 import { badgeChoiceBaseline, hasNewerThemeBadge, latestThemeBadge, type ThemeBadgeGrant } from '../lib/badge_theme_choice';
 import {
-    EDITOR_THEME_BASES, EDITOR_THEME_ZIP_LIMIT, EditorThemeAsset, EditorThemeDesign,
+    EDITOR_THEME_BASES, EDITOR_THEME_IMAGE_LIMIT, EDITOR_THEME_ZIP_LIMIT, EditorThemeAsset, EditorThemeDesign,
     editorThemeStoragePath, exportEditorThemeZip, normalizeEditorThemeDesign, parseEditorThemeZip,
 } from '../lib/editor_image_theme';
+import { serveSharedRaster } from '../lib/inline_image';
 import { getUserBadgeGallery } from '../lib/user_badge_gallery';
 import { PERM, PRIV } from '../model/builtin';
 import storage from '../model/storage';
@@ -437,6 +438,9 @@ export class EditorThemeAssetHandler extends Handler {
         const meta = await storage.getMeta(asset.path);
         if (!meta?.remoteAsset || meta['Content-Type'] !== asset.type || meta.remoteAsset.contentType !== asset.type
             || meta.size !== asset.size || meta.remoteAsset.size !== asset.size) throw new NotFoundError('theme asset');
+        // The source can paint a private rendition even if the signed CDN
+        // redirect taints its canvas. The viewer never receives this URL.
+        if (await serveSharedRaster(this, asset.path, meta, () => storage.get(asset.path, undefined, meta), EDITOR_THEME_IMAGE_LIMIT)) return;
         this.response.type = 'application/json';
         this.response.addHeader('X-Content-Type-Options', 'nosniff');
         this.response.addHeader('Referrer-Policy', 'no-referrer');

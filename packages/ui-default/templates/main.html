@@ -150,16 +150,22 @@
   </div>
   <div class="ui-v2-home__body">
     {% set lastColumn = contents | last %}
-    {% set sideWidth = lastColumn.width if contents.length > 1 and lastColumn.width < 7 else 3 %}
-    <div class="row home-course-strip{% if pinnedContest %} has-contest{% endif %}" data-course-strip>
-      {% if pinnedContest %}
+    {% set hasSideColumn = contents.length > 1 and lastColumn.width < 7 %}
+    {% set sideWidth = lastColumn.width if hasSideColumn else 3 %}
+    {% if pinnedContest %}
+      <div class="row home-course-strip has-contest" data-course-strip>
         <div class="columns large-{{ 12 - sideWidth }} home-course-strip__contest">{% include "partials/pinned_contest_card.html" %}</div>
-      {% endif %}
-      {% if handler.user._id %}
-        <div class="columns large-{{ sideWidth }} home-course-strip__calendar">{% include "partials/homepage/student_schedule.html" %}</div>
-      {% endif %}
-    </div>
+        {% if handler.user._id %}
+          <div class="columns large-{{ sideWidth }} home-course-strip__calendar">{% include "partials/homepage/student_schedule.html" %}</div>
+        {% endif %}
+      </div>
+    {% endif %}
     <div class="row ui-v2-home__panels">
+      {% if not pinnedContest and handler.user._id %}
+        <div class="columns large-{{ sideWidth if hasSideColumn else 12 }} home-course-strip home-course-strip--standalone" data-course-strip>
+          {% include "partials/homepage/student_schedule.html" %}
+        </div>
+      {% endif %}
       {% for column in contents %}
         <div class="large-{{ column.width }} columns{% if column.width >= 7 %} ui-v2-home__col--main{% else %} ui-v2-home__col--side{% endif %}">
           {% for s in column.sections %}

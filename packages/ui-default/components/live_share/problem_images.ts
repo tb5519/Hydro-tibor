@@ -3,7 +3,6 @@
 export const problemImageContainers = '.scratch-problem-description,.scb-description,.sc-assignment-markdown,.ui-v2-problem-statement,[data-fragment-id="problem-description"],.sc-quiz__card .typo';
 export const missingProblemImageStyle = 'img[data-live-share-image-size]:not([src]){display:var(--share-img-display,inline-block)!important;width:var(--share-img-width)!important;height:var(--share-img-height)!important}';
 const rasterLimit = 96 * 1024;
-const fileLimit = 10 * 1024 * 1024;
 const imageAddresses = /^(?:src|srcset|sizes|crossorigin|referrerpolicy|loading|attributionsrc|rr_dataURL|data-(?:src|srcset|original|lazy-src|lazy-srcset))$/i;
 const rasterMime = /^image\/(?:png|jpeg|webp|gif|avif)$/i;
 
@@ -44,18 +43,19 @@ function reserveBox(image: HTMLImageElement, attributes: Record<string, any>, si
   return attributes;
 }
 
-function visible(image: HTMLImageElement) {
+export function visible(image: Element) {
   if (document.hidden || (image.checkVisibility && !image.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }))) return false;
   const rect = image.getBoundingClientRect();
   return rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.right > 0 && rect.top < innerHeight && rect.left < innerWidth
     && getComputedStyle(image).visibility !== 'hidden';
 }
 
-function rasterize(image: HTMLImageElement | ImageBitmap, width: number, height: number) {
+export function rasterize(image: HTMLImageElement | HTMLVideoElement | ImageBitmap, width: number, height: number,
+  maxWidth = 1600, maxHeight = 1200) {
   const canvas = document.createElement('canvas');
   const ctx = canvas.getContext('2d');
   if (!ctx || !width || !height) return '';
-  let scale = Math.min(1, 1600 / width, 1200 / height);
+  let scale = Math.min(1, maxWidth / width, maxHeight / height);
   for (let attempt = 0; attempt < 5; attempt++) {
     canvas.width = Math.max(1, Math.round(width * scale));
     canvas.height = Math.max(1, Math.round(height * scale));
@@ -67,11 +67,16 @@ function rasterize(image: HTMLImageElement | ImageBitmap, width: number, height:
   return '';
 }
 
-async function readableImage(source: string, signal: AbortSignal) {
+export const themeAssetPath = /^\/(?:d\/[^/]+\/)?code-editor\/theme-asset\/[a-f0-9]{32}\/[a-f0-9]{24}$/;
+
+export async function readableImage(source: string, signal: AbortSignal, maxWidth?: number, maxHeight?: number) {
   const url = new URL(source, document.baseURI);
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return '';
   const local = url.origin === location.origin;
-  const attachment = local && /^\/(?:d\/[^/]+\/)?(?:file\/\d+|p\/[^/]+\/file)\/[^/]+$/.test(url.pathname);
+  const theme = local && themeAssetPath.test(url.pathname);
+  const fileLimit = (theme ? 16 : 10) * 1024 * 1024;
+  const attachment = local && (/^\/(?:d\/[^/]+\/)?(?:file\/\d+|p\/[^/]+\/file)\/[^/]+$/.test(url.pathname)
+    || theme);
   // A cross-origin image can be displayed without being readable. Ask only
   // its original host for anonymous CORS access. Hydro attachments additionally
   // support same-origin reads after the original user's permission check.
@@ -92,7 +97,7 @@ async function readableImage(source: string, signal: AbortSignal) {
     parts.push(new Uint8Array(value));
   }
   const bitmap = await createImageBitmap(new Blob(parts, { type }));
-  try { return signal.aborted ? '' : rasterize(bitmap, bitmap.width, bitmap.height); } finally { bitmap.close(); }
+  try { return signal.aborted ? '' : rasterize(bitmap, bitmap.width, bitmap.height, maxWidth, maxHeight); } finally { bitmap.close(); }
 }
 
 export function attachProblemImages(blocked: (element: Element) => boolean,

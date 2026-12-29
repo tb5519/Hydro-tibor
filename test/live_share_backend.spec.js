@@ -1188,9 +1188,11 @@ describe('live share protocol boundaries', () => {
             scrollbarWidth: 15, scrollbarHeight: 0, letterSpacing: 0.4, wordSpacing: 0, textIndent: 0, tabSize: 4 };
         const message = { type: 'edit:layout', pageId: 'page-testing', editorId: 'editor-testing', textStyle };
         protocol.validateRelayData('student', 'editor', message, message.pageId);
+        protocol.validateRelayData('student', 'editor', { ...message, textStyle: { ...textStyle, color: '#D4E6f7' } }, message.pageId);
         assert.throws(() => protocol.validateRelayData('teacher', 'editor', { ...message, type: 'edit:update', update: 'YQ==' }, message.pageId), errorCode('INVALID_RELAY'));
         for (const change of [{ wrap: 'eval' }, { fontWeight: 'url(https://invalid)' }, { fontStyle: 'position:absolute' }, { paddingLeft: -1 },
             { borderLeftWidth: 257 }, { scrollbarWidth: -1 }, { scrollbarHeight: Infinity }, { tabSize: 0 }, { letterSpacing: 2001 },
+            { color: 'var(--private)' }, { color: '#ffffff00' }, { color: 'url(https://invalid)' }, { color: ['#123456'] },
             { transform: 'scale(0)' }, { onerror: 'alert(1)' }]) {
             assert.throws(() => protocol.validateRelayData('student', 'editor', { ...message, textStyle: { ...textStyle, ...change } }, message.pageId), errorCode('INVALID_RELAY'));
         }
