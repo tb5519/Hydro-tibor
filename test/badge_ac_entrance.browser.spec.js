@@ -20,6 +20,7 @@ before(async () => {
         stdin: { resolveDir: ui, contents: `
             export { default as preview } from './pages/badge_edit.page';
             export { default as record } from './pages/record_detail.page';
+            export { createBadgeAcThemePlayer } from './components/badge_ac_effect';
             export { STATUS } from '@hydrooj/common';
         ` },
         bundle: true, write: false, format: 'iife', globalName: 'BadgePages',
@@ -41,6 +42,44 @@ before(async () => {
 after(() => Promise.all(Object.values(browsers).map(browser => browser.close())));
 
 for (const engine of Object.keys(engines)) {
+    it(`${engine} never starts the badge track on ordinary gestures, then plays it once with a new AC`, async t => {
+        const page = await browsers[engine].newPage();
+        t.after(() => page.close());
+        await page.route('https://badge.test/problem', route => route.fulfill({
+            contentType: 'text/html', body: '<button>普通操作</button>',
+        }));
+        await page.goto('https://badge.test/problem');
+        await page.evaluate(() => { window.Hydro = {}; });
+        await page.addScriptTag({ content: program });
+        // A distinct, 200 ms PCM fixture exercises real browser playback
+        // without making the machine running the suite emit a sound.
+        const header = Buffer.from('UklGRnQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YVAAAAA=', 'base64');
+        header.writeUInt32LE(36 + 1600, 4);
+        header.writeUInt32LE(1600, 40);
+        const sound = 'data:audio/wav;base64,' + Buffer.concat([header, Buffer.alloc(1600, 128)]).toString('base64');
+        await page.evaluate((sound) => {
+            const play = HTMLMediaElement.prototype.play;
+            window.started = [];
+            HTMLMediaElement.prototype.play = function () {
+                const event = { badge: this.src === sound, muted: this.muted,
+                    visible: !!document.querySelector('.badge-ac-theme-effect') };
+                started.push(event);
+                return play.call(this).then(() => { event.played = true; }, error => { event.failure = error.name; throw error; });
+            };
+            window.create = () => BadgePages.createBadgeAcThemePlayer({ themeSound: sound });
+            window.player = create();
+        }, sound);
+        await page.getByRole('button').click();
+        await page.keyboard.press('a');
+        await page.waitForFunction(() => started[0]?.played);
+        await page.getByRole('button').click();
+        assert.deepEqual(await page.evaluate(() => started.map(x => x.badge)), [false]);
+        await page.evaluate(() => player.play('first'));
+        assert.deepEqual(await page.evaluate(() => started.filter(x => x.badge)),
+            [{ badge: true, muted: false, visible: true, played: true }]);
+        await page.evaluate(() => { player.dispose(); return create().play('first'); });
+        assert.equal(await page.evaluate(() => started.length), 2, 'old records cannot replay the track');
+    });
     for (const scenario of [
         { entry: 'preview', warm: false },
         { entry: 'record', warm: true },

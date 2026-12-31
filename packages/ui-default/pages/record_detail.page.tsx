@@ -46,7 +46,7 @@ export default new NamedPage('record_detail', async () => {
     if (!NORMAL_STATUS.includes(Number(status) as STATUS) && !isContestPracticeResultReady(practiceRecord)) return;
     if (Number(status) === STATUS.STATUS_ACCEPTED && !badgeEffectPlayed) {
       badgeEffectPlayed = true;
-      acFinished = badgeThemeEffect?.play() || Promise.resolve();
+      acFinished = badgeThemeEffect?.play(String(UiContext.recordId || '')) || Promise.resolve();
     }
     const achievementFinished = UiContext.achievementLive === true && UiContext.achievementRecordId
       ? achievements.afterResult(UiContext.achievementRecordId, acFinished) : acFinished;

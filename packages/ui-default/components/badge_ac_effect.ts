@@ -6,6 +6,24 @@ export interface BadgeAcTheme {
 }
 
 const IMAGE_WAIT_MS = 4000;
+const AUDIO_START_WAIT_MS = 1200;
+// 10 ms of unsigned 8-bit PCM silence. The media itself must be silent:
+// on devices with system-controlled volume, setting volume to zero can be ignored.
+const UNLOCK_SILENCE = 'data:audio/wav;base64,UklGRnQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YVAAAACAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgA==';
+
+// One result may arrive through the editor and then be opened again from a
+// redirect or browser history. Only the first presentation in this tab counts.
+function consumeRecord(recordId: string) {
+  const key = 'hydro:badge-ac:presented';
+  try {
+    const seen = JSON.parse(window.sessionStorage.getItem(key) || '[]');
+    if (Array.isArray(seen)) {
+      if (seen.includes(recordId)) return false;
+      window.sessionStorage.setItem(key, JSON.stringify([...seen.slice(-99), recordId]));
+    }
+  } catch { /* A browser that disables storage still gets the live effect. */ }
+  return true;
+}
 
 /**
  * Warm the exact image used by the celebration, and keep it detached until it
@@ -26,9 +44,7 @@ export function createBadgeAcThemePlayer(theme: BadgeAcTheme | null | undefined)
   let cancelImageWait: (() => void) | null = null;
   let finishEffect: (() => void) | null = null;
   let audio: HTMLAudioElement | null = null;
-  let audioSource = '';
   let audioPrimed = false;
-  let audioPriming = false;
   let audioGeneration = 0;
   let disposed = false;
 
@@ -115,50 +131,42 @@ export function createBadgeAcThemePlayer(theme: BadgeAcTheme | null | undefined)
   const connection = (navigator as any).connection;
   if (!connection?.saveData) void prepareImage();
 
-  function getAudio() {
-    if (!themeSound || disposed) return null;
-    if (!audio || audioSource !== themeSound) {
-      audio?.pause();
-      audioGeneration++;
-      audioPrimed = false;
-      audioPriming = false;
-      audio = new Audio(themeSound);
-      audioSource = themeSound;
-      audio.preload = 'auto';
-      audio.volume = soundVolume;
-      audio.load();
-    }
-    return audio;
+  function stopAudio() {
+    audioGeneration++;
+    audioPrimed = false;
+    if (!audio) return;
+    audio.onended = null;
+    audio.onerror = null;
+    audio.muted = true;
+    audio.pause();
+    audio.removeAttribute('src');
+    audio.load();
+    audio = null;
   }
 
   function primeAudio() {
-    if (disposed) return;
-    const player = getAudio();
-    if (!player || audioPrimed || audioPriming) return;
+    if (disposed || document.hidden || activeEffect || audio || !themeSound || !soundVolume) return;
+    // Keep Safari's gesture permission on the same element, but never give
+    // play() the actual celebration track until its artwork has been mounted.
     const generation = ++audioGeneration;
-    audioPriming = true;
-    const restoreAudio = () => {
+    try {
+      const player = new Audio(UNLOCK_SILENCE);
+      audio = player;
+      player.preload = 'auto';
       player.volume = soundVolume;
-      player.muted = false;
-    };
-    player.muted = false;
-    player.volume = 0;
-    player.play().then(() => {
-      // A delayed prime callback must not pause an already-started effect.
-      if (audio !== player || generation !== audioGeneration) return;
-      player.pause();
-      player.currentTime = 0;
-      restoreAudio();
-      audioPrimed = true;
-      audioPriming = false;
-    }).catch(() => {
-      if (audio !== player || generation !== audioGeneration) return;
-      restoreAudio();
-      audioPriming = false;
-    });
+      const prepare = () => {
+        if (audio !== player || generation !== audioGeneration) return;
+        player.muted = true;
+        player.pause();
+        player.src = themeSound;
+        player.load();
+        audioPrimed = true;
+      };
+      void Promise.resolve(player.play()).then(prepare, prepare);
+    } catch { stopAudio(); }
   }
 
-  if (themeSound) {
+  if (themeSound && soundVolume) {
     document.addEventListener('pointerdown', primeAudio, { capture: true });
     document.addEventListener('keydown', primeAudio, { capture: true });
   }
@@ -190,18 +198,16 @@ export function createBadgeAcThemePlayer(theme: BadgeAcTheme | null | undefined)
       let timeout = 0;
       let exitTimeout = 0;
       let animationFrame = 0;
-      const player = getAudio();
+      let startTimeout = 0;
+      const player = audio;
       const finish = (immediate = false) => {
         if (finished && !immediate) return;
         finished = true;
         window.clearTimeout(timeout);
         window.clearTimeout(exitTimeout);
         window.cancelAnimationFrame(animationFrame);
-        if (player) {
-          player.onended = null;
-          player.onerror = null;
-          player.pause();
-        }
+        window.clearTimeout(startTimeout);
+        stopAudio();
         if (immediate) {
           finishEffect = null;
           effect.remove();
@@ -221,36 +227,49 @@ export function createBadgeAcThemePlayer(theme: BadgeAcTheme | null | undefined)
         if (!finished && !disposed) effect.classList.add('is-visible');
       });
 
+      // A stalled sound must not start much later, or delay the next
+      // achievement. Keep the normal silent visual duration until play starts.
+      timeout = window.setTimeout(() => finish(), 2200);
       if (player) {
-        audioGeneration++;
-        audioPriming = false;
-        player.pause();
-        player.currentTime = 0;
-        player.muted = false;
-        player.volume = soundVolume;
-        audioPrimed = true;
-        player.onended = () => finish();
-        player.onerror = () => finish();
-        timeout = window.setTimeout(() => finish(), 12000);
-        player.play().catch(() => {
-          if (finished) return;
-          window.clearTimeout(timeout);
-          timeout = window.setTimeout(() => finish(), 2200);
-        });
-      } else {
-        timeout = window.setTimeout(() => finish(), 2200);
+        const generation = ++audioGeneration;
+        const failed = () => {
+          if (audio !== player || generation !== audioGeneration) return;
+          window.clearTimeout(startTimeout);
+          stopAudio();
+        };
+        try {
+          player.pause();
+          if (!audioPrimed) player.src = themeSound;
+          player.currentTime = 0;
+          player.volume = soundVolume;
+          player.muted = false;
+          player.onended = () => finish();
+          player.onerror = failed;
+          startTimeout = window.setTimeout(failed, AUDIO_START_WAIT_MS);
+          void Promise.resolve(player.play()).then(() => {
+            if (audio !== player || generation !== audioGeneration) return;
+            window.clearTimeout(startTimeout);
+            window.clearTimeout(timeout);
+            timeout = window.setTimeout(() => finish(), 12000);
+          }, failed);
+        } catch { failed(); }
       }
     });
   }
 
-  function play() {
+  function play(recordId?: string) {
     if (disposed || (!acImage && !themeSound) || activeEffect) return activeEffect || Promise.resolve();
+    if ((recordId && !consumeRecord(recordId)) || document.hidden) return Promise.resolve();
+    const requestedAt = Date.now();
     // Preserve user-gesture audio permission for the badge preview while the
     // detached image is still loading. The real sound starts in display().
     primeAudio();
     const generation = ++playGeneration;
     activeEffect = readyImage().then((image) => {
-      if (generation === playGeneration) return display(image);
+      if (generation !== playGeneration) return undefined;
+      // Background timers can resume long after the image wait budget.
+      if (!document.hidden && Date.now() - requestedAt < IMAGE_WAIT_MS + 1000) return display(image);
+      stopAudio();
       return undefined;
     }).finally(() => {
       activeEffect = null;
@@ -269,36 +288,29 @@ export function createBadgeAcThemePlayer(theme: BadgeAcTheme | null | undefined)
     useLoadedImage = null;
     cancelImage = null;
     window.removeEventListener('pagehide', onPageHide);
-    if (themeSound) {
-      document.removeEventListener('pointerdown', primeAudio, { capture: true });
-      document.removeEventListener('keydown', primeAudio, { capture: true });
-    }
-    audioGeneration++;
-    audioPriming = false;
-    audioPrimed = false;
-    if (audio) {
-      audio.onended = null;
-      audio.onerror = null;
-      audio.pause();
-      audio.removeAttribute('src');
-      audio.load();
-      audio = null;
-      audioSource = '';
-    }
+    document.removeEventListener('visibilitychange', onVisibilityChange);
+    document.removeEventListener('pointerdown', primeAudio, { capture: true });
+    document.removeEventListener('keydown', primeAudio, { capture: true });
+    stopAudio();
   }
-  function onPageHide(event: PageTransitionEvent) {
-    if (!event.persisted) { dispose(); return; }
-    // A restored back/forward-cache page keeps its player, but must not resume
-    // an old celebration or sound after the student has navigated away.
+
+  function cancelPlayback() {
     playGeneration++;
     cancelImageWait?.();
     finishEffect?.();
-    audioGeneration++;
-    audioPriming = false;
-    audioPrimed = false;
-    audio?.pause();
+    stopAudio();
+  }
+
+  function onVisibilityChange() {
+    if (document.hidden) cancelPlayback();
+  }
+
+  function onPageHide(event: PageTransitionEvent) {
+    if (event.persisted) cancelPlayback();
+    else dispose();
   }
   window.addEventListener('pagehide', onPageHide);
+  document.addEventListener('visibilitychange', onVisibilityChange);
 
   return { dispose, play };
 }

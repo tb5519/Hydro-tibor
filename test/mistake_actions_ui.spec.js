@@ -285,6 +285,8 @@ async function promptHarness({ showMistakePrompt = false } = {}) {
         'vj/components/zipDownloader': {},
         'vj/misc/Page': { NamedPage: class { constructor(names, init) { callback = init; } } },
         'vj/utils': { request: { post: async () => ({ mistakeStatus: 'review' }) } },
+        '../common/contest-timer': { CONTEST_RESULT_EVENT: 'hydro:contest-result' },
+        '../components/highlighter/samples': { sampleValue: nothing },
         '../components/achievement_effect': { createAchievementClient: () => ({ afterResult: async () => {} }) },
         '../components/badge_ac_effect': { createBadgeAcThemePlayer: () => ({ play: nothing }) },
         '../components/contest_practice_result': { createContestPracticeFeedback: () => ({ afterResult: async () => {} }) },

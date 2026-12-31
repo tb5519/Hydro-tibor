@@ -3,99 +3,61 @@ const timeFormat = new Intl.DateTimeFormat('zh-CN', {
 });
 
 export function mountLessonCountdown(timestamp: () => number) {
-  const root = document.createElement('aside');
+  const root = document.createElement('span');
   root.className = 'lesson-countdown';
   root.dataset.lessonCountdown = '';
   root.dataset.liveSharePrivate = '';
   root.dataset.liveShareUi = '';
-  root.setAttribute('aria-label', '课表下课倒计时');
+  root.title = '课表下课时间（北京时间）';
 
   const countdown = document.createElement('span');
   countdown.className = 'lesson-countdown__remaining';
   countdown.setAttribute('role', 'timer');
-  const schedule = document.createElement('div');
+  countdown.setAttribute('aria-label', '距离课表下课');
+  const schedule = document.createElement('span');
   schedule.className = 'lesson-countdown__schedule';
-  const label = document.createElement('span');
-  label.textContent = '课表下课';
   const end = document.createElement('time');
-  end.title = '课表下课时间（北京时间）';
-  schedule.append(label, end);
-  const handle = document.createElement('button');
-  handle.type = 'button';
-  handle.className = 'lesson-countdown__drag';
-  handle.textContent = '⠿';
-  handle.setAttribute('aria-label', '拖动倒计时，或按方向键移动');
-  handle.title = '拖动倒计时';
-  root.append(countdown, schedule, handle);
+  schedule.append(end, ' 下课');
+  root.append(countdown, schedule);
 
+  let heading: HTMLElement | undefined;
   let endAt = NaN;
-  let position: { left: number; top: number } | undefined;
-  let drag: { id: number; offsetX: number; offsetY: number } | undefined;
+  let reading: { remaining: string; end: string; urgent: boolean } | undefined;
   function tick() {
-    if (!Number.isFinite(endAt)) return;
-    const remaining = Math.max(0, Math.ceil((endAt - timestamp()) / 1000));
-    const text = `${String(Math.floor(remaining / 60)).padStart(2, '0')}:${String(remaining % 60).padStart(2, '0')}`;
-    if (countdown.textContent !== text) countdown.textContent = text;
-    root.classList.toggle('is-urgent', remaining <= 300);
+    if (!Number.isFinite(endAt)) return undefined;
+    const seconds = Math.max(0, Math.ceil((endAt - timestamp()) / 1000));
+    const text = `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
+    if (reading?.remaining !== text) {
+      reading = { remaining: text, end: end.textContent || '', urgent: seconds <= 300 };
+      countdown.textContent = text;
+      root.classList.toggle('is-long', text.length > 5);
+      root.classList.toggle('is-urgent', reading.urgent);
+    }
+    return reading;
   }
-  function move(left: number, top: number) {
-    const margin = 8;
-    const { width, height } = root.getBoundingClientRect();
-    position = {
-      left: Math.max(margin, Math.min(left, window.innerWidth - width - margin)),
-      top: Math.max(margin, Math.min(top, window.innerHeight - height - margin)),
-    };
-    root.style.left = `${position.left}px`;
-    root.style.top = `${position.top}px`;
+  function render() {
+    if (!heading) return;
+    heading.hidden = !!reading;
+    if (!reading) root.remove();
+    else if (!root.parentNode) heading.after(root);
   }
-  function fit() {
-    if (position && root.isConnected) move(position.left, position.top);
-  }
-  function stopDrag() {
-    drag = undefined;
-    root.classList.remove('is-dragging');
-  }
-  root.addEventListener('pointerdown', (event) => {
-    if (event.button !== 0 || drag) return;
-    const bounds = root.getBoundingClientRect();
-    drag = { id: event.pointerId, offsetX: event.clientX - bounds.left, offsetY: event.clientY - bounds.top };
-    root.classList.add('is-dragging');
-    root.setPointerCapture(event.pointerId);
-  });
-  root.addEventListener('pointermove', (event) => {
-    if (drag?.id === event.pointerId) move(event.clientX - drag.offsetX, event.clientY - drag.offsetY);
-  });
-  root.addEventListener('lostpointercapture', stopDrag);
-  handle.addEventListener('keydown', (event) => {
-    const offsets: Record<string, [number, number]> = {
-      ArrowLeft: [-16, 0], ArrowRight: [16, 0], ArrowUp: [0, -16], ArrowDown: [0, 16],
-    };
-    const offset = offsets[event.key];
-    if (!offset) return;
-    event.preventDefault();
-    const { left, top } = root.getBoundingClientRect();
-    move(left + offset[0], top + offset[1]);
-  });
-  window.addEventListener('resize', fit);
-
-  return {
-    setEnd(value?: string) {
-      const next = typeof value === 'string' ? Date.parse(value) : NaN;
-      if (!Number.isFinite(next)) {
-        endAt = NaN;
-        stopDrag();
-        root.remove();
-        return;
-      }
-      if (next !== endAt) {
-        endAt = next;
+  function setEnd(value?: string) {
+    const next = typeof value === 'string' ? Date.parse(value) : NaN;
+    if (!Object.is(next, endAt)) {
+      endAt = next;
+      reading = undefined;
+      if (Number.isFinite(next)) {
         end.dateTime = new Date(next).toISOString();
         end.textContent = timeFormat.format(next);
       }
-      tick();
-      if (!root.isConnected) { document.body.append(root); fit(); }
-    },
+    }
+    tick();
+    render();
+  }
+  return {
+    attach(title: HTMLElement) { heading = title; render(); },
+    setEnd,
     tick,
-    dispose() { window.removeEventListener('resize', fit); root.remove(); },
+    dispose() { setEnd(); heading = undefined; },
   };
 }

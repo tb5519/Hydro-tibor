@@ -96,8 +96,11 @@ export async function authorize(uid: number, domainId: string, id: unknown, now 
     return room;
 }
 
-function scheduledEndForTeacher(room: Lesson, viewerUid?: number) {
-    if (room.status === 'active' && viewerUid === room.teacherUid && room.scheduledEndAt) {
+function scheduledEndForParticipant(room: Lesson, presence: { teacherJoined: boolean; studentJoined: boolean }, viewerUid?: number) {
+    // Invitation snapshots precede the learner's consent to enter the class.
+    const joined = (viewerUid === room.teacherUid && presence.teacherJoined)
+        || (viewerUid === room.studentUid && presence.studentJoined);
+    if (room.status === 'active' && joined && room.scheduledEndAt) {
         return { scheduledEndAt: room.scheduledEndAt.toISOString() };
     }
     return {};
@@ -106,11 +109,14 @@ function scheduledEndForTeacher(room: Lesson, viewerUid?: number) {
 export async function snapshot(room: Lesson, now = Date.now(), viewerUid?: number) {
     const joined = room.status === 'ended' || room.status === 'cancelled' ? []
         : await members.find({ lessonId: room._id, expiresAt: { $gt: new Date(now) } }).toArray();
+    const presence = {
+        teacherJoined: joined.some((item) => item._id === room.teacherUid),
+        studentJoined: joined.some((item) => item._id === room.studentUid),
+    };
     return { _id: room._id, domainId: room.domainId, workspaceId: room.workspaceId,
         teacherUid: room.teacherUid, studentUid: room.studentUid, teacherName: room.teacherName, studentName: room.studentName,
         title: room.title, startAt: room.startAt.toISOString(), endAt: room.endAt.toISOString(), status: room.status,
-        teacherJoined: joined.some((item) => item._id === room.teacherUid), studentJoined: joined.some((item) => item._id === room.studentUid),
-        ...scheduledEndForTeacher(room, viewerUid) };
+        ...presence, ...scheduledEndForParticipant(room, presence, viewerUid) };
 }
 
 export async function list(uid: number, domainId: string, now = Date.now()) {
@@ -209,7 +215,7 @@ function normalizedCreate(value: any, now: number) {
 export async function notify(room: Lesson, emit: Emit, now = Date.now()) {
     const lesson = await snapshot(room, now);
     for (const uid of room.participantUids) {
-        emit({ uid, lessonId: room._id, message: { type: 'lesson', lesson: { ...lesson, ...scheduledEndForTeacher(room, uid) } } });
+        emit({ uid, lessonId: room._id, message: { type: 'lesson', lesson: { ...lesson, ...scheduledEndForParticipant(room, lesson, uid) } } });
     }
 }
 

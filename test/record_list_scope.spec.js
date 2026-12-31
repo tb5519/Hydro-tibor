@@ -32,7 +32,7 @@ const builtin = { PERM, PRIV, STATUS };
 const contestAccess = loadSource('lib/contest_access.ts', {
     '../model/builtin': builtin,
     './student_level': loadSource('lib/student_level.ts', {}),
-});
+}, { Date });
 const scope = loadSource('lib/record_list_scope.ts', { '../model/builtin': builtin });
 const navigation = loadSource('lib/ui.ts', {
     '../model/builtin': builtin, './record_list_scope': scope,
@@ -84,11 +84,13 @@ function cursor(rows) {
         sort() { return this; }, project() { return this; },
         skip(count) { rows = rows.slice(count); return this; },
         limit(count) { rows = rows.slice(0, count); return this; },
+        async hasNext() { return rows.length > 0; },
         async toArray() { return rows.map((row) => ({ ...row })); },
     };
 }
-const tdoc = { docId: contestId, domainId: 'A', pids: [1], rule: 'acm', owner: 14 };
+const tdoc = { docId: contestId, domainId: 'A', pids: [1], rule: 'acm', owner: 14, beginAt: new Date(0) };
 const recordModel = {
+    collHistory: { find: () => cursor([]) },
     RECORD_PRETEST: pretestId, RECORD_GENERATE: generateId, PROJECTION_LIST: ['uid', '_id'],
     getMulti(domainId, query) {
         calls.push(['records', domainId, query]);
@@ -111,6 +113,7 @@ const userModel = {
     async getList(domainId, uids) { return Object.fromEntries(uids.map((uid) => [uid, { _id: uid }])); },
 };
 const problemModel = {
+    async getStatus() { return null; },
     PROJECTION_LIST: [], PROJECTION_CONTEST_LIST: [], default: {},
     async get(domainId, pid) { return { docId: +pid, domainId, pid, objectiveKind: objectiveSourceIds.includes(+pid) ? 'single' : undefined }; },
     getMulti() { return cursor(objectiveSourceIds.map((docId) => ({ docId }))); },
@@ -139,7 +142,7 @@ const handlers = loadSource('handler/record.ts', {
         PretestRejudgeFailedError: Error, ProblemConfigError: Error, ProblemNotFoundError: Error,
         RecordNotFoundError: Error, UserNotFoundError: Error,
     },
-    '../lib/badge_ac_theme': {}, '../lib/record_list_scope': scope,
+    '../lib/badge_ac_theme': { getActiveBadgeAcTheme: async () => null }, '../lib/record_list_scope': scope,
     '../lib/record_testcase_data': { loadRecordTestcaseData: async () => null },
     '../lib/contest_access': contestAccess,
     '../lib/contest_practice': loadSource('lib/contest_practice.ts', {}),
@@ -195,6 +198,20 @@ beforeEach(() => {
     const row = (uid, extra = {}) => ({ _id: new ObjectId(), uid, pid: 1, status: 1, lang: 'py', domainId: 'A', ...extra });
     fixtures = [row(12), row(13), row(14), row(12, { domainId: 'B' }),
         row(12, { contest: pretestId }), row(13, { contest: pretestId }), row(12, { contest: generateId })];
+});
+
+it('only offers a new AC celebration for a recent, formal self submission', async () => {
+    fixtures = [];
+    const old = ObjectId.createFromTime(Math.floor(Date.now() / 1000) - 31 * 60);
+    for (const { rid = new ObjectId(), contest, rev, expected } of [
+        { expected: true }, { rid: old, expected: false }, { rev: new ObjectId(), expected: false },
+        { contest: pretestId, expected: false }, { contest: generateId, expected: false },
+    ]) {
+        const rdoc = { _id: rid, uid: 12, pid: 1, status: 1, domainId: 'A', contest };
+        const instance = setup(new handlers.RecordDetailHandler(), account(), { rdoc, url: () => '' });
+        await instance.get('A', rid, false, rev);
+        assert.equal(instance.response.body.badgeAcFirstEligible, expected);
+    }
 });
 
 describe('record list manager capability and navigation', () => {

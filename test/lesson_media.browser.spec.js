@@ -14,6 +14,8 @@ const executablePath = [process.env.HERO_CHROMIUM_PATH, chromium.executablePath(
     .find((item) => item && fs.existsSync(item));
 const script = esbuild.buildSync({ entryPoints: [path.join(root, 'packages/ui-default/components/lesson/media.ts')],
     bundle: true, write: false, format: 'iife', globalName: 'LessonMedia' }).outputFiles[0].text;
+const clockScript = esbuild.buildSync({ entryPoints: [path.join(root, 'packages/ui-default/components/lesson/countdown.ts')],
+    bundle: true, write: false, format: 'iife', globalName: 'LessonClock' }).outputFiles[0].text;
 const css = stylus.render(fs.readFileSync(path.join(root, 'packages/ui-default/components/lesson/media.styl'), 'utf8'));
 let browser;
 before(async () => {
@@ -46,7 +48,11 @@ ${options.fakeScreen ? `Object.defineProperty(navigator.mediaDevices,'getDisplay
  const settings=screenTrack.getSettings.bind(screenTrack);screenTrack.getSettings=()=>({...settings(),displaySurface:'monitor'});
  return Promise.resolve(stream);
 }});` : ''}
-window.sent=[];window.left=0;window.leaveApproved=true;window.media=LessonMedia.mountLessonMedia({uid:${options.uid || 2}},{send(message){sent.push(message);return true},onLeave(){left++;if(window.leaveApproved)media.stop()}});
+${options.clock ? `${clockScript}
+window.clockNow=Date.parse('2026-11-15T10:00:00+08:00');
+window.clock=LessonClock.mountLessonCountdown(()=>clockNow);
+clock.setEnd('2026-11-15T12:00:00+08:00');` : ''}
+window.sent=[];window.left=0;window.leaveApproved=true;window.media=LessonMedia.mountLessonMedia({uid:${options.uid || 2}},{countdown:window.clock,send(message){sent.push(message);return true},onLeave(){left++;if(window.leaveApproved)media.stop()}});
 window.room={_id:'camera-lesson',teacherUid:2,studentUid:5,teacherName:'唐老师',studentName:'橙子'};
 document.querySelector('#join').onclick=()=>{const desktop=media.prepareDesktop();window.joined=(async()=>{await new Promise(resolve=>setTimeout(resolve,100));await media.start(room,desktop);media.setConnected(true);media.receive({type:'peer',online:true})})()};
 </script></body></html>` }));
@@ -657,13 +663,49 @@ it('a learner authorizes a synthetic whole-screen stream from PiP and ending cla
     assert.deepEqual(errors, []);
 });
 
+it('updates a three-digit clock in desktop PiP and restores the same header on return', async t => {
+    const { page, errors } = await fixture(t, { clock: true });
+    if (!await page.evaluate(() => !!window.documentPictureInPicture?.requestWindow)) {
+        t.skip('Document PiP unavailable'); return;
+    }
+    await page.locator('#join').click();
+    await page.waitForFunction(() => !!documentPictureInPicture.window?.document.querySelector('[data-lesson-countdown]'));
+    const info = await page.evaluate(() => {
+        const doc = documentPictureInPicture.window.document;
+        const header = doc.querySelector('.lesson-media__header');
+        window.clockNow += 115 * 60000;
+        return [header.querySelector('[role=timer]').textContent, header.querySelector('time').textContent,
+            header.scrollWidth <= header.clientWidth, header.offsetHeight <= 32];
+    });
+    assert.deepEqual(info, ['120:00', '12:00', true, true]);
+    await page.waitForFunction(() => documentPictureInPicture.window.document.querySelector('.is-urgent [role=timer]')?.textContent === '05:00');
+    await page.evaluate(() => documentPictureInPicture.window.close());
+    await page.locator('.lesson-media__header .is-urgent').waitFor();
+    await page.evaluate(() => clock.setEnd(new Date(clockNow + 1440 * 60000).toISOString()));
+    for (const width of [220, 195, 180, 165]) {
+        const fits = await page.locator('[data-lesson-media]').evaluate((node, pixels) => {
+            node.style.width = pixels + 'px';
+            const header = node.querySelector('.lesson-media__header');
+            return header.scrollWidth <= header.clientWidth && header.querySelector('[role=timer]').textContent === '1440:00'
+                && header.querySelector('time').offsetWidth > 0 && header.querySelector('.lesson-media__peer').offsetWidth > 0;
+        }, width);
+        assert(fits, 'timetable and connection status should fit at ' + width);
+    }
+    await page.evaluate(() => clock.setEnd());
+    await page.locator('.lesson-media__header strong').waitFor();
+    assert.equal(await page.locator('[data-lesson-countdown]').count(), 0);
+    assert.deepEqual(errors, []);
+});
+
 it('a learner sees a request in video-only PiP and can answer it above the active classroom page', async t => {
-    const { page, errors } = await fixture(t, { uid: 5, noDocumentPip: true, fakeScreen: true });
+    const { page, errors } = await fixture(t, { uid: 5, noDocumentPip: true, fakeScreen: true, clock: true });
     await page.evaluate(() => {
         const original = CanvasRenderingContext2D.prototype.fillText;
         window.promptFrames = 0;
         CanvasRenderingContext2D.prototype.fillText = function (text, ...args) {
             if (text === '老师请求查看你的屏幕') window.promptFrames++;
+            if (text === '120:00') window.clockInset = this.canvas.height - args[1];
+            if (text === '12:00 下课') window.endInset = this.canvas.height - args[1];
             return original.call(this, text, ...args);
         };
     });
@@ -672,6 +714,7 @@ it('a learner sees a request in video-only PiP and can answer it above the activ
     assert.equal(await page.evaluate(() => promptFrames), 0);
     await page.evaluate(() => media.receive({ type: 'screen-view', lessonId: room._id, uid: 2, streamId: 'teacher', watching: true }));
     await page.waitForFunction(() => promptFrames > 0);
+    assert.deepEqual(await page.evaluate(() => [clockInset, endInset]), [10, 11]);
     assert.equal(await page.evaluate(() => screenRequests.length), 0);
     await page.locator('[data-lesson-screen-consent]:modal [data-lesson-screen-decline]').click();
     assert.equal(await page.locator('[data-lesson-screen-consent]:modal').count(), 0);

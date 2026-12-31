@@ -715,51 +715,66 @@ it('notifications fetch the latest invitation after first subscription and remov
     assert.deepEqual(errors, []);
 });
 
-it('a resumed teacher can move the private clock and see the Beijing timetable end independent of classroom duration', async t => {
-    const room = lesson({ status: 'active', startAt: new Date(now - 36 * 60000).toISOString(),
-        scheduledEndAt: new Date(now + 6 * 60000).toISOString() });
-    const { page, errors } = await fixture(t, { lessons: [room], resumeLessonId: room._id });
-    const clock = page.locator('[data-lesson-countdown]');
-    await clock.waitFor({ state: 'visible' });
-    const remaining = clock.getByRole('timer');
-    assert.equal(await remaining.textContent(), '06:00');
-    assert.equal(await clock.locator('time').textContent(), '10:06');
-    assert.equal(await clock.getAttribute('data-live-share-private'), '');
-    assert.equal(await clock.evaluate(element => element.classList.contains('is-urgent')), false);
+for (const student of [false, true]) {
+    it(`shows the timetable countdown in the ${student ? 'learner' : 'teacher'} camera header, independent of lesson duration`, async t => {
+        const room = lesson({ status: 'active', teacherJoined: true, startAt: new Date(now - 36 * 60000).toISOString(),
+            scheduledEndAt: new Date(now + 6 * 60000).toISOString() });
+        const { page, errors } = await fixture(t, { student, realMedia: true, lessons: [room], peerOnline: true,
+            resumeLessonId: student ? null : room._id });
+        if (student) {
+            const join = page.locator('[data-lesson-reminder-join]');
+            await join.waitFor();
+            assert.equal(await page.locator('[data-lesson-countdown]').count(), 0);
+            await join.click();
+        }
+        const panel = page.locator('[data-lesson-media]');
+        const header = panel.locator('.lesson-media__header');
+        const clock = header.locator('[data-lesson-countdown]');
+        await clock.waitFor();
+        const remaining = clock.getByRole('timer');
+        assert.equal(await remaining.textContent(), '06:00');
+        assert.equal(await clock.locator('time').textContent(), '10:06');
+        assert.equal(await clock.getAttribute('data-live-share-private'), '');
+        assert.equal(await clock.evaluate(element => element.classList.contains('is-urgent')), false);
+        assert.equal(await page.locator('[data-lesson-countdown]').count(), 1);
+        await header.getByText('双方已连接').waitFor();
+        assert(await header.evaluate(node => node.scrollWidth <= node.clientWidth && node.offsetHeight <= 32));
+        assert.equal(await header.locator('strong').isVisible(), false);
 
-    const before = await clock.boundingBox();
-    await page.mouse.move(before.x + 12, before.y + 12);
-    await page.mouse.down();
-    await page.mouse.move(before.x + 210, before.y + 110);
-    await page.mouse.up();
-    const moved = await clock.boundingBox();
-    assert(moved.x > before.x + 185 && moved.y > before.y + 85);
-    await clock.getByRole('button', { name: /移动/ }).press('ArrowRight');
-    assert.equal((await clock.boundingBox()).x, moved.x + 16);
+        const before = await panel.boundingBox();
+        const grip = await clock.boundingBox();
+        await page.mouse.move(grip.x + 12, grip.y + 12);
+        await page.mouse.down();
+        await page.mouse.move(grip.x - 180, grip.y - 95);
+        await page.mouse.up();
+        const moved = await panel.boundingBox();
+        assert(moved.x < before.x - 170 && moved.y < before.y - 85);
+        await header.press('Alt+ArrowRight');
+        assert.equal((await panel.boundingBox()).x, moved.x + 20);
 
-    await page.evaluate(() => { fakeNow += 60000; });
-    await page.waitForFunction(() => document.querySelector('[data-lesson-countdown]').classList.contains('is-urgent'));
-    assert.equal(await remaining.textContent(), '05:00');
-    assert.equal(await remaining.evaluate(element => getComputedStyle(element).color), 'rgb(180, 35, 50)');
-    await page.evaluate(() => { fakeNow += 6 * 60000; });
-    await page.waitForFunction(() => document.querySelector('[role="timer"]').textContent === '00:00');
-    assert.equal(await clock.locator('time').textContent(), '10:06');
-    assert.equal(await page.evaluate(() => mediaStops), 0);
-    await page.evaluate(() => {
-        rows[0].status = 'ended';
-        connections.at(-1).deliver({ type: 'ended', lessonId: rows[0]._id });
+        await page.evaluate(() => { fakeNow += 60000; });
+        await page.waitForFunction(() => document.querySelector('[data-lesson-countdown]').classList.contains('is-urgent'));
+        assert.equal(await remaining.textContent(), '05:00');
+        assert.equal(await remaining.evaluate(element => getComputedStyle(element).color), 'rgb(255, 133, 140)');
+        await page.evaluate(() => { fakeNow += 6 * 60000; });
+        await page.waitForFunction(() => document.querySelector('[role="timer"]').textContent === '00:00');
+        assert.equal(await clock.locator('time').textContent(), '10:06');
+        assert(await panel.isVisible());
+        await page.evaluate(() => {
+            rows[0].status = 'ended';
+            connections.at(-1).deliver({ type: 'ended', lessonId: rows[0]._id });
+        });
+        await clock.waitFor({ state: 'detached' });
+        assert.deepEqual(errors, []);
     });
-    await clock.waitFor({ state: 'detached' });
-    assert.deepEqual(errors, []);
-});
+}
 
-it('the clock is absent for students and active lessons with only a duration', async t => {
+it('keeps the original camera heading for both people when the lesson only has a duration', async t => {
     for (const student of [true, false]) {
-        const room = lesson({ status: 'active', startAt: new Date(now - 60000).toISOString(),
-            ...(student && { scheduledEndAt: new Date(now + 10 * 60000).toISOString() }) });
-        const { page, errors } = await fixture(t, { student, lessons: [room], resumeLessonId: room._id });
+        const room = lesson({ status: 'active', teacherJoined: true, startAt: new Date(now - 60000).toISOString() });
+        const { page, errors } = await fixture(t, { student, realMedia: true, lessons: [room], resumeLessonId: room._id });
         if (student) await page.locator('.lesson-reminder').getByRole('button', { name: '上课', exact: true }).click();
-        await page.waitForFunction(() => mediaStarts === 1);
+        await page.locator('.lesson-media__header strong').waitFor();
         assert.equal(await page.locator('[data-lesson-countdown]').count(), 0);
         assert.deepEqual(errors, []);
     }

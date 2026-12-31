@@ -392,9 +392,12 @@ export class RecordDetailHandler extends ContestDetailBaseHandler {
             this.user, rdoc.domainId, rdoc.pid, rdoc.testCases,
         );
         if (testcaseData !== null) this.response.addHeader('Cache-Control', 'private, no-store');
-        const badgeAcFirstEligible = rdoc.uid === this.user._id
-            ? !(await hasAcceptedFormalRecordBefore(rdoc))
-            : false;
+        // A saved submission-result URL still carries badgeAcEffect=1. Do
+        // not celebrate historical results, self-tests or generated cases.
+        const resultAge = Date.now() - rid.getTimestamp().getTime();
+        const badgeAcFirstEligible = rdoc.uid === this.user._id && !rev && !isPretestRecord
+            && !rdoc.contest?.equals(record.RECORD_GENERATE) && resultAge >= 0 && resultAge < 30 * 60_000
+            && !(await hasAcceptedFormalRecordBefore(rdoc));
         this.response.template = 'record_detail.html';
         this.response.body = {
             udoc,

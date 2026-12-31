@@ -167,6 +167,39 @@ describe('lesson memory fixture semantics', () => {
 
 describe('lesson bookings and consent with in-memory storage fixture', () => {
     before(setupDatabase);
+    it('shares the same timetable deadline with joined peers on every transport, never with invitees or outsiders', async () => {
+        const now = Date.now();
+        const deadline = new Date(now + 55 * 60_000);
+        const events = [];
+        const emit = event => events.push(event);
+        const latest = uid => events.filter(e => e.uid === uid && e.message.type === 'lesson').at(-1).message.lesson;
+        const room = await model.create(2, 'class-a', { studentUid: 10, tabId: tab(2), durationMinutes: 130 }, emit,
+            now, { workspaceId: 'a', scheduledEndAt: deadline });
+        const end = deadline.toISOString();
+        assert.notEqual(room.endAt, end);
+        assert.equal(room.scheduledEndAt, end);
+        assert.equal(latest(2).scheduledEndAt, end);
+        assert.equal(latest(10).scheduledEndAt, undefined);
+        assert.equal((await model.inbox(10))[0].scheduledEndAt, undefined);
+        const joined = await model.join(10, 'class-a', room._id, tab(10), emit);
+        assert.equal(joined.scheduledEndAt, end);
+        for (const uid of [2, 10]) {
+            assert.equal(latest(uid).scheduledEndAt, end);
+            assert.equal((await model.list(uid, 'class-a')).lessons[0].scheduledEndAt, end);
+            assert.equal((await model.inbox(uid))[0].scheduledEndAt, end);
+            const peer = connection(uid);
+            await connect(peer, uid, room._id);
+            assert.equal(peer.sent.find(m => m.type === 'ready').lesson.scheduledEndAt, end);
+        }
+        const stored = await model.rooms.findOne({ _id: room._id });
+        for (const outsider of [undefined, 3, 11]) assert.equal((await model.snapshot(stored, now, outsider)).scheduledEndAt, undefined);
+        for (const status of ['scheduled', 'cancelled', 'ended']) {
+            assert.equal((await model.snapshot({ ...stored, status }, now, 10)).scheduledEndAt, undefined);
+        }
+        assert.equal((await model.leave(10, 'class-a', room._id, tab(10), emit)).scheduledEndAt, undefined);
+        assert.equal(latest(10).scheduledEndAt, undefined);
+        assert.equal(latest(2).scheduledEndAt, end);
+    });
     it('books an offline learner without joining either participant or creating media records', async () => {
         const lesson = await model.create(2, 'class-a', scheduled(), quiet);
         assert.equal(lesson.status, 'scheduled'); assert.equal(lesson.teacherJoined, false); assert.equal(lesson.studentJoined, false);

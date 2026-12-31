@@ -228,6 +228,7 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
   header.after(lessonBar);
   document.body.append(dialog, reminder, invitationNotice, toast);
   const media = (options.mediaFactory || mountLessonMedia)(config, {
+    countdown,
     negotiateTransport: true,
     send, canSendCamera: () => !!socket && socketReady && socket.readyState === 1 && socket.bufferedAmount <= 8 * 1024,
     canSendScreen: () => !!socket && socketReady && socket.readyState === 1 && socket.bufferedAmount <= 4 * 1024,
@@ -612,8 +613,8 @@ export function installLesson(config: LessonConfig, options: LessonOptions = {})
   }
   function renderActive(message?: string) {
     lessonBar.hidden = !active;
-    countdown.setEnd(active?.status === 'active' && active.teacherUid === config.uid && active.teacherJoined
-      ? active.scheduledEndAt : undefined);
+    const joined = active?.teacherUid === config.uid ? active.teacherJoined : active?.studentUid === config.uid && active.studentJoined;
+    countdown.setEnd(active?.status === 'active' && joined ? active.scheduledEndAt : undefined);
     if (!active) return;
     lessonBarName.textContent = active.title || '一对一课堂';
     end.hidden = active.teacherUid !== config.uid;

@@ -34,8 +34,13 @@ function fixture(options = {}) {
     }
     class Audio extends Element {
         constructor(src) { super('audio'); this.src = src; this.calls = []; this.pauseCalls = 0; sounds.push(this); }
+        set src(value) { this._src = value; }
+        get src() { return this._src; }
+        set volume(value) { if (!options.readonlyVolume) this._volume = value; }
+        get volume() { return this._volume ?? 1; }
         load() {}
-        play() { this.calls.push({ volume: this.volume, visibleEffects: document.body.children.length });
+        play() { this.calls.push({ src: this.src, volume: this.volume, muted: !!this.muted, visibleEffects: document.body.children.length });
+            if (options.delayedSound && this.src === theme.themeSound) return options.delayedSound.promise;
             if (options.delayedPrime && this.calls.length === 1) return options.delayedPrime.promise;
             return options.audioBlocked ? Promise.reject(Error('autoplay blocked')) : Promise.resolve(); }
         pause() { this.pauseCalls++; }
@@ -45,14 +50,16 @@ function fixture(options = {}) {
         removeEventListener(name, fn) { listeners.get(name)?.delete(fn); },
     };
     const document = { ...events, body: new Element('body'), createElement: (tag) => new Element(tag) };
+    const entries = new Map();
     const window = { ...events,
+        sessionStorage: { getItem: key => entries.get(key), setItem: (key, value) => entries.set(key, value) },
         setTimeout(fn, delay) { timers.set(++nextId, { fn, delay }); return nextId; },
         clearTimeout(id) { timers.delete(id); }, requestAnimationFrame: (fn) => window.setTimeout(fn, 16),
         cancelAnimationFrame: (id) => timers.delete(id),
     };
     const module = { exports: {} };
     vm.runInNewContext(compiled, { module, exports: module.exports, document, window, Image, Audio,
-        navigator: { connection: { saveData: !!options.saveData } } });
+        Date: { now: () => options.now?.() ?? Date.now() }, navigator: { connection: { saveData: !!options.saveData } } });
     const create = module.exports.createBadgeAcThemePlayer;
     return { create, images, sounds, timers, document, listeners,
         fire(name, event = { persisted: false }) { for (const fn of [...(listeners.get(name) || [])]) fn(event); },
@@ -60,18 +67,96 @@ function fixture(options = {}) {
     };
 }
 const theme = { acImage: '/d/Python/badge/7/ac-image?v=version-1', name: '勇者', themeSound: '/sound?v=1' };
-it('uses the selected badge volume for both audio priming restoration and actual AC playback, including silent effects', async () => {
+it('uses the selected badge volume at AC and never starts an audio element for silent effects', async () => {
     for (const [value, expected] of [[0, 0], [65, 0.65], [100, 1], [undefined, 0.25], [-1, 0.25], [101, 0.25], ['70', 0.25]]) {
         const f = fixture();
         const player = f.create({ ...theme, themeSoundVolume: value });
         f.fire('pointerdown'); await settle();
-        assert.equal(f.sounds[0].volume, expected);
+        if (!expected) assert.equal(f.sounds.length, 0);
         const playback = player.play();
         f.images[0].load(); f.images[0].decoded.resolve(); await settle();
-        assert.equal(f.sounds[0].calls.at(-1).volume, expected);
+        if (expected) assert.equal(f.sounds[0].calls.at(-1).volume, expected);
+        else assert.equal(f.sounds.length, 0);
         assert.equal(f.document.body.children.length, 1, 'mute keeps the visual effect');
         player.dispose(); await playback;
     }
+});
+it('a gesture only plays silent PCM, even if Safari ignores volume changes or delays the unlock promise', async () => {
+    const prime = deferred();
+    const f = fixture({ readonlyVolume: true, delayedPrime: prime, cached: true });
+    const player = f.create(theme);
+    f.fire('pointerdown'); f.fire('keydown'); await settle();
+    const audio = f.sounds[0];
+    assert.equal(audio.calls.length, 1);
+    assert.equal(audio.calls[0].volume, 1);
+    assert.match(audio.calls[0].src, /^data:audio\/wav;base64,/);
+    const wav = Buffer.from(audio.calls[0].src.split(',')[1], 'base64');
+    assert.equal(wav.readUInt16LE(34), 8);
+    assert.equal(wav.readUInt32LE(40), wav.length - 44);
+    assert.ok(wav.subarray(44).every(sample => sample === 128), 'all unsigned samples are digital silence');
+    prime.resolve(); await settle();
+    assert.equal(audio.muted, true);
+    assert.equal(audio.src, theme.themeSound);
+    f.fire('pointerdown'); f.fire('keydown'); await settle();
+    assert.equal(audio.calls.length, 1, 'a later gesture cannot start the prepared track');
+    f.images[0].decoded.resolve(); const result = player.play('first'); await settle();
+    assert.deepEqual(audio.calls[1], { src: theme.themeSound, volume: 1, muted: false, visibleEffects: 1 });
+    player.dispose(); await result;
+});
+it('discards a delayed real sound, without waiting 12 seconds or resuming its source later', async () => {
+    const delayedSound = deferred();
+    const f = fixture({ delayedSound, cached: true });
+    const player = f.create(theme);
+    f.images[0].decoded.resolve(); const result = player.play('slow'); await settle();
+    const audio = f.sounds[0];
+    assert.equal(audio.calls.at(-1).src, theme.themeSound);
+    f.run(1200); await settle();
+    assert.equal(audio.muted, true);
+    assert.equal(audio.src, '');
+    delayedSound.resolve(); await settle();
+    assert.equal(audio.muted, true);
+    f.run(2200); f.run(340); await result;
+    assert.equal(f.timers.size, 0);
+    player.dispose();
+});
+it('never replays a consumed result after a reload, while different results and previews still work', async () => {
+    const f = fixture({ noDecode: true, cached: true });
+    for (const [id, expected] of [['first', 1], ['first', 0], ['second', 1], [undefined, 1], [undefined, 1]]) {
+        const player = f.create(theme);
+        const result = player.play(id); await settle();
+        assert.equal(f.document.body.children.length, expected);
+        player.dispose(); await result;
+    }
+});
+it('hiding the tab cancels both pending and visible effects, and consumes hidden results', async () => {
+    for (const started of [true, false]) {
+        const f = fixture({ cached: true });
+        const player = f.create(theme);
+        const first = player.play('started');
+        if (started) f.images[0].decoded.resolve();
+        await settle();
+        assert.equal(f.document.body.children.length, Number(started));
+        f.document.hidden = true; f.fire('visibilitychange'); await first;
+        f.images[0].decoded.resolve(); await player.play('hidden'); await settle();
+        assert.equal(f.sounds[0].muted, true);
+        assert.equal(f.sounds[0].src, '');
+        assert.equal(f.document.body.children.length, 0);
+        f.document.hidden = false; f.fire('visibilitychange');
+        await player.play('hidden'); await settle();
+        assert.equal(f.document.body.children.length, 0);
+        assert.equal(f.timers.size, 0);
+        player.dispose();
+    }
+});
+it('does not revive an AC after the browser suspended the image wait timer', async () => {
+    let now = 1000;
+    const f = fixture({ cached: true, now: () => now });
+    const player = f.create(theme);
+    const result = player.play('old');
+    now += 60_000; f.images[0].decoded.resolve(); await result;
+    assert.equal(f.document.body.children.length, 0);
+    assert.equal(f.sounds[0].calls.filter(call => call.src === theme.themeSound).length, 0);
+    player.dispose();
 });
 it('keeps the full-resolution original through preparation, decoding and display without a thumbnail or canvas substitute', async () => {
     const f = fixture(); const player = f.create(theme);
@@ -133,7 +218,7 @@ it('prepares the exact image immediately and waits for full decode before attach
     const image = f.images[0]; assert.equal(image.src, theme.acImage);
     const playback = player.play(); assert.strictEqual(player.play(), playback, 'one effect for overlapping result messages');
     await settle(); assert.equal(f.document.body.children.length, 0);
-    assert.equal(f.sounds[0].calls.filter((call) => call.volume > 0).length, 0);
+    assert.equal(f.sounds[0].calls.filter((call) => call.src === theme.themeSound).length, 0);
     image.load(); await settle();
     assert.equal(image.decodeCalls, 1);
     assert.equal(f.document.body.children.length, 0, 'load alone cannot expose partially decoded pixels');
@@ -141,7 +226,7 @@ it('prepares the exact image immediately and waits for full decode before attach
     const frame = f.document.body.children[0].children[0];
     assert.strictEqual(frame.children[1], image, 'the decoded image is inserted without a second image request');
     assert.equal(f.images.length, 1);
-    assert.deepEqual(f.sounds[0].calls.filter((call) => call.volume > 0), [{ volume: 0.25, visibleEffects: 1 }]);
+    assert.deepEqual(f.sounds[0].calls.filter((call) => call.src === theme.themeSound), [{ src: theme.themeSound, volume: 0.25, muted: false, visibleEffects: 1 }]);
     f.run(16); assert.equal(f.document.body.children[0].classes.has('is-visible'), true);
     f.sounds[0].onended(); f.run(340); await playback;
     assert.equal(f.document.body.children.length, 0); player.dispose();
@@ -175,13 +260,13 @@ it('uses a successfully loaded image when decode rejects, throws or is unavailab
         const f = fixture({ decodeThrows: failure === 'throw', noDecode: failure === 'unavailable' });
         const player = f.create(theme); const playback = player.play(); await settle();
         assert.equal(f.document.body.children.length, 0);
-        assert.equal(f.sounds[0].calls.filter((call) => call.volume > 0).length, 0);
+        assert.equal(f.sounds[0].calls.filter((call) => call.src === theme.themeSound).length, 0);
         f.images[0].load();
         if (failure === 'reject') f.images[0].decoded.reject(Error('Safari decode rejected a valid image'));
         await settle();
         const frame = f.document.body.children[0].children[0];
         assert.strictEqual(frame.children[1], f.images[0]);
-        assert.deepEqual(f.sounds[0].calls.filter((call) => call.volume > 0), [{ volume: 0.25, visibleEffects: 1 }]);
+        assert.deepEqual(f.sounds[0].calls.filter((call) => call.src === theme.themeSound), [{ src: theme.themeSound, volume: 0.25, muted: false, visibleEffects: 1 }]);
         player.dispose(); await playback; assert.equal(f.timers.size, 0);
     }
 });
@@ -192,7 +277,7 @@ it('uses and caches a loaded image within the wait budget when decode hangs with
     assert.strictEqual(f.document.body.children[0].children[0].children[1], f.images[0]);
     f.images[0].decoded.resolve(); await settle();
     assert.equal(f.document.body.children.length, 1);
-    assert.equal(f.sounds[0].calls.filter((call) => call.volume > 0).length, 1);
+    assert.equal(f.sounds[0].calls.filter((call) => call.src === theme.themeSound).length, 1);
     f.sounds[0].onended(); f.run(340); await playback;
     const second = player.play(); await settle();
     assert.equal(f.images.length, 1); assert.equal(f.document.body.children.length, 1);

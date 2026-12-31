@@ -1,4 +1,9 @@
 @media (min-width: 768px)
+  @media (prefers-reduced-motion: no-preference)
+    .page--homepage .ui-v2-home__hero--poster .ui-v2-home__hero-poster,
+    .page--homepage .ui-v2-home__hero--poster .ui-v2-home__hero-visual
+      transition: opacity 360ms ease
+
   // Artwork coordinates follow the 3600 × 1080 design canvas. The central
   // 2880 × 800 frame stays aligned with the rest of the homepage cards.
   .page--homepage .ui-v2-home.ui-v2-home--popout
@@ -43,6 +48,7 @@
 
     .ui-v2-home__hero-text
       position: absolute
+      z-index: 1
       left: 12.222222%
       top: 22.222222%
       width: 36.666667%
@@ -53,8 +59,23 @@
       pointer-events: auto
       color: #0c1429
 
+    // Keep the original HTML card inside the artwork's central frame. Only
+    // these layers fade, so the text, links and content below never move.
     .ui-v2-home__hero-visual
-      display: none
+      display: flex
+      position: absolute
+      inset: 12.962963% 10%
+      min-height: 0
+      box-sizing: border-box
+      padding-left: 40%
+      border-radius: var(--ui-v2-radius)
+      border: 1px solid rgba(148, 163, 184, 0.35)
+      background: linear-gradient(135deg, #fff 0%, #f8fafc 18%, #eff6ff 45%, #e0f2fe 78%, #dbeafe 100%)
+      box-shadow: var(--ui-v2-shadow-sm)
+      pointer-events: none
+
+    .ui-v2-home__hero-panel
+      width: 50%
 
     .ui-v2-home__title
       font-size: clamp(24px, 2.5vw, 36px)
@@ -80,22 +101,28 @@
       margin-left: 0
       margin-top: 0
       margin-bottom: 22px
-      aspect-ratio: auto
+      aspect-ratio: 18 / 5
       min-height: 260px
       padding: 28px
       border-radius: 14px
-      background: linear-gradient(135deg, #fff, #e0f2fe)
       display: flex
 
       .ui-v2-home__hero-art
         display: none
 
-      .ui-v2-home__hero-inner, .ui-v2-home__hero-text
+      .ui-v2-home__hero-inner
         position: relative
         inset: auto
-        width: 100%
-        height: auto
-        padding: 0
+
+      .ui-v2-home__hero-text
+        position: relative
+        inset: auto
+        width: 50%
+        height: 100%
+
+      .ui-v2-home__hero-visual
+        inset: -28px
+        padding-left: calc(50% + 28px)
 
   // Clip only at the viewport edge, not at the central card. Unlike hidden,
   // clip does not create a horizontal scroll container or a new scroll target.

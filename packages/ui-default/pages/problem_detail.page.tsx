@@ -227,8 +227,8 @@ const page = new NamedPage(['problem_detail', 'contest_detail_problem', 'homewor
     return +rdoc?.status === STATUS.STATUS_ACCEPTED;
   }
 
-  function playBadgeThemeAcEffect() {
-    return badgeThemeEffect.play();
+  function playBadgeThemeAcEffect(recordId: string) {
+    return badgeThemeEffect.play(recordId);
   }
 
   function getContestStatusText(status: number) {
@@ -554,7 +554,7 @@ const page = new NamedPage(['problem_detail', 'contest_detail_problem', 'homewor
         }
         const shouldPlayBadgeEffect = isAccepted && badgeAcFirstEligible;
         if (isAccepted) badgeAcFirstEligible = false;
-        const acFinished = shouldPlayBadgeEffect ? playBadgeThemeAcEffect() : Promise.resolve();
+        const acFinished = shouldPlayBadgeEffect ? playBadgeThemeAcEffect(recordId) : Promise.resolve();
         // The achievement client may skip presentation when another tab owns
         // its lock. Our own AC effect still has to finish before result feedback.
         effectPromise = Promise.all([acFinished.catch(() => undefined), achievements.afterResult(recordId, acFinished)]).then(() => undefined);

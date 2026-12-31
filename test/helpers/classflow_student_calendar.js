@@ -121,9 +121,12 @@ module.exports = async function checkStudentCalendar({ anonymous, teacher, teach
         assert.ok(invitation);
         assert.equal(invitation.scheduledEndAt, undefined);
         const joined = await post(durationPath, { operation: 'join', lessonId: timed._id, tabId: 'lesson-schedule-countdown-pupil', studentConfirmed: true }, pupil);
-        assert.equal(joined.scheduledEndAt, undefined);
+        assert.equal(joined.scheduledEndAt, scheduledEndAt);
+        const resumed = await post(`${durationPath}/resume`, { tabId: 'lesson-schedule-pupil-refreshed' }, pupil);
+        assert.equal(resumed.scheduledEndAt, scheduledEndAt);
+        assert.equal(resumed.endAt, timed.endAt);
         assert.equal((await post(durationPath, { operation: 'end', lessonId: timed._id })).scheduledEndAt, undefined);
-        console.log('PASS an unedited ClassFlow suggestion preserves its absolute finish only for the active teacher, including after a refresh');
+        console.log('PASS an unedited ClassFlow suggestion preserves its absolute finish for both joined participants, including after a refresh');
     } finally {
         if (previous === undefined) delete process.env.CLASSFLOW_INTERNAL_ORIGIN;
         else process.env.CLASSFLOW_INTERNAL_ORIGIN = previous;

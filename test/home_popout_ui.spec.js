@@ -33,16 +33,27 @@ const artwork = (mobile) => `<svg xmlns="http://www.w3.org/2000/svg" width="${mo
   <path d="${mobile ? 'M650 800h400v600H650z' : 'M2900 300h560v640H2900z'}" fill="#f4b84a"/>
 </svg>`;
 
-async function fixture({ width = 1440, mobile = true, layout = 'popout', broken = '', video = false, image = true, dashboard = {} } = {}) {
+async function fixture({ width = 1440, mobile = true, layout = 'popout', broken = '', video = false, image = true, dashboard = {}, holdPoster } = {}) {
     const page = await browser.newPage({ viewport: { width, height: 1050 } });
     page.setDefaultTimeout(5000);
     const requests = []; const errors = [];
     page.on('pageerror', (error) => errors.push(error.message));
-    await page.route('https://hero.test/**', (route) => {
+    if (holdPoster) await page.addInitScript(() => {
+        const decode = HTMLImageElement.prototype.decode;
+        HTMLImageElement.prototype.decode = async function () {
+            await decode.call(this);
+            if (!this.matches('.ui-v2-home__hero-poster')) return;
+            await new Promise((resolve, reject) => {
+                window.finishPoster = (fail) => fail ? reject(new Error('decode failed')) : resolve();
+            });
+        };
+    });
+    await page.route('https://hero.test/**', async (route) => {
         const pathname = new URL(route.request().url()).pathname;
         if (pathname === '/video.mp4') { requests.push(pathname); return route.fulfill({ contentType: 'video/mp4', body: '' }); }
         if (pathname === '/desktop.svg' || pathname === '/mobile.svg' || pathname === '/cover.svg') {
             requests.push(pathname);
+            if (holdPoster) await holdPoster;
             if (broken === 'all' || (broken === 'mobile' && pathname === '/mobile.svg')) return route.fulfill({ status: 404, body: '' });
             return route.fulfill({ contentType: 'image/svg+xml', body: artwork(pathname === '/mobile.svg') });
         }
@@ -55,11 +66,60 @@ async function fixture({ width = 1440, mobile = true, layout = 'popout', broken 
             <style>${theme}</style><style>${css}</style></head><body><nav style="position:fixed;top:0;left:0;right:0;height:45px;z-index:100;background:white">OneByOne</nav>
             <div id="panel" class="slideout-panel"><div class="main">${body}<section id="next-card" style="height:100px;background:white">置顶比赛</section></div></div></body></html>` });
     });
-    await page.goto('https://hero.test/');
+    await page.goto('https://hero.test/', { waitUntil: holdPoster ? 'domcontentloaded' : 'load' });
+    if (holdPoster) return { page, requests, errors };
     await page.waitForFunction(() => innerWidth < 768 || document.querySelector('.ui-v2-home__hero--poster-ready, .ui-v2-home__hero--art-error')
         || !document.querySelector('.ui-v2-home__hero--poster'));
     return { page, requests, errors };
 }
+
+test('the HTML card stays usable until the poster decodes, then fades without moving the actions', async () => {
+    for (const [layout, width, fail] of [['popout', 1440, false], ['banner', 1280, false], ['popout', 768, true]]) {
+        let release;
+        const holdPoster = new Promise(resolve => { release = resolve; });
+        const { page, errors } = await fixture({ layout, width, holdPoster });
+        const visual = page.locator('.ui-v2-home__hero-visual');
+        const poster = page.locator('.ui-v2-home__hero-poster');
+        const start = page.getByRole('link', { name: '开始刷题', exact: true });
+        try {
+            const before = await start.boundingBox();
+            const next = await page.locator('#next-card').boundingBox();
+            const assertDefault = async () => {
+                assert(await visual.locator('.ui-v2-home__hero-code').isVisible());
+                assert.equal(await visual.evaluate(el => getComputedStyle(el).opacity), '1');
+                assert.equal(await poster.evaluate(el => getComputedStyle(el).opacity), '0');
+                const card = layout === 'popout' ? visual : page.locator('.ui-v2-home__hero');
+                assert.match(await card.evaluate(el => getComputedStyle(el).backgroundImage), /linear-gradient/);
+                assert(await start.evaluate(link => {
+                    const box = link.getBoundingClientRect();
+                    return link.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+                }), 'the placeholder must not cover the link');
+            };
+            await assertDefault();
+            release();
+            await page.waitForFunction(() => !!window.finishPoster);
+            await assertDefault();
+            await poster.evaluate((el, error) => {
+                // Record the transition rather than sampling a brief frame on a busy test runner.
+                el.addEventListener('transitionrun', event => {
+                    if (event.propertyName === 'opacity') el.dataset.faded = 'true';
+                });
+                window.finishPoster(error);
+            }, fail);
+            if (fail) {
+                await page.locator('.ui-v2-home__hero--art-error').waitFor();
+                await assertDefault();
+            } else {
+                await page.waitForFunction(() => getComputedStyle(document.querySelector('.ui-v2-home__hero-poster')).opacity === '1');
+                assert.equal(await poster.getAttribute('data-faded'), 'true');
+                assert.equal(await visual.evaluate(el => getComputedStyle(el).opacity), '0');
+                assert.deepEqual(await start.boundingBox(), before);
+                assert.deepEqual(await page.locator('#next-card').boundingBox(), next);
+            }
+            assert.deepEqual(errors, []);
+        } finally { release(); await page.close(); }
+    }
+});
 
 test('the next lesson shares the first row with the first panel when no contest is pinned', async () => {
     const controller = require('esbuild').transformSync(read('packages/ui-default/components/student_schedule.ts'), {
@@ -233,6 +293,9 @@ test('failed desktop artwork still keeps navigation usable', async () => {
             return { top: parseFloat(style.marginTop), bottom: parseFloat(style.marginBottom) };
         });
         assert.deepEqual(fallbackSpacing, { top: 0, bottom: 22 }, 'failed images retain ordinary card spacing');
+        const card = await page.locator('.ui-v2-home__hero-visual').boundingBox();
+        const panel = await page.locator('.ui-v2-home__hero-panel').boundingBox();
+        assert(panel.y > card.y && panel.y + panel.height < card.y + card.height);
         await page.getByRole('link', { name: '开始刷题', exact: true }).click();
         assert(page.url().endsWith('#problem_main'));
         assert.deepEqual(errors, []);

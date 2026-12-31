@@ -1,5 +1,6 @@
 import { microphoneError, VoiceAudio } from '../voice_call/audio';
 import { macBrowser, macSystemPermission, permissionDenied } from '../voice_call/permission_guide';
+import type { mountLessonCountdown } from './countdown';
 import { watchLostDevice } from './device_recovery';
 import { createLessonNoiseFilter } from './noise';
 import { createTeacherCameraBeauty, DEFAULT_TEACHER_BEAUTY, normalizeBeautySettings, type CameraBeautySettings } from './beauty';
@@ -41,6 +42,7 @@ interface LessonRouting {
   screenPreviewDirect?: boolean;
 }
 interface MediaOptions {
+  countdown?: ReturnType<typeof mountLessonCountdown>;
   send(message: any): boolean;
   canSendCamera?(): boolean;
   canSendScreen?(): boolean;
@@ -76,7 +78,36 @@ const VIDEO_BYTES_PER_SECOND = 3 * 1024 * 1024;
 const VIDEO_FRAME_TARGET = Math.floor(VIDEO_BYTES_PER_SECOND / VIDEO_FPS) - 256;
 const MAX_VIDEO_LENGTH = 262144;
 const STALE_VIDEO_MS = 1800;
-const PLAYBACK_BUTTON_STYLE = `
+// The page and the desktop PiP window have separate stylesheets.
+const SHARED_MEDIA_STYLE = `
+.lesson-media__header:has(.lesson-countdown) { container-type:inline-size; }
+.lesson-countdown {
+  display:inline-flex;flex:none;align-items:center;gap:8px;white-space:nowrap;
+  font:500 11px/20px system-ui,sans-serif;font-variant-numeric:tabular-nums;color:#d5dfef;
+}
+.lesson-countdown__remaining {
+  display:flex;align-items:center;gap:5px;color:#80ead8;font-size:16px;font-weight:650;letter-spacing:.01em;
+}
+.lesson-countdown__remaining::before {
+  content:"";width:13px;height:13px;box-sizing:border-box;border:1.5px solid currentColor;border-radius:50%;
+  background:linear-gradient(currentColor,currentColor) 50% 27%/1.4px 4px no-repeat,
+    linear-gradient(32deg,transparent 38%,currentColor 39% 63%,transparent 64%) 80% 68%/4px 3px no-repeat;
+}
+.lesson-countdown.is-long .lesson-countdown__remaining { font-size:14px;letter-spacing:0; }
+.lesson-countdown.is-long .lesson-countdown__remaining::before { display:none; }
+.lesson-countdown__schedule { padding-left:8px;border-left:1px solid #ffffff38;line-height:13px; }
+.lesson-countdown.is-urgent, .lesson-countdown.is-urgent .lesson-countdown__remaining { color:#ff858c; }
+.lesson-countdown + .lesson-media__peer { font-size:10px;white-space:nowrap; }
+@container (max-width:196px) {
+  .lesson-countdown__remaining::before { display:none; }
+  .lesson-countdown { gap:5px; }
+  .lesson-countdown__schedule { padding-left:5px; }
+}
+@container (max-width:188px) {
+  .lesson-countdown + .lesson-media__peer { font-size:0;flex:none;width:6px;height:6px;background:#ffcc80;border-radius:50%; }
+  .lesson-countdown + .lesson-media__peer.is-online { background:#80ead8; }
+  .lesson-countdown { justify-content:space-between;flex:1; }
+}
 .lesson-sound-retry {
   box-sizing:border-box;display:flex;flex:0 0 auto;align-items:center;justify-content:center;gap:8px;
   min-height:44px;margin:0 6px;padding:8px 10px;border:1px solid #93c5fd;border-radius:8px;
@@ -89,7 +120,7 @@ const PLAYBACK_BUTTON_STYLE = `
 .lesson-sound-retry--page{position:fixed;z-index:2147483006;top:12px;left:50%;transform:translateX(-50%);margin:0;max-width:calc(100vw - 16px);padding-inline:18px;box-shadow:0 3px 16px #0f172a44}
 `;
 const PIP_STYLE = `
-${PLAYBACK_BUTTON_STYLE}
+${SHARED_MEDIA_STYLE}
 *{box-sizing:border-box}body{margin:0;background:#111827;color:#f8fafc;font:13px system-ui,sans-serif}
 .lesson-media{position:relative!important;inset:auto!important;transform:none!important;display:flex;flex-direction:column;width:100%!important;max-width:none!important;height:100vh;max-height:100vh;overflow:hidden;border:0!important;border-radius:0!important;box-shadow:none!important;background:#111827;color:#f8fafc}
 .lesson-media__header{display:flex;flex-shrink:0;align-items:center;justify-content:space-between;gap:8px;padding:5px 8px;font-size:12px}.lesson-media__header strong{font-size:13px}.lesson-media__content{display:flex;flex-direction:column;min-height:0;overflow:auto;flex:0 1 auto;scrollbar-width:thin}.lesson-media__content>*{flex-shrink:0}
@@ -137,6 +168,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
   header.setAttribute('aria-label', '拖动摄像头窗口，或按 Alt 加方向键移动');
   const heading = el('span'); heading.append(el('span', 'lesson-media__eyebrow', '正在上课'), el('strong', '', '课堂摄像头'));
   const peerLabel = el('span', 'lesson-media__peer', '等待学员'); header.append(heading, peerLabel);
+  options.countdown?.attach(heading);
   const grid = el('div', 'lesson-media__grid');
   const remoteTile = el('div', 'lesson-media__tile');
   const remotePlaceholder = el('span', 'lesson-media__placeholder', '等待对方加入');
@@ -223,7 +255,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
   learnerScreenRetry.style.cssText = 'position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);z-index:3';
   learnerScreenRetry.addEventListener('click', () => { void restoreOutput(); });
   screenView.picture.append(learnerScreenRetry);
-  const soundStyle = el('style', '', PLAYBACK_BUTTON_STYLE); doc.head.append(soundStyle);
+  const mediaStyle = el('style', '', SHARED_MEDIA_STYLE); doc.head.append(mediaStyle);
   function soundButton() {
     const button = el('button'); button.type = 'button'; button.hidden = true;
     icon(button, 'M11 4 5.5 8.5H2.5v7h3L11 20zM15 8a6 6 0 0 1 0 8M18 5a10 10 0 0 1 0 14');
@@ -399,6 +431,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
   let lastProfileWidth = 0;
   let nextResolutionProbe = 0;
   let captureTimer = 0;
+  let desktopClock = 0;
   let screenTimer = 0;
   let screenRetry = 0;
   let lastCameraTick = -Infinity;
@@ -1160,6 +1193,8 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     desktop.disabled = pipPending;
     retry.hidden = !rtcFailure && !cameraFailure && !audioFailure && (!!cameraStream || !cameraWanted) && microphoneReady();
     peerLabel.textContent = peerOnline ? '双方已连接' : '等待对方';
+    peerLabel.title = peerLabel.textContent;
+    peerLabel.classList.toggle('is-online', peerOnline);
     const base = !connected ? '正在恢复连接…' : separateCallActive ? '独立语音通话中，挂断后自动恢复课堂声音。' : '';
     const inputStatus = inputPaused && !muted && !separateCallActive ? '麦克风暂时收不到声音，请检查耳机连接或系统的输入设备。' : '';
     const connectionStatus = fallbackReason || avTransport === 'trtc' && direct ? '直连不稳定，正在切换到腾讯课堂…'
@@ -1304,7 +1339,17 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
       { source: screenSlot && !screenView.expanded ? sharedScreen : null, label: '学员屏幕', reserve: screenSlot },
     ].filter(tile => tile.source || tile.reserve);
     const height = 180 * Math.max(1, tiles.length);
-    if (composite.height !== height) composite.height = height;
+    const clock = options.countdown?.tick();
+    const fullHeight = height + (clock ? 32 : 0);
+    if (composite.height !== fullHeight) composite.height = fullHeight;
+    // Video-only PiP has no HTML header. Keep the clock clear of consent notices and camera tiles.
+    if (clock) {
+      context.fillStyle = '#111b2d'; context.fillRect(0, height, 320, 32);
+      context.fillStyle = clock.urgent ? '#ff858c' : '#80ead8'; context.font = 'bold 18px system-ui';
+      context.fillText(clock.remaining, 12, height + 22);
+      context.fillStyle = clock.urgent ? '#ff858c' : '#d5dfef'; context.font = '14px system-ui';
+      context.fillText(`${clock.end} 下课`, 228, height + 21);
+    }
     context.fillStyle = '#243044'; context.fillRect(0, 0, 320, height);
     context.font = '14px sans-serif';
     if (!tiles.length) { context.fillStyle = '#cbd5e1'; context.fillText('等待摄像头画面', 12, 92); }
@@ -1713,6 +1758,8 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     stopCaptureClocks();
     captureTimerWindow = host;
     if (!disposed) {
+      // Background tabs can throttle their timers while the desktop window stays visible.
+      if (host !== win && options.countdown) desktopClock = host.setInterval(options.countdown.tick, 1000);
       captureTimer = host.setInterval(captureFrame, provider === 'trtc' && config.uid !== current?.teacherUid ? 1000 : VIDEO_INTERVAL);
       if (provider === 'trtc') {
         // The SDK drives expanded video. This clock maintains controls and samples docked previews.
@@ -1733,6 +1780,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
   }
   function stopCaptureClocks() {
     try {
+      captureTimerWindow.clearInterval(desktopClock); desktopClock = 0;
       captureTimerWindow.clearTimeout(screenRetry);
       captureTimerWindow.clearInterval(captureTimer); captureTimerWindow.clearInterval(screenTimer);
     } catch { /* Its desktop window may already be gone. */ }
@@ -1960,7 +2008,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
       dockObserver?.disconnect(); teacherDesktop.dispose(); screenView.dispose(); nativeCamera.dispose();
       stopCaptureClocks();
       win.clearInterval(staleTimer);
-      win.removeEventListener('resize', resize); root.remove(); directAudio.remove(); pageOutputRetry.remove(); soundStyle.remove();
+      win.removeEventListener('resize', resize); root.remove(); directAudio.remove(); pageOutputRetry.remove(); mediaStyle.remove();
     },
   };
 }
