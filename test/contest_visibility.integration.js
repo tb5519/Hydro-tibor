@@ -107,9 +107,22 @@ async function run() {
     await checkPortal(teacher, source, true);
     await checkContestCard(sourceStudent, false);
     await checkContestCard(teacher, true);
+    const homeworkTitle = '我的作业（个人主页过滤测试）';
+    const homework = await contests.add(source, homeworkTitle, '', teacherId, 'homework',
+        new Date(Date.now() - 3600_000), endAt, [pid], false);
+    await contests.setStatus(source, homework, sourceStudentId, { attend: 1 });
     const profile = await get(sourceStudent, source, `/user/${sourceStudentId}`, 'application/json');
     status(profile, 200, 'student profile');
     assert(!profile.body.tdocs.some((contest) => contest.docId === String(weekly)), 'old participation is hidden in profile');
+    assert.deepEqual(profile.body.tdocs, [], 'homework alone does not populate recent activities');
+    const emptyProfile = await get(sourceStudent, source, `/user/${sourceStudentId}`);
+    status(emptyProfile, 200, 'profile without visible contests');
+    assert(emptyProfile.text.includes('暂无参赛记录。'));
+    assert(!emptyProfile.text.includes(homeworkTitle));
+    assert(!emptyProfile.text.includes('contest-type--homework'));
+    const teacherView = await get(teacher, source, `/user/${sourceStudentId}`, 'application/json');
+    status(teacherView, 200, 'teacher viewing a student profile');
+    assert.deepEqual(teacherView.body.tdocs.map((contest) => contest.docId), [String(weekly)]);
     console.log('PASS Both future contests are hidden from student home, history, list and search; source teacher retains access');
 
     for (const [agent, domainId] of [[student, entry], [sourceStudent, source], [entryTeacher, entry]]) {
@@ -142,7 +155,16 @@ async function run() {
     }
     const openProfile = await get(sourceStudent, source, `/user/${sourceStudentId}`, 'application/json');
     status(openProfile, 200, 'student profile after opening');
-    assert(openProfile.body.tdocs.some((contest) => contest.docId === String(weekly)));
+    assert.deepEqual(openProfile.body.tdocs.map((contest) => contest.docId), [String(weekly)]);
+    await contests.setStatus(source, ordinary, sourceStudentId, { attend: 1 });
+    const mixedProfile = await get(sourceStudent, source, `/user/${sourceStudentId}`);
+    status(mixedProfile, 200, 'profile with contest and homework participation');
+    assert(mixedProfile.text.includes(weeklyTitle) && mixedProfile.text.includes(`/contest/${weekly}`));
+    assert(mixedProfile.text.includes(ordinaryTitle) && mixedProfile.text.includes(`/contest/${ordinary}`));
+    assert(mixedProfile.text.indexOf(ordinaryTitle) < mixedProfile.text.indexOf(weeklyTitle), 'newer contests remain first');
+    assert(!mixedProfile.text.includes(homeworkTitle));
+    assert.equal((await contests.getStatus(source, homework, sourceStudentId)).attend, 1);
+    console.log('PASS Profile recent activities show contests only and preserve homework participation');
     console.log('PASS Both contests become accessible at their scheduled start, including through a shared classroom');
     clearTimeout(timeout);
     process.exit(0);
