@@ -171,6 +171,9 @@ const codeFontRange = {
 };
 
 const defaultAbout = (yaml.load(readFileSync(join(__dirname, 'setting.yaml'), 'utf-8')) as any).about.value;
+const siteThemes = {
+  default: '经典蓝', jade: '松石绿', iris: '鸢尾紫', amber: '杏茶橙', rose: '蔷薇粉', tide: '深海蓝',
+};
 
 export const name = 'ui-default';
 export const Config = Schema.object({
@@ -197,6 +200,9 @@ export function apply(ctx: Context, config: ReturnType<typeof Config>) {
         (value) => ['cloud', 'mist', 'sand', 'ocean'].includes(value),
       ),
       SettingModel.Setting('setting_display', 'theme', 'light', { light: 'Light', dark: 'Dark' }, 'Theme'),
+      // The footer saves this independently of light/dark mode and the code editor.
+      SettingModel.Setting('setting_display', 'siteTheme', 'default', siteThemes, '页面主题', '', SettingModel.FLAG_HIDDEN,
+        (value) => typeof value === 'string' && Object.hasOwn(siteThemes, value)),
       SettingModel.Setting('setting_markdown', 'preferredEditorType', 'sv', { sv: 'Split View', monaco: 'Monaco Editor' }, 'Preferred Editor Type'),
       SettingModel.Setting('setting_highlight', 'showInvisibleChar', false, 'boolean', 'Show Invisible Characters'),
       SettingModel.Setting('setting_highlight', 'formatCode', true, 'boolean', 'Auto Format Code'),

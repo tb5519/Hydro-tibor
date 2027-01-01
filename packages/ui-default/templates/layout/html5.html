@@ -7,7 +7,7 @@
 <!DOCTYPE html>
 {% set theme = (handler.user|default({})).theme|default('default') %}
 {% set persistentHost = (handler.request.method|upper) == 'GET' and handler.request.headers['sec-fetch-dest'] == 'document' and not isIE(handler.request.headers['user-agent']) and not handler.session.legacy and page_name != 'user_sudo_redirect' %}
-<html data-page="{{ page_name }}" data-layout="{{ layout_name }}" data-platform-shell="{{ 'host' if persistentHost else 'page' }}" class="layout--{{ layout_name }} page--{{ page_name }}{% if UiContext.homeworkReview and page_name == 'homework_detail_problem' %} page--problem_detail{% endif %} theme--{{ theme }} nojs" data-mantine-color-scheme="{{ 'dark' if theme.includes('dark') else 'light' }}" lang="{{ UserContext.viewLang }}" data-app="Hydro">
+<html data-page="{{ page_name }}" data-layout="{{ layout_name }}" data-platform-shell="{{ 'host' if persistentHost else 'page' }}" data-site-theme="{{ handler.user.siteTheme|default('default') }}" class="layout--{{ layout_name }} page--{{ page_name }}{% if UiContext.homeworkReview and page_name == 'homework_detail_problem' %} page--problem_detail{% endif %} theme--{{ theme }} nojs" data-mantine-color-scheme="{{ 'dark' if theme.includes('dark') else 'light' }}" lang="{{ UserContext.viewLang }}" data-app="Hydro">
 <head>
   <meta charset="UTF-8">
   <meta http-equiv="Content-Type" content="text/html; charset=utf-8"/>
@@ -24,6 +24,16 @@
   <link rel="icon" type="image/svg+xml" href="{{ assetUrl('/favicon.svg?v=' + faviconVersion, UiContext.cdn_prefix + 'favicon.svg?v=' + faviconVersion) }}" sizes="any">
   {% if handler.context.request.url %}<link rel="canonical" href="{{ model.system.get('server.url') }}{{ handler.context.request.url.substring(1) }}">{% endif %}
   <meta name="theme-color" content="#56758f">
+  {% if not handler.user._id %}
+    <script>
+      try {
+        var guestTheme = localStorage.getItem('onebyone.guest.siteTheme');
+        if (guestTheme && Object.prototype.hasOwnProperty.call({{ model.setting.SETTINGS_BY_KEY['siteTheme'].range|default({})|json|safe }}, guestTheme)) {
+          document.documentElement.dataset.siteTheme = guestTheme;
+        }
+      } catch (_) {}
+    </script>
+  {% endif %}
   {% block ogp_site %}
   <meta property="og:site_name" content="{{ (handler.domain|default({ui:[]})).ui.name|default(model.system.get('server.name')) }}" />
   <meta property="og:url" content="{{ model.system.get('server.url') }}{{ handler.request.path.slice(1) }}" />

@@ -34,6 +34,31 @@
             {%- endfor -%}
             </ol>
           </li>
+          <li class="footer__extra-link-item nojs--hide site-theme" data-site-picker
+              {% if handler.user._id %}data-preference-url="{{ url('home_settings', category='preference') }}"{% endif %}>
+            <button type="button" class="site-theme__trigger" aria-expanded="false" aria-controls="site-theme-panel">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path d="M12 3a9 9 0 1 0 0 18h1a2 2 0 0 0 1.5-3.4A2.1 2.1 0 0 1 16 14h2a3 3 0 0 0 3-3c0-4.5-4-8-9-8Z" stroke="currentColor" stroke-width="1.8"/>
+                <g fill="currentColor"><circle cx="7" cy="12" r="1.4"/><circle cx="10" cy="8" r="1.4"/><circle cx="15" cy="8" r="1.4"/></g>
+              </svg>
+              主题 <span class="icon icon-expand_less" aria-hidden="true"></span>
+            </button>
+            <div id="site-theme-panel" class="site-theme__panel" role="group" aria-label="页面主题" hidden>
+              <div class="site-theme__heading"><strong>页面主题</strong><span>不影响编辑器</span></div>
+              <div class="site-theme__grid">
+                {% for id, name in model.setting.SETTINGS_BY_KEY['siteTheme'].range %}
+                <button type="button" class="site-theme__choice" data-palette="{{ id }}" aria-pressed="false">
+                  <span class="site-theme__sample" aria-hidden="true"><i></i></span>
+                  <span class="site-theme__name">{{ name }}</span>
+                  <svg class="site-theme__check" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+                    <path d="m4 8 2.6 2.6L12 5.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+                  </svg>
+                </button>
+                {% endfor %}
+              </div>
+            </div>
+            <span class="site-theme__status" role="status"></span>
+          </li>
         </ol>
       </div>
     </div>

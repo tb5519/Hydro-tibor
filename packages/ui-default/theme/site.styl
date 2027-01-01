@@ -1,0 +1,436 @@
+// The picker and the page use the same palette. Do not change theme--light/dark,
+// Mantine, or the code area's own set of colors.
+sitePalette(accent, ink, paper, wash, highlight, radius)
+  --site-nav: mix(wash, #fff, 42%)
+  --site-nav-active: accent
+  --site-accent: accent
+  --site-strong: mix(ink, accent, 27%)
+  --site-ink: ink
+  --site-sub: mix(ink, #fff, 72%)
+  --site-bg: paper
+  --site-soft: wash
+  --site-muted: mix(wash, #fff, 42%)
+  --site-line: mix(accent, paper, 16%)
+  --site-highlight: highlight
+  --site-radius: radius
+  --site-shadow: 0 5px 18px rgba(ink, .06)
+  --site-glow: rgba(accent, .13)
+  --site-light: mix(highlight, #fff, 60%)
+  --site-night: mix(ink, #101721, 46%)
+
+.site-theme__choice[data-palette="default"]
+  sitePalette(#2563eb, #182e50, #edf0f2, #e6efff, #7cb5ff, 14px)
+
+html[data-site-theme="jade"], .site-theme__choice[data-palette="jade"]
+  sitePalette(#087663, #153e3b, #eaf4ef, #d6f1e7, #64c8a6, 16px)
+
+html[data-site-theme="iris"], .site-theme__choice[data-palette="iris"]
+  sitePalette(#6947bd, #332751, #f1effa, #eae2ff, #ac91ef, 18px)
+
+html[data-site-theme="amber"], .site-theme__choice[data-palette="amber"]
+  sitePalette(#ab4c1c, #513528, #faf3e8, #ffe9cf, #f2af59, 12px)
+
+html[data-site-theme="rose"], .site-theme__choice[data-palette="rose"]
+  sitePalette(#b23865, #53293e, #fbf0f3, #ffdfeb, #ef91aa, 20px)
+
+html[data-site-theme="tide"], .site-theme__choice[data-palette="tide"]
+  sitePalette(#086890, #153449, #e7f0f5, #d3eef7, #55bad6, 9px)
+  --site-nav: #143449
+  --site-nav-ink: #e5f6ff
+  --site-nav-active: #82e7f5
+  --site-nav-hover: #24495f
+
+// Scope all overrides to ordinary pages. The default theme deliberately
+// leaves existing site, domain and badge artwork untouched.
+html.layout--basic[data-site-theme]:not([data-site-theme="default"]):not([data-page^="scratch_editor"]) > body:not(.mode--scratchpad):not(.online-ide-mode)
+  > .nav
+    background: var(--site-nav, var(--site-muted))
+    border-bottom-color: var(--site-line)
+    .nav__logo--text
+      color: var(--site-nav-active, var(--site-accent))
+      &:hover
+        background: var(--site-nav-hover, var(--site-soft))
+    .nav__list > li > .nav__item:not(.nav__item--round)
+      color: var(--site-nav-ink, var(--site-ink))
+      &:hover, &[aria-expanded="true"]
+        background: var(--site-nav-hover, var(--site-soft))
+      &.nav--active
+        color: var(--site-nav-active, var(--site-accent))
+        box-shadow: inset 0 -2px var(--site-nav-active, var(--site-accent))
+    .nav__item--round
+      border-color: var(--site-nav-active, var(--site-accent))
+      color: var(--site-nav-active, var(--site-accent))
+      &:hover
+        background: var(--site-strong)
+        color: white
+    @media (max-width: 600px)
+      .dropdown-target.menu
+        background: #fff
+
+  > #panel > .header--mobile
+    background: var(--site-nav, var(--site-accent))
+
+  > #panel > .footer--honors
+    background: radial-gradient(ellipse at 85% 20%, var(--site-soft), transparent 60%), var(--site-muted)
+    color: var(--site-sub)
+    .honor-wall__heading h2
+      color: var(--site-ink)
+    .honor-wall__subtitle
+      color: var(--site-sub)
+    .honor-wall__motion-toggle, .honor-wall__count
+      color: var(--site-accent)
+
+  > [data-daily-quiz] .daily-quiz
+    --quiz-blue: var(--site-accent)
+    --quiz-ink: var(--site-ink)
+    --quiz-muted: var(--site-sub)
+    background: radial-gradient(ellipse at 50% 0, var(--site-soft), transparent 58%)
+
+  > #panel, > #panel > .main
+    background-color: var(--site-bg)
+
+// Content tokens are deliberately kept off the root, floating tools and
+// the communication shell. Keep legacy dark content on its own dark rules.
+html.layout--basic[data-site-theme]:not([data-site-theme="default"]):not([data-page^="scratch_editor"]):not(.theme--dark) > body:not(.mode--scratchpad):not(.online-ide-mode) > #panel > .main
+  --ui-v2-bg: var(--site-bg)
+  --ui-v2-surface-muted: var(--site-muted)
+  --ui-v2-border: var(--site-line)
+  --ui-v2-border-strong: var(--site-line)
+  --ui-v2-text: var(--site-ink)
+  --ui-v2-text-muted: var(--site-sub)
+  --ui-v2-accent: var(--site-accent)
+  --ui-v2-accent-soft: var(--site-soft)
+  --ui-v2-radius: var(--site-radius)
+  --ui-v2-radius-sm: calc(var(--site-radius) * .65)
+  --ui-v2-shadow-sm: var(--site-shadow)
+  --ui-v2-shadow: 0 10px 30px var(--site-glow)
+  --record-detail-page: var(--site-bg)
+  --record-detail-accent: var(--site-accent)
+  --record-detail-accent-soft: var(--site-soft)
+  --record-detail-surface-soft: var(--site-muted)
+  --record-detail-border: var(--site-line)
+  --record-detail-text: var(--site-ink)
+
+  .section, .homework-queue__workspace, .homework-queue__roster, .record-list__filters, .record-list__content
+    border-color: var(--site-line)
+    border-radius: var(--site-radius)
+    box-shadow: var(--site-shadow)
+
+  .section__header, .homework-queue__overview
+    background: linear-gradient(110deg, var(--site-muted), #fff)
+    border-color: var(--site-line)
+    border-radius: var(--site-radius) var(--site-radius) 0 0
+
+  .section__title, .record-list__heading h1, .mistake-book__title
+    color: var(--site-ink)
+
+  .data-table thead, .data-table thead th
+    color: var(--site-sub)
+    background-color: var(--site-muted)
+
+  .data-table tbody tr:not([class]):nth-child(even):not(:hover)
+    background-color: var(--site-muted)
+
+  .menu__link.active, .button.primary:not(.disabled):not(:disabled)
+    color: #fff
+    background: var(--site-accent)
+    border-color: var(--site-accent)
+    &:hover
+      background: var(--site-strong)
+      border-color: var(--site-strong)
+
+  .section__tab-container:not(.immersive) .section__tab-header-item.selected,
+  .contest__title a:hover, .section__title a:hover, .problem__title a:hover, .section__footer a:hover,
+  .mistake-book__count strong, .mistake-book__tab.active, .mistake-book__tab:hover
+    color: var(--site-accent)
+    border-color: var(--site-accent)
+
+  .textbox:focus, .select:focus, .search:focus-within
+    border-color: var(--site-accent)
+    box-shadow: 0 0 0 3px var(--site-glow)
+
+  .record-list__scope, .mistake-book__symbol
+    color: var(--site-accent)
+    background: var(--site-soft)
+
+  // Color only the HTML fallback inside pop-out artwork, never the transparent perimeter.
+  .ui-v2-home__hero:not(.ui-v2-home__hero--popout),
+  .ui-v2-home__hero--popout .ui-v2-home__hero-visual, .ui-v2-training-detail__hero, .mistake-book__head
+    background: linear-gradient(120deg, #fff, var(--site-muted) 38%, var(--site-soft))
+    border-color: var(--site-line)
+
+  .ui-v2-home__hero-panel
+    background: linear-gradient(150deg, #ffffffd9, var(--site-soft))
+    border-color: var(--site-line)
+  .ui-v2-home__hero-code, .ui-v2-home__eyebrow
+    color: var(--site-accent)
+  .ui-v2-home__hero-code
+    opacity: .28
+  .ui-v2-home__hero-dot
+    background: var(--site-glow)
+    border-color: var(--site-glow)
+  .ui-v2-home__title
+    color: var(--site-ink)
+  .ui-v2-home__subtitle
+    color: var(--site-sub)
+
+  .homework-queue
+    --queue-ink: var(--site-ink)
+    --queue-sub: var(--site-sub)
+    --queue-blue: var(--site-accent)
+    --queue-line: var(--site-line)
+    --queue-accent: var(--site-soft)
+    .homework-queue__question:hover
+      background-color: var(--site-muted)
+    .homework-queue__progress progress
+      accent-color: var(--site-accent)
+      &::-webkit-progress-value
+        background: var(--site-accent)
+      &::-moz-progress-bar
+        background: var(--site-accent)
+
+  .scratch-app, .scratch-app .sc-compose-heading, .scratch-app .sc-assignment-form
+    --sc-ink: var(--site-ink)
+    --sc-muted: var(--site-sub)
+    --sc-blue: var(--site-accent)
+    --sc-line: var(--site-line)
+    --sc-soft: var(--site-soft)
+    --sc-hero: var(--site-soft)
+    --sc-hero-end: var(--site-muted)
+  .scratch-app .sm-library
+    --ink: var(--site-ink)
+    --sub: var(--site-sub)
+    --blue: var(--site-accent)
+    --line: var(--site-line)
+    --soft: var(--site-soft)
+  .domain-workbench
+    --dw-ink: var(--site-ink)
+    --dw-muted: var(--site-sub)
+    --dw-accent: var(--site-accent)
+    --dw-line: var(--site-line)
+    --dw-soft: var(--site-soft)
+  .daily-quiz-dashboard
+    --dqd-ink: var(--site-ink)
+    --dqd-blue: var(--site-accent)
+    --dqd-line: var(--site-line)
+    background: linear-gradient(150deg, var(--site-muted), #fff)
+  .broadcast-admin
+    --broadcast-accent: var(--site-accent)
+    --broadcast-ink: var(--site-ink)
+
+html.theme--dark[data-site-theme]:not([data-site-theme="default"])
+  --site-nav: var(--site-night)
+  --site-nav-ink: #eef3fa
+  --site-nav-active: var(--site-light)
+  --site-nav-hover: var(--site-glow)
+  --site-bg: var(--site-night)
+  --site-sub: #c0ceda
+  --site-ink: #edf4ff
+  --site-muted: var(--site-night)
+  --site-soft: var(--site-glow)
+  --site-line: var(--site-glow)
+  --site-accent: var(--site-light)
+
+// Align the upward-opening gallery to the start of the language + theme row.
+.footer--honors .footer__extra-left > ol
+  display: flex
+  align-items: center
+  gap: 18px
+  position: relative
+  margin: 0
+  padding: 0
+  list-style: none
+
+.footer--honors .site-theme
+  cursor: auto
+  line-height: 1.4
+  button
+    appearance: none
+    font: inherit
+    color: inherit
+    background: none
+    padding: 0
+    margin: 0
+    border: none
+    cursor: pointer
+    &:focus-visible
+      outline: 2px solid currentColor
+      outline-offset: 3px
+
+  .site-theme__trigger
+    display: inline-flex
+    align-items: center
+    gap: 5px
+    min-height: 34px
+    vertical-align: middle
+    &:hover, &[aria-expanded="true"]
+      color: var(--site-accent, #255eb7)
+    &[aria-expanded="true"] .icon
+      transform: rotate(180deg)
+
+  .site-theme__status:not(:empty)
+    display: block
+    color: #b9394b
+    font-size: 12px
+
+  .site-theme__panel
+    box-sizing: border-box
+    position: absolute
+    z-index: 100
+    bottom: calc(100% + 6px)
+    left: 0
+    width: 356px
+    max-width: calc(100vw - 40px)
+    max-height: calc(100vh - 92px)
+    max-height: calc(100dvh - 92px)
+    overflow-y: auto
+    overscroll-behavior: contain
+    padding: 16px
+    border: 1px solid #dce4ee
+    border-radius: 18px
+    background: #fff
+    box-shadow: 0 16px 48px rgba(21, 41, 69, .16), 0 2px 6px rgba(21, 41, 69, .05)
+    color: #20354d
+    text-align: left
+    &[hidden]
+      display: none
+
+  .site-theme__heading
+    display: flex
+    align-items: baseline
+    justify-content: space-between
+    margin: 0 1px 13px
+    font-size: 15px
+    span
+      color: #65768b
+      font-size: 12px
+
+  .site-theme__grid
+    display: grid
+    grid-template-columns: repeat(3, minmax(0, 1fr))
+    gap: 10px
+
+  .site-theme__choice
+    display: block
+    position: relative
+    text-align: center
+    padding: 4px
+    border-radius: 11px
+    border: 1px solid #e4e9ef
+    color: #36495c
+    font-size: 13px
+    line-height: 1.4
+    &:hover, &[aria-pressed="true"]
+      color: var(--site-accent)
+      background: var(--site-muted)
+      border-color: var(--site-accent)
+    &[aria-pressed="true"]
+      box-shadow: 0 0 0 1px var(--site-accent)
+      font-weight: 650
+      .site-theme__check
+        display: block
+
+  .site-theme__name
+    display: block
+    padding: 6px 0 3px
+
+  .site-theme__check
+    display: none
+    position: absolute
+    right: 7px
+    top: 7px
+    border-radius: 50%
+    background: var(--site-accent)
+    color: white
+    box-shadow: 0 0 0 2px white
+
+  // Miniature page with a navigation bar, a banner and two content cards.
+  .site-theme__sample
+    display: block
+    position: relative
+    overflow: hidden
+    height: 56px
+    border-radius: 7px
+    background: linear-gradient(var(--site-nav, #fff) 10px, transparent 10px), var(--site-bg)
+    box-shadow: inset 0 0 0 1px var(--site-glow)
+    &::before, &::after, i
+      content: ''
+      position: absolute
+      left: 7px
+      border-radius: 3px
+    &::before
+      top: 4px
+      height: 3px
+      width: 18%
+      background: var(--site-nav-active, var(--site-accent))
+      box-shadow: 20px 0 var(--site-line), 34px 0 var(--site-line)
+    i
+      right: 7px
+      top: 15px
+      height: 21px
+      background: radial-gradient(circle at 76% 115%, var(--site-accent) 25%, transparent 26%), linear-gradient(135deg, transparent 56%, var(--site-highlight) 57%), var(--site-soft)
+      &::before
+        content: ''
+        position: absolute
+        top: 6px
+        left: 6px
+        width: 29%
+        height: 3px
+        border-radius: 2px
+        background: var(--site-ink)
+        box-shadow: 0 6px var(--site-accent)
+    &::after
+      bottom: 5px
+      height: 10px
+      right: 7px
+      background: linear-gradient(90deg, white 0 62%, transparent 62% 68%, white 68%)
+
+  @media (max-width: 380px)
+    .site-theme__panel
+      padding: 12px
+    .site-theme__grid
+      gap: 7px
+
+.theme--dark .footer--honors .site-theme
+  .site-theme__trigger
+    &:hover, &[aria-expanded="true"]
+      color: var(--site-light, #9ac5ff)
+  .site-theme__panel
+    background: #1e2b3b
+    border-color: #394960
+    color: #f5f8ff
+  .site-theme__heading span
+    color: #b4c5d8
+  .site-theme__choice:not(:hover):not([aria-pressed="true"])
+    border-color: #425169
+    color: #dbe8f8
+  .site-theme__status:not(:empty)
+    color: #ffabaf
+
+.layout--immersive .footer--honors .site-theme .site-theme__trigger:is(:hover, [aria-expanded="true"])
+  color: #fff
+
+// The sign-in page anchors its footer to the right on desktop and centers it on phones.
+html.page--user_login .footer--honors .site-theme
+  .site-theme__panel
+    left: auto
+    right: 0
+    @media (max-width: 760px)
+      left: 50%
+      right: auto
+      transform: translateX(-50%)
+  .site-theme__trigger
+    font-size: 11px
+    &:hover, &[aria-expanded="true"]
+      color: var(--site-accent, #255eb7)
+
+html.page--user_login[data-site-theme]:not([data-site-theme="default"])
+  .one-login__welcome
+    background: linear-gradient(145deg, var(--site-muted), var(--site-soft))
+  .one-login__welcome h1 span, .one-login__lostpass
+    color: var(--site-accent)
+  .one-login__submit.button.primary
+    background: var(--site-accent)
+    border-color: var(--site-accent)
+    &:hover
+      background: var(--site-strong)
