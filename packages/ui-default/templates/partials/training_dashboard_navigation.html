@@ -19,6 +19,47 @@
   }
   var includeClassKey = 'onebyone:training-dashboard:include-class';
   var trendKey = 'onebyone:training-dashboard:trend';
+  function allowMotion() {
+    return root.animate && !window.matchMedia('(prefers-reduced-motion: reduce), print').matches;
+  }
+  function reveal(element, delay, offset) {
+    if (!element) return;
+    element.animate([
+      { opacity: .35, transform: 'translateY(' + offset + 'px)' },
+      { opacity: 1, transform: 'translateY(0)' },
+    ], { duration: 220, delay: delay, fill: 'backwards', easing: 'cubic-bezier(.2,.75,.25,1)' });
+  }
+  function revealTrend(delay) {
+    var selected = root.querySelector('.effort-trend__radio:checked');
+    if (selected) reveal(document.getElementById(selected.getAttribute('aria-controls')), delay, 5);
+  }
+  function animateDashboard(detailsOnly, offset) {
+    if (!allowMotion()) return;
+    if (!detailsOnly) {
+      var selected = root.querySelector('[data-training-student-link][aria-current]');
+      if (selected) {
+        selected.animate([{ backgroundColor: 'transparent' }, { backgroundColor: 'var(--td-teal-soft)' }], 200);
+        selected.querySelector('.tdash-avatar').animate([
+          { transform: 'scale(.9)' }, { transform: 'scale(1.06)' }, { transform: 'scale(1)' },
+        ], { duration: 240, easing: 'ease-out' });
+      }
+      reveal(root.querySelector('.tdash-student-heading, .tdash-no-selection'), 0, offset);
+      root.querySelectorAll('.tdash-lifetime-value, .tdash-metrics').forEach(function (value, index) {
+        reveal(value, 20 + index * 14, offset);
+      });
+      revealTrend(70);
+    }
+    // Stagger the whole list without a long tail or moving the range controls.
+    root.querySelectorAll('[data-training-problem], [data-empty-problems]').forEach(function (row, index) {
+      var delay = (detailsOnly ? 0 : 75) + 55 * index / (index + 5);
+      reveal(row, delay, offset);
+      var bar = row.querySelector('.tdash-bar i');
+      if (bar) bar.animate([{ transform: 'scaleX(0)' }, { transform: 'scaleX(1)' }],
+        { duration: 220, delay: delay, fill: 'backwards', easing: 'ease-out' });
+    });
+    reveal(root.querySelector('[data-training-lessons] summary span'), 90, offset);
+    reveal(root.querySelector('[data-training-lessons][open] :is(.tdash-lesson-list, .tdash-empty)'), 110, offset);
+  }
   function bindView(keepRosterOpen) {
     updateRoster(root.getBoundingClientRect().width, keepRosterOpen);
     var month = root.querySelector('.effort-trend__radio--months');
@@ -41,9 +82,11 @@
     var item = event.target;
     if (item.matches('.effort-trend__radio')) {
       try { sessionStorage.setItem(trendKey, item.matches('.effort-trend__radio--months') ? 'months' : 'weeks'); } catch (error) { /* Optional preference. */ }
+      if (allowMotion()) revealTrend(0);
     }
     if (item.matches('[data-include-class-time]')) {
       try { sessionStorage.setItem(includeClassKey, String(item.checked)); } catch (error) { /* Optional preference. */ }
+      if (allowMotion()) reveal(root.querySelector('.tdash-lifetime-total .tdash-lifetime-value'), 0, 4);
     }
     if (!item.checked) return;
     if (item.matches('[data-training-domain]')) root.querySelector('[data-training-domain-all]').checked = false;
@@ -85,10 +128,24 @@
       var view = parsed.querySelector('[data-training-dashboard]');
       if (!view) throw new Error('Dashboard unavailable');
       if (activeRequest !== controller) return;
+      var roster = root.querySelector('.tdash-students');
+      var scrollTop = roster && roster.scrollTop;
+      var previous = root.querySelector('[data-student-uid]');
+      var next = view.querySelector('[data-student-uid]');
+      var sameStudent = previous && next && previous.dataset.studentUid === next.dataset.studentUid;
+      var detailsOnly = sameStudent && (focus === 'period' || mode === 'stay');
+      var offset = 7;
+      if (focus === 'student' && roster) {
+        var choices = Array.from(roster.children);
+        var targetIndex = choices.findIndex(function (a) { return a.href === url.href; });
+        if (targetIndex >= 0 && targetIndex < choices.indexOf(roster.querySelector('[aria-current]'))) offset = -7;
+      }
       var lessonsOpen = !!root.querySelector('[data-training-lessons][open]');
       root.replaceChildren(...view.childNodes);
       root.removeAttribute('data-restoring');
       bindView(focus === 'roster' || focus === 'search');
+      var newRoster = root.querySelector('.tdash-students');
+      if (newRoster && scrollTop && (focus === 'student' || focus === 'period')) newRoster.scrollTop = scrollTop;
       if (lessonsOpen && root.querySelector('[data-training-lessons]')) root.querySelector('[data-training-lessons]').open = true;
       if (mode === 'push' && url.href !== location.href) history.pushState({ trainingDashboard: true }, '', url.href);
       var target = { student: narrow ? '[data-heading-student]' : '[data-training-student-link][aria-current]',
@@ -103,9 +160,11 @@
       if (activeRequest !== controller) return;
       retryNavigation = function () { return navigate(url, mode, focus); };
       feedback('加载失败，请检查网络后重试。', true);
+      return;
     } finally {
       if (activeRequest === controller) { activeRequest = null; root.removeAttribute('aria-busy'); }
     }
+    if (focus !== 'student' || !sameStudent) animateDashboard(detailsOnly, offset);
   }
   root.addEventListener('click', function (event) {
     if (event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;

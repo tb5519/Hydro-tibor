@@ -112,6 +112,48 @@ test('student, period, history, search, classrooms and pagination keep the same 
     assert.equal(visits.filter((request) => !request.fragment).length, 1);
 });
 
+test('dashboard motion covers every problem, scopes period changes and respects reduced motion', async (t) => {
+    const { page, student } = await visit(t, async (route, url) => {
+        if (url.searchParams.get('student') !== '13') return false;
+        const detail = studentDetail({ uid: 13, name: names[13] });
+        detail.problems = Array.from({ length: 9 }, (_, i) => ({ ...detail.problems[0], title: `练习 ${i + 1}` }));
+        const data = fixture({ detail, period: url.searchParams.get('period') });
+        await route.fulfill({ contentType: 'text/html', body: render(data, true) });
+        return true;
+    });
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await page.locator('.effort-trend__switch-month').click();
+    // Capture targets at playback time so assertions do not depend on the browser's frame rate.
+    await page.evaluate(() => {
+        const animate = Element.prototype.animate;
+        window.motionTargets = new Set();
+        Element.prototype.animate = function (...args) {
+            window.motionTargets.add(this);
+            return animate.apply(this, args);
+        };
+    });
+    const countAnimated = (selector) => page.locator(selector).evaluateAll((nodes) => nodes.filter((n) => window.motionTargets.has(n)).length);
+    const overview = '.tdash-student-heading, .tdash-lifetime-value, [data-effort-series]';
+    await page.locator('[data-training-student-link]').nth(1).click();
+    await page.waitForURL(/student=13/);
+    assert.equal(await countAnimated('.tdash-student-heading'), 1);
+    assert.equal(await countAnimated('.tdash-lifetime-value'), 2);
+    assert.equal(await countAnimated('[data-effort-series=months]'), 1);
+    assert.equal(await countAnimated('[data-effort-series=weeks]'), 0);
+    assert.equal(await countAnimated('[data-training-problem]'), 9);
+    await page.evaluate(() => window.motionTargets.clear());
+    await page.locator('[data-problem-period=thisWeek]').click();
+    await page.waitForURL(/period=thisWeek/);
+    assert.equal(await countAnimated(overview), 0);
+    assert.equal(await countAnimated('[data-training-problem]'), 9);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.evaluate(() => window.motionTargets.clear());
+    await page.locator('[data-training-student-link]').first().click();
+    await page.waitForURL(/student=12/);
+    assert.equal(await student.textContent(), names[12]);
+    assert.equal(await page.evaluate(() => window.motionTargets.size), 0);
+});
+
 test('screen and print keep class time visible without manual sync settings', async (t) => {
     const { page } = await visit(t);
     for (const media of ['screen', 'print']) {

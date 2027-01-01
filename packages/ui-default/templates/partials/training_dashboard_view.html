@@ -78,7 +78,7 @@
 
     {% set student = dashboard.detail %}
     {% if student %}
-    <section class="tdash-student" id="training-student" aria-labelledby="training-student-title">
+    <section class="tdash-student" id="training-student" data-student-uid="{{ student.uid }}" aria-labelledby="training-student-title">
       <header class="tdash-student-heading">
         <span class="tdash-avatar" aria-hidden="true">{% if student.avatar %}<img src="{{ student.avatar }}" alt="">{% else %}{{ student.name|first }}{% endif %}</span>
         <div><h2 id="training-student-title" data-heading-student>{{ student.name }}</h2>
