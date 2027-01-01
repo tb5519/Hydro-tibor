@@ -11,7 +11,7 @@ let playwright;
 try { playwright = require('playwright'); } catch { /* Optional browser suite. */ }
 const ui = path.resolve(__dirname, '../packages/ui-default');
 const read = (file) => fs.readFileSync(path.join(ui, file), 'utf8');
-const palettes = { default: '经典蓝', jade: '松石绿', iris: '鸢尾紫', amber: '杏茶橙', rose: '蔷薇粉', tide: '深海蓝' };
+const palettes = { default: '经典蓝', jade: '松石绿', iris: '鸢尾紫', amber: '杏茶橙', rose: '蔷薇粉', tide: '深海蓝', ink: '墨夜' };
 const env = new nunjucks.Environment(null, { autoescape: true });
 env.addFilter('json', JSON.stringify);
 const guestScript = read('templates/layout/html5.html').match(/\{% if not handler\.user\._id %\}[\s\S]*?\{% endif %\}/)[0];
@@ -40,7 +40,7 @@ async function fixture(browser, { width = 1200, guest = false, dark = false, log
       <li><a class="nav__item nav--active">首页</a></li></ol></div></nav><div id="panel">
       <div class="main"><div class="row"><div class="columns">
       <div class="section visible"><div class="section__header"><h2 class="section__title">题库</h2></div>
-      <div class="section__body"><button class="button primary">开始刷题</button></div>
+      <div class="section__body"><p>每日练习</p><button class="button primary">开始刷题</button></div>
       <table class="data-table"><thead><tr><th>用户名</th></tr></thead>
       <tbody><tr><td>学员</td></tr><tr class="ranking-row--badge" style="background:#fcc"><td>徽章</td></tr></tbody></table></div>
       <div class="ui-v2-home__hero ui-v2-home__hero--popout" style="height:50px"></div>
@@ -100,7 +100,7 @@ for (const engine of ['chromium', 'webkit']) {
             const page = await fixture(browser);
             const original = await palette(page);
             const snapshots = [];
-            for (const key of ['jade', 'iris', 'rose', 'tide', 'amber', 'default']) {
+            for (const key of ['jade', 'iris', 'rose', 'tide', 'amber', 'ink', 'default']) {
                 await choose(page, key);
                 const current = await palette(page);
                 assert.equal(current.key, key);
@@ -111,12 +111,66 @@ for (const engine of ['chromium', 'webkit']) {
                 snapshots.push(current);
             }
             for (const prop of ['canvas', 'button', 'accent', 'footer']) {
-                assert.equal(new Set(snapshots.map((item) => item[prop])).size, 6, prop);
+                assert.equal(new Set(snapshots.map((item) => item[prop])).size, Object.keys(palettes).length, prop);
             }
             assert.deepEqual(snapshots.at(-1), original);
             assert.deepEqual(await page.evaluate(() => window.writes), snapshots.map(({ key }) => ({
                 url: '/home_settings', body: { siteTheme: key },
             })));
+            await page.close();
+        });
+
+        it('renders readable charcoal surfaces on first paint in either legacy appearance', async () => {
+            for (const dark of [false, true]) {
+                const page = await fixture(browser, { theme: 'ink', dark });
+                await page.click(trigger);
+                const colors = await page.evaluate(() => {
+                    function luminance(css) {
+                        const [r, g, b] = css.match(/[\d.]+/g).slice(0, 3).map((channel) => {
+                            const c = Number(channel) / 255;
+                            return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+                        });
+                        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                    }
+                    // Text nodes and table cells often sit on a transparent layer above the card.
+                    return ['#panel', '.main', '.section', '.section__title', '.section__body p', '.data-table th',
+                        '.data-table tbody td', '.nav--active', '.site-theme__heading strong'].map((selector) => {
+                        const element = document.querySelector(selector);
+                        let surface = element;
+                        while (surface && getComputedStyle(surface).backgroundColor === 'rgba(0, 0, 0, 0)') surface = surface.parentElement;
+                        const bg = luminance(surface ? getComputedStyle(surface).backgroundColor : 'rgb(255,255,255)');
+                        const fg = luminance(getComputedStyle(element).color);
+                        return { selector, bg, contrast: (fg + 0.05) / (bg + 0.05) };
+                    });
+                });
+                for (const { selector, bg, contrast } of colors) {
+                    assert(bg < 0.08, `${selector} should have a dark background, got luminance ${bg}`);
+                    if (!['#panel', '.main', '.section'].includes(selector)) {
+                        assert(contrast >= 4.5, `${selector} text contrast was ${contrast}:1`);
+                    }
+                }
+                assert.equal(await page.locator('[aria-pressed=true][data-palette=ink]').count(), 1);
+                assert.equal(await page.locator('html.theme--dark').count(), Number(dark));
+                assert.equal(await page.evaluate(() => window.writes.length), 0);
+                await page.close();
+            }
+        });
+
+        it('navigates from each second-row swatch to ink and back to the center using arrow keys', async () => {
+            const page = await fixture(browser);
+            await page.click(trigger);
+            for (const key of ['amber', 'rose', 'tide']) {
+                await page.focus(`[data-palette="${key}"]`);
+                await page.keyboard.press('ArrowDown');
+                assert.equal(await page.evaluate(() => document.activeElement.dataset.palette), 'ink');
+                await page.keyboard.press('ArrowUp');
+                assert.equal(await page.evaluate(() => document.activeElement.dataset.palette), 'rose');
+            }
+            assert.equal(await page.evaluate(() => window.writes.length), 0);
+            await page.keyboard.press('ArrowDown');
+            await page.keyboard.press('Enter');
+            assert.equal((await palette(page)).key, 'ink');
+            assert.equal(await page.isVisible(panel), false);
             await page.close();
         });
 
@@ -157,13 +211,16 @@ for (const engine of ['chromium', 'webkit']) {
                     await page.click(trigger);
                     const bounds = await page.locator(panel).boundingBox();
                     assert(bounds.x >= 0 && bounds.x + bounds.width <= width && bounds.y >= 0, JSON.stringify(bounds));
-                    assert.equal(await page.locator('[data-palette]:visible').count(), 6);
+                    assert.equal(await page.locator('[data-palette]:visible').count(), Object.keys(palettes).length);
+                    const ink = await page.locator('[data-palette=ink]').boundingBox();
+                    const grid = await page.locator('.site-theme__grid').boundingBox();
+                    assert(Math.abs(ink.width - grid.width) < 1 && ink.y + ink.height <= bounds.y + bounds.height);
                     await page.keyboard.press('Escape');
                 }
-                await choose(page, 'iris');
+                await choose(page, 'ink');
                 assert.equal(await page.evaluate(() => window.writes.length), 0);
                 await page.reload();
-                assert.equal((await palette(page)).key, 'iris');
+                assert.equal((await palette(page)).key, 'ink');
                 await page.close();
             }
         });
@@ -180,7 +237,9 @@ for (const engine of ['chromium', 'webkit']) {
                         getComputedStyle(document.querySelector('#panel')).backgroundColor,
                         getComputedStyle(document.querySelector('.main .primary')).backgroundColor];
                 }, { state: mode, theme: key });
-                assert.deepEqual(await sample('tide'), await sample('default'), mode);
+                const original = await sample('default');
+                assert.deepEqual(await sample('tide'), original, mode);
+                assert.deepEqual(await sample('ink'), original, mode);
             }
             await page.close();
         });

@@ -1,0 +1,151 @@
+// Imported inside the ink content scope. Leave editor surfaces and judge verdicts alone.
+.homework-queue__overview h2
+  color: var(--site-ink)
+.homework-queue__search input::placeholder, .homework-queue-compose__search input::placeholder
+  color: var(--site-sub)
+
+.homework-queue__roster, .homework-queue__workspace, .homework-compose,
+.homework-picker__matches, .homework-queue-compose__footer, .homework-hub,
+.homework-roster__card, .homework-assignment, .homework-hub__card,
+.mistake-card, .mistake-book__empty, .training-page-head, .training-card__action,
+.training-side-panel__header, .training__section-header, .ui-v2-training-detail__drawer-panel,
+.record-list__content, .record-list__filters, .record_main__table tbody tr
+  background: var(--site-surface)
+  border-color: var(--site-line)
+  color: var(--site-ink)
+
+.homework-queue .homework-queue__search, .homework-queue-compose__search,
+.homework-queue-compose__student, .homework-roster__details, .homework-assignment__details,
+.homework-hub__hero, .mistake-book__tabs, .mistake-problem .problem__tag-link,
+.training-progress-bar, .ui-v2-training-detail__progress-track, .ui-v2-training-detail__hero-progress,
+.training__prerequisites, .training__section.invalid .training__problems, .ui-v2-training-detail__add-users,
+.training__section-chevron, .training__section-toggle:hover, .ui-v2-training-detail__chapter-toolbar button,
+.ui-v2-training-detail__status-chip.is-neutral, .ui-v2-training-detail__status-chip.is-open, .ui-v2-training-detail__status-chip.is-invalid,
+.training__section-chip.is-neutral, .training__section-chip.is-open, .training__section-chip.is-invalid, .training-card__status--open,
+.record-list__field .autocomplete-wrapper
+  background: var(--site-muted)
+  border-color: var(--site-line)
+  color: var(--site-sub)
+
+.homework-queue__learners a:hover, .homework-queue__states button:hover,
+.homework-picker__result:hover, .homework-picker__result:focus-visible, .homework-picker__result[aria-pressed='true'],
+.homework-queue-compose__student:has(:checked), .homework-picker__selected li,
+.homework-queue__initial, .homework-queue__question-icon, .homework-roster__student:hover,
+.mistake-book__tab.active, .mistake-book__empty-icon, .training-card__status--progress,
+.training__section-chip.is-progress, .ui-v2-training-detail__status-chip.is-progress,
+.ui-v2-training-detail__select-user, .ui-v2-problem-aside .section--problem-sidebar .menu__link:hover
+  background: var(--site-soft)
+  color: var(--site-accent)
+  border-color: var(--site-line)
+
+.homework-queue__question .icon-check, .homework-compose__timeless, .training-card__status--done,
+.training__section-chip.is-done, .ui-v2-training-detail__status-chip.is-done, .record-main__homework-tag
+  color: #81dbaf
+  background: #18392e
+  border-color: #285646
+
+.homework-queue__score.is-completed, .mistake-status--mastered, .mistake-action__button--mastered:hover
+  color: #81dbaf
+
+.mistake-status--review
+  color: #f6c177
+
+.mistake-action__button--deepen, .record-list .col--status__progress,
+.record-detail__progress, .record-testdata__truncated
+  background: #433321
+  border-color: #68502e
+  color: #f6c177
+
+.training-create-button, .training-card__cta--primary, .mistake-action__button--practice,
+.homework-queue__learners [aria-current] .homework-queue__initial
+  background: var(--site-strong)
+  color: #fff
+
+.homework-queue__question, .homework-compose__hero, .homework-compose__block,
+.training__section__detail, .training__section-content, .ui-v2-training-detail__side-actions,
+.ui-v2-training-detail__summary-meta, .ui-v2-training-detail__hero-description,
+.ui-v2-training-detail__drawer-header, .ui-v2-training-detail__user-search, .record_main__table tbody td
+  border-color: var(--site-line)
+.homework-queue-compose__student:hover
+  border-color: var(--site-accent)
+.homework-queue__remove:hover
+  background: #43252b
+  color: #ffabae
+
+.homework-compose
+  label, legend, h1, h2, .homework-picker__result, .homework-queue-compose__search input
+    color: var(--site-ink)
+  p, small, .homework-compose__tips, .homework-compose__hero p:not(.homework-compose__eyebrow)
+    color: var(--site-sub)
+
+.homework-roster__name, .homework-roster__assignment-title, .homework-assignment__title,
+.mistake-book, .mistake-problem__title a, .mistake-book__empty h2,
+.training__problems .col--problem-name a, .training__section-title, .ui-v2-training-detail__summary-meta dd,
+.ui-v2-training-detail__meta dd, .enroll_user_menu_item > a, .record-list, .record_main__table .col--problem-name,
+.record_main__table .user-profile-name, .record-list__field .autocomplete-wrapper input,
+.record-list__empty h2, .record-list__statistics dd
+  color: var(--site-ink)
+
+.homework-roster__meta, .homework-assignment__meta, .homework-queue__learners small,
+.mistake-book__subtitle, .mistake-book__count, .mistake-book__sort, .mistake-problem__meta,
+.mistake-problem__title b, .mistake-book__tab, .mistake-book__empty p, .mistake-action__button--mastered,
+.mistake-action__hint, .mistake-book__help, .ui-v2-training-detail__description-content,
+.training__section-percent, .training__problems .col--difficulty, .training__problems .col--tried, .training__problems .col--ac,
+.ui-v2-training-detail__meta dt, .ui-v2-training-detail__summary-meta dt, .ui-v2-training-detail__progress-count,
+.record_main__table .col--problem-name b, .record-list__field > span:first-child,
+.record-list__page-number, .record-list__context, .record-list__statistics, .record-list__reset, .record-list__empty p
+  color: var(--site-sub)
+
+.mistake-card
+  --importance-bg: var(--site-soft)
+  --importance-color: var(--site-accent)
+  &--important, &--priority
+    --importance-bg: #433321
+    --importance-color: #f6c177
+    border-left-color: var(--importance-color)
+  &--mastered
+    --importance-bg: #18392e
+    --importance-color: #81dbaf
+    border-left-color: var(--importance-color)
+  &:hover
+    border-color: var(--importance-color)
+
+.mistake-action__button:disabled
+  background: var(--site-muted)
+  color: var(--site-sub)
+  border-color: var(--site-line)
+
+.mistake-problem__title a:hover, .mistake-book__empty a, .training__problems .col--problem-name a:hover,
+.record_main__table .col--problem-name > a:hover, .record-list__empty a, .record-list__page-link,
+.ui-v2-problem-main .problem-student-unac-button:hover, .ui-v2-problem-main .problem-student-unac-button.is-active
+  color: var(--site-accent)
+
+// These controls have important declarations in the page-specific styles.
+.ui-v2-training-detail__secondary-button,
+.ui-v2-problem-main #searchForm .search > input[name="q"],
+.ui-v2-problem-main #searchForm .search > .search-sort
+  background: var(--site-muted) !important
+  color: var(--site-ink) !important
+  border-color: var(--site-line) !important
+  &:focus
+    border-color: var(--site-accent) !important
+
+.ui-v2-problem-main
+  .problem__tag-item, .category-filter__body, .chip-list__item .typo-a:hover, .search-tag__item
+    background: var(--site-muted)
+    color: var(--site-sub)
+    border-color: var(--site-line)
+
+.ui-v2-problem-main .data-table tbody tr:hover, .record_main__table tbody tr:hover
+  background: var(--site-soft)
+
+.record-detail
+  --record-detail-surface: var(--site-surface)
+  --record-detail-surface-blue: var(--site-soft)
+  --record-detail-border-strong: #4c5867
+  --record-detail-muted: var(--site-sub)
+  --record-detail-faint: #98a4b3
+  --record-detail-admin: #c9bbff
+  --record-detail-admin-soft: #332f49
+  --record-detail-code: var(--site-bg)
+  --record-detail-shadow: none

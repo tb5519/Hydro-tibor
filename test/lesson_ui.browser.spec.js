@@ -715,7 +715,71 @@ it('notifications fetch the latest invitation after first subscription and remov
     assert.deepEqual(errors, []);
 });
 
+function cameraLayout(panel) {
+    const rect = (element) => element.getBoundingClientRect().toJSON();
+    const controls = Array.from(panel.querySelectorAll('button')).filter((button) => button.getClientRects().length);
+    return {
+        panel: rect(panel), tiles: Array.from(panel.querySelectorAll('[data-lesson-participant]'), rect),
+        clock: rect(panel.querySelector('[role=timer]')), end: rect(panel.querySelector('time')),
+        microphone: rect(panel.querySelector('[data-lesson-microphone]')),
+        blocked: controls.filter((button) => {
+            const { x, y, width, height } = rect(button);
+            return !button.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+        }).map((button) => button.title || button.textContent),
+    };
+}
+
 for (const student of [false, true]) {
+    it(`scales the entire ${student ? 'learner' : 'teacher'} camera panel with usable controls and timer on a small screen`, async (t) => {
+        const room = { ...activeLesson(), scheduledEndAt: new Date(now + 120 * 60000).toISOString() };
+        const { page, errors } = await fixture(t, { student, realMedia: true, lessons: [room], peerOnline: true,
+            viewport: { width: 1024, height: 600 } });
+        await page.locator(student ? '[data-lesson-reminder-join]' : '[data-lesson-home] [data-lesson-join]').click();
+        const panel = page.locator('[data-lesson-media]');
+        const toggle = panel.locator('[data-lesson-compact]');
+        await page.waitForFunction(() => window.messages.some((m) => m.type === 'video') && window.messages.some((m) => m.type === 'audio'));
+        await page.evaluate(() => {
+            const frame = window.messages.find((m) => m.type === 'video');
+            const { teacherUid, studentUid } = window.rows[0];
+            const peer = window.uid === teacherUid ? studentUid : teacherUid;
+            let seq = 0;
+            const send = () => window.connections[0].deliver({ ...frame, uid: peer, streamId: 'peer-camera', seq: ++seq });
+            send(); window.peerFrames = setInterval(send, 200);
+        });
+        await panel.locator('.has-two-pictures').waitFor();
+        const original = await panel.evaluate(cameraLayout);
+        await toggle.click();
+        assert.equal(await toggle.getAttribute('aria-pressed'), 'true');
+        const mini = await panel.evaluate(cameraLayout);
+        const scale = mini.panel.width / original.panel.width;
+        assert(scale > 0.5 && scale < 0.75, 'the mini panel frees up room beside the problem');
+        for (const [small, normal] of [[mini.panel, original.panel], [mini.clock, original.clock], [mini.microphone, original.microphone],
+            [mini.tiles[0], original.tiles[0]], [mini.tiles[1], original.tiles[1]]]) {
+            assert(small.width > 0 && small.height > 0);
+            assert(Math.abs(small.width - normal.width * scale) <= 1 && Math.abs(small.height - normal.height * scale) <= 1,
+                `the clock, both pictures and controls keep their proportions: ${JSON.stringify({ small, normal, scale })}`);
+        }
+        await page.setViewportSize({ width: 320, height: 320 });
+        const narrow = await panel.evaluate(cameraLayout);
+        assert(narrow.panel.left >= 0 && narrow.panel.right <= 320 && narrow.panel.top >= 0 && narrow.panel.bottom <= 320);
+        assert(narrow.clock.right <= narrow.end.left && narrow.end.width > 0 && narrow.end.right <= narrow.panel.right);
+        assert.equal(await panel.getByRole('timer').textContent(), '120:00');
+        assert.equal(await panel.locator('time').textContent(), '12:00');
+        assert.deepEqual(narrow.blocked, []);
+        const microphone = panel.locator('[data-lesson-microphone]');
+        await microphone.click();
+        assert.equal(await microphone.getAttribute('data-state'), 'off');
+        await panel.locator('[data-lesson-media-leave]').click();
+        await panel.locator('[data-lesson-exit-cancel]').click();
+        await page.setViewportSize({ width: 1024, height: 600 });
+        await toggle.click();
+        assert.equal(await toggle.getAttribute('aria-pressed'), 'false');
+        assert(Math.abs((await panel.boundingBox()).width - original.panel.width) <= 1);
+        assert.equal(await microphone.getAttribute('data-state'), 'off');
+        await page.evaluate(() => clearInterval(window.peerFrames));
+        assert.deepEqual(errors, []);
+    });
+
     it(`shows the timetable countdown in the ${student ? 'learner' : 'teacher'} camera header, independent of lesson duration`, async t => {
         const room = lesson({ status: 'active', teacherJoined: true, startAt: new Date(now - 36 * 60000).toISOString(),
             scheduledEndAt: new Date(now + 6 * 60000).toISOString() });

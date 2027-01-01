@@ -234,8 +234,12 @@ async function studentPermissionsTest(teacher, pupil, socket) {
     await draft.waitFor({ state: 'detached' });
     assert.equal(await pupil.locator(board + ' textarea').isVisible(), false);
 
-    // The local room also rejects ordinary edits already in flight when the teacher locks editing.
-    const denied = [['board:edit', 'BOARD_READ_ONLY'], ['board:permissions', 'FORBIDDEN']].map(([operation, code]) => socket.waitForEvent('framereceived', {
+    // Old tabs can still send control messages. Neither permission nor board state may change.
+    const world = surface + ' .obo-board__world';
+    const originalTop = await waitForSameTop(teacher, pupil);
+    const denied = [
+        ['board:edit', 'BOARD_READ_ONLY'], ['board:visibility', 'BOARD_READ_ONLY'], ['board:permissions', 'FORBIDDEN'],
+    ].map(([operation, code]) => socket.waitForEvent('framereceived', {
         predicate: frame => {
             try {
                 const m = JSON.parse(String(frame.payload));
@@ -250,6 +254,8 @@ async function studentPermissionsTest(teacher, pupil, socket) {
         for (const payload of [
             { type: 'board:edit', requestId: 'readonly-request', base: 0, item: { ...textItem, id } },
             { type: 'board:preview', previewId: id, item: textItem },
+            { type: 'board:viewport', top: 5290 },
+            { type: 'board:visibility', presentationId: 'student-close-locked', open: false },
             { type: 'board:permissions', permissionId: 'student-attempt', studentCanEdit: true },
         ]) socket.send(JSON.stringify({ ...payload, sessionId }));
     });
@@ -265,20 +271,36 @@ async function studentPermissionsTest(teacher, pupil, socket) {
     await teacher.locator(board + ' textarea').press('Escape');
 
     const bounds = await pupil.locator(surface).boundingBox();
+    const originalBox = await pupil.locator(board).boundingBox();
+    const handle = await pupil.locator(board + ' [data-board-drag]').boundingBox();
+    assert.ok(await pupil.locator(board + ' [aria-label="收起演示板"]').isDisabled());
     await pupil.mouse.move(bounds.x + 70, bounds.y + 45);
     await pupil.mouse.wheel(0, 340);
-    await pupil.waitForFunction(selector => {
-        const matrix = new DOMMatrixReadOnly(getComputedStyle(document.querySelector(selector)).transform);
-        return Math.abs(matrix.m42 / matrix.m22) > 200;
-    }, surface + ' .obo-board__world');
-    await waitForSameTop(pupil, teacher);
-    await tool(pupil, '收起演示板').click();
-    await teacher.locator(board).waitFor({ state: 'hidden' });
-    await pupil.locator(launch).click();
-    await pupil.locator(board + '[data-readonly="true"]').waitFor();
-    await waitForPresentedBoard(teacher);
+    await mouseDrag(pupil, bounds.x + 70, bounds.y + 100, 12, 55);
+    await mouseDrag(pupil, handle.x + 22, handle.y + 10, 88, 37);
+    await pupil.keyboard.press('Escape');
+    await pupil.waitForTimeout(150);
+    assert.deepEqual(await pupil.locator(board).boundingBox(), originalBox);
+    assert.equal(await pupil.locator(world).evaluate(worldTop), originalTop);
+    assert.equal(await teacher.locator(world).evaluate(worldTop), originalTop);
+
+    const teacherBounds = await teacher.locator(surface).boundingBox();
+    await teacher.mouse.move(teacherBounds.x + 50, teacherBounds.y + 80);
+    await teacher.mouse.wheel(0, 340);
+    await teacher.waitForFunction(({ world, originalTop }) => {
+        const matrix = new DOMMatrixReadOnly(getComputedStyle(document.querySelector(world)).transform);
+        return Math.abs(-matrix.m42 / matrix.m22 - originalTop) > 200;
+    }, { world, originalTop });
+    await waitForSameTop(teacher, pupil);
+    await tool(teacher, '收起演示板').click();
+    await pupil.locator(board).waitFor({ state: 'hidden' });
+    assert.equal(await pupil.locator(launch).isVisible(), false);
+    await startFromLauncher(teacher);
+    await pupil.locator(board + '[data-board-locked="true"]').waitFor();
     await pupil.reload({ waitUntil: 'domcontentloaded' });
-    await pupil.locator(board + '[data-readonly="true"]').waitFor();
+    await pupil.locator(board + '[data-board-locked="true"]').waitFor();
+    await waitForSameTop(teacher, pupil);
+    assert.ok(await pupil.locator(board + ' [aria-label="收起演示板"]').isDisabled());
     await toggle.click();
     await pupil.locator(board + '[data-readonly="false"]').waitFor();
 }

@@ -91,7 +91,7 @@ html.layout--basic[data-site-theme]:not([data-site-theme="default"]):not([data-p
 
 // Content tokens are deliberately kept off the root, floating tools and
 // the communication shell. Keep legacy dark content on its own dark rules.
-html.layout--basic[data-site-theme]:not([data-site-theme="default"]):not([data-page^="scratch_editor"]):not(.theme--dark) > body:not(.mode--scratchpad):not(.online-ide-mode) > #panel > .main
+html.layout--basic[data-site-theme]:not([data-site-theme="default"]):not([data-page^="scratch_editor"]):not(.theme--dark:not([data-site-theme="ink"])) > body:not(.mode--scratchpad):not(.online-ide-mode) > #panel > .main
   --ui-v2-bg: var(--site-bg)
   --ui-v2-surface-muted: var(--site-muted)
   --ui-v2-border: var(--site-line)
@@ -117,7 +117,7 @@ html.layout--basic[data-site-theme]:not([data-site-theme="default"]):not([data-p
     box-shadow: var(--site-shadow)
 
   .section__header, .homework-queue__overview
-    background: linear-gradient(110deg, var(--site-muted), #fff)
+    background: linear-gradient(110deg, var(--site-muted), var(--site-surface, #fff))
     border-color: var(--site-line)
     border-radius: var(--site-radius) var(--site-radius) 0 0
 
@@ -133,8 +133,8 @@ html.layout--basic[data-site-theme]:not([data-site-theme="default"]):not([data-p
 
   .menu__link.active, .button.primary:not(.disabled):not(:disabled)
     color: #fff
-    background: var(--site-accent)
-    border-color: var(--site-accent)
+    background: var(--site-action, var(--site-accent))
+    border-color: var(--site-action, var(--site-accent))
     &:hover
       background: var(--site-strong)
       border-color: var(--site-strong)
@@ -156,11 +156,11 @@ html.layout--basic[data-site-theme]:not([data-site-theme="default"]):not([data-p
   // Color only the HTML fallback inside pop-out artwork, never the transparent perimeter.
   .ui-v2-home__hero:not(.ui-v2-home__hero--popout),
   .ui-v2-home__hero--popout .ui-v2-home__hero-visual, .ui-v2-training-detail__hero, .mistake-book__head
-    background: linear-gradient(120deg, #fff, var(--site-muted) 38%, var(--site-soft))
+    background: linear-gradient(120deg, var(--site-surface, #fff), var(--site-muted) 38%, var(--site-soft))
     border-color: var(--site-line)
 
   .ui-v2-home__hero-panel
-    background: linear-gradient(150deg, #ffffffd9, var(--site-soft))
+    background: linear-gradient(150deg, var(--site-surface, #ffffffd9), var(--site-soft))
     border-color: var(--site-line)
   .ui-v2-home__hero-code, .ui-v2-home__eyebrow
     color: var(--site-accent)
@@ -213,12 +213,12 @@ html.layout--basic[data-site-theme]:not([data-site-theme="default"]):not([data-p
     --dqd-ink: var(--site-ink)
     --dqd-blue: var(--site-accent)
     --dqd-line: var(--site-line)
-    background: linear-gradient(150deg, var(--site-muted), #fff)
+    background: linear-gradient(150deg, var(--site-muted), var(--site-surface, #fff))
   .broadcast-admin
     --broadcast-accent: var(--site-accent)
     --broadcast-ink: var(--site-ink)
 
-html.theme--dark[data-site-theme]:not([data-site-theme="default"])
+html.theme--dark[data-site-theme]:not([data-site-theme="default"]):not([data-site-theme="ink"])
   --site-nav: var(--site-night)
   --site-nav-ink: #eef3fa
   --site-nav-active: var(--site-light)
@@ -430,7 +430,9 @@ html.page--user_login[data-site-theme]:not([data-site-theme="default"])
   .one-login__welcome h1 span, .one-login__lostpass
     color: var(--site-accent)
   .one-login__submit.button.primary
-    background: var(--site-accent)
-    border-color: var(--site-accent)
+    background: var(--site-action, var(--site-accent))
+    border-color: var(--site-action, var(--site-accent))
     &:hover
       background: var(--site-strong)
+
+@import './ink'

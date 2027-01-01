@@ -40,6 +40,7 @@ export function createShareWhiteboard(send: (message: any) => boolean, randomId:
   let pendingPermission: PermissionChange | null = null;
   let permissionTimer = 0;
   let permissionVersion = -1;
+  let permissionReady = false;
   let studentCanEdit = true;
   let viewportVersion = -1;
   let viewportTop = 0;
@@ -54,14 +55,54 @@ export function createShareWhiteboard(send: (message: any) => boolean, randomId:
   const images = new Map<string, string>();
   const failedImages = new Set<string>();
   let pending: Edit[] = [];
+  let position: { x: number, y: number } | null = null;
+  let drag: { id: number, x: number, y: number, left: number, top: number } | null = null;
+  let moved = false;
 
+  function canControl() {
+    return teacher || (permissionReady && studentCanEdit);
+  }
+  function positionLauncher() {
+    if (!position || launch.hidden) return;
+    const view = window.visualViewport;
+    const left = view?.offsetLeft || 0;
+    const top = view?.offsetTop || 0;
+    const x = Math.max(left + 6, Math.min(position.x, left + (view?.width || innerWidth) - launch.offsetWidth - 6));
+    const y = Math.max(top + 6, Math.min(position.y, top + (view?.height || innerHeight) - launch.offsetHeight - 6));
+    Object.assign(launch.style, { left: `${x}px`, top: `${y}px`, right: 'auto', bottom: 'auto' });
+  }
+  function updateLauncher() {
+    launch.disabled = !canControl() || (!teacher && !online);
+    launch.hidden = !!options.companion || !room || opened || launch.disabled;
+    if (launch.hidden) {
+      if (drag && launch.hasPointerCapture?.(drag.id)) launch.releasePointerCapture(drag.id);
+      drag = null;
+      moved = false;
+    } else positionLauncher();
+  }
+  function cancelStudentActions() {
+    pendingPresentation = null;
+    clearTimeout(viewportTimer);
+    viewportTimer = 0;
+    queuedViewport = undefined;
+    followingPeerViewport = false;
+    clearTimeout(editTimer);
+    waitingEdit = '';
+    for (const change of pending) if (!saved.has(change.id)) images.delete(change.id);
+    pending = [];
+    if (opened && editor) {
+      editor.setItems([...saved.values()]);
+      editor.setViewport(viewportTop);
+    }
+  }
   function sendBoard(payload: any) {
+    if (!canControl() && !['board:sync', 'board:image', 'board:presentation-sync'].includes(payload.type)) return false;
     return !!room && online && send({ ...payload, sessionId: room.sessionId });
   }
   function syncPresentation() {
     clearTimeout(presentationTimer);
     if (!room || !online) return;
-    if (pendingPresentation) sendBoard({ type: 'board:visibility', ...pendingPresentation });
+    if (pendingPresentation && canControl()) sendBoard({ type: 'board:visibility', ...pendingPresentation });
     else sendBoard({ type: 'board:presentation-sync' });
     presentationTimer = window.setTimeout(syncPresentation, 6000);
   }
@@ -76,6 +117,7 @@ export function createShareWhiteboard(send: (message: any) => boolean, randomId:
     permissionTimer = window.setTimeout(syncPermission, 6000);
   }
   function receivePresentation(message: any) {
+    const stalePermission = Number.isSafeInteger(message.permissionVersion) && message.permissionVersion < permissionVersion;
     if (!Number.isSafeInteger(message.presentationVersion) || message.presentationVersion < 0
       || (message.presentationId !== null && (typeof message.presentationId !== 'string'
         || !/^[a-zA-Z0-9_-]{8,96}$/.test(message.presentationId)))) return;
@@ -83,13 +125,18 @@ export function createShareWhiteboard(send: (message: any) => boolean, randomId:
       && pendingPresentation.open === message.acknowledgedOpen) {
       pendingPresentation = null;
     }
-    if (message.presentationVersion >= presentationVersion) {
+    if (!stalePermission && message.presentationVersion >= presentationVersion) {
       presentationVersion = message.presentationVersion;
       activePresentationId = message.presentationId;
     }
+    const resume = !teacher && !permissionReady;
     receivePermission(message);
+    if (stalePermission) return;
     receiveViewport(message);
-    if (pendingPresentation) return;
+    if (pendingPresentation) {
+      if (resume && canControl()) syncPresentation();
+      return;
+    }
     clearTimeout(presentationTimer);
     if (activePresentationId) void open(true);
     else if (opened) close(true);
@@ -105,18 +152,24 @@ export function createShareWhiteboard(send: (message: any) => boolean, randomId:
       return;
     }
     permissionVersion = message.permissionVersion;
+    permissionReady = true;
+    const wasAllowed = studentCanEdit;
     studentCanEdit = message.studentCanEdit;
     if (!studentCanEdit) {
       for (const [id, value] of previews) if (value.student) clearPreview(id);
       if (!teacher) {
-        pending = pending.filter(change => change.requestId === waitingEdit);
-        showItems();
+        cancelStudentActions();
+        // Old servers can send just the permission change. Recover any
+        // unacknowledged local open/close from the teacher's current view.
+        if (wasAllowed && !Number.isSafeInteger(message.presentationVersion)) syncPresentation();
       }
     }
     editor?.setStudentCanEdit(pendingPermission?.studentCanEdit ?? studentCanEdit);
+    updateLauncher();
     status();
   }
   function receiveViewport(message: any) {
+    if (message.student && (!studentCanEdit || message.permissionVersion < permissionVersion)) return;
     if (!Number.isSafeInteger(message.viewportVersion) || message.viewportVersion < viewportVersion
       || (message.viewportVersion === viewportVersion && !viewportResync)
       || !Number.isFinite(message.top)) return;
@@ -127,26 +180,26 @@ export function createShareWhiteboard(send: (message: any) => boolean, randomId:
     if (!opened) return;
     const own = message.viewportId?.startsWith?.(`${viewportClientId}_`);
     const ownLatest = message.viewportId === `${viewportClientId}_${viewportSequence}` && queuedViewport === undefined;
-    if (reapply || !own || (ownLatest && followingPeerViewport)) {
+    if (reapply || !canControl() || !own || (ownLatest && followingPeerViewport)) {
       editor?.setViewport(viewportTop);
       followingPeerViewport = !own;
     }
   }
   function sendViewport() {
     viewportTimer = 0;
-    if (queuedViewport === undefined || !opened) return;
+    if (queuedViewport === undefined || !opened || !canControl()) return;
     const top = queuedViewport;
     queuedViewport = undefined;
     sendBoard({ type: 'board:viewport', top, viewportId: `${viewportClientId}_${++viewportSequence}` });
   }
   function queueViewport(top: number) {
-    if (!opened || !online) return;
+    if (!opened || !online || !canControl()) return;
     followingPeerViewport = false;
     queuedViewport = top;
     if (!viewportTimer) viewportTimer = window.setTimeout(sendViewport, 48);
   }
   function canEdit() {
-    return !!room && online && revision >= 0 && (teacher || studentCanEdit) && (!syncing || !!options.companion);
+    return !!room && online && revision >= 0 && canControl() && (!syncing || !!options.companion);
   }
   function clearPreview(id: string) {
     previews.delete(id);
@@ -173,6 +226,9 @@ export function createShareWhiteboard(send: (message: any) => boolean, randomId:
   function status() {
     if (!editor || !opened) return;
     const readonly = !teacher && !studentCanEdit;
+    // While rejoining, preserve an unfinished draft until the teacher's
+    // permission arrives. No local view actions should outrun that snapshot.
+    editor.element.inert = !teacher && online && !permissionReady;
     editor.setEditable(canEdit(), readonly);
     editor.setStatus(!online ? '连接中断，正在重连…'
       : syncing || revision < 0 ? '正在同步演示板…' : readonly ? '老师已将演示板设为只读' : notice);
@@ -227,17 +283,14 @@ export function createShareWhiteboard(send: (message: any) => boolean, randomId:
     options.onClose?.(remote);
   }
   function close(remote = false) {
-    if (!opened) return;
+    if (!opened || (!remote && !canControl())) return;
     if (!remote) {
       clearTimeout(viewportTimer); sendViewport();
       publishPresentation(false);
     }
     opened = false; importAttempt++; editor?.close(); clearPreviews();
-    launch.hidden = !!options.companion || !room; launch.setAttribute('aria-expanded', 'false');
-    if (!launch.hidden) {
-      positionLauncher();
-      if (!remote) launch.focus({ preventScroll: true });
-    }
+    updateLauncher(); launch.setAttribute('aria-expanded', 'false');
+    if (!launch.hidden && !remote) launch.focus({ preventScroll: true });
     if (!pending.length) { clearTimeout(takingSnapshot); syncing = false; }
     if (options.onClose) {
       deferredClose = { remote };
@@ -245,10 +298,12 @@ export function createShareWhiteboard(send: (message: any) => boolean, randomId:
     }
   }
   async function open(remote = false) {
-    if (!room || opened) return;
+    if (!room || opened || (!remote && (!canControl() || (!teacher && !online)))) return;
     const attempt = ++importAttempt;
     deferredClose = null;
-    opened = true; launch.setAttribute('aria-expanded', 'true');
+    opened = true;
+    updateLauncher();
+    launch.setAttribute('aria-expanded', 'true');
     if (!remote) publishPresentation(true);
     try {
       if (!editor) {
@@ -278,7 +333,9 @@ export function createShareWhiteboard(send: (message: any) => boolean, randomId:
     } catch {
       if (attempt !== importAttempt) return;
       if (options.onOpenError) { options.onOpenError(); return; }
-      close(remote); launch.textContent = '重试演示板'; launch.title = '演示板加载失败，点击重试';
+      close(remote || !canControl());
+      launch.textContent = '重试演示板';
+      launch.title = '演示板加载失败，点击重试';
     }
   }
   function pauseWire() {
@@ -292,9 +349,15 @@ export function createShareWhiteboard(send: (message: any) => boolean, randomId:
     editor?.destroy(); editor = null;
     pending = []; images.clear(); failedImages.clear(); saved.clear(); revision = -1;
     pendingPresentation = null; teacher = false; presentationVersion = -1; activePresentationId = null;
-    pendingPermission = null; studentCanEdit = true; permissionVersion = -1;
+    pendingPermission = null;
+    studentCanEdit = true;
+    permissionVersion = -1;
+    permissionReady = false;
     viewportVersion = -1; viewportTop = 0; followingPeerViewport = false; viewportResync = true;
-    room = null; connection = ''; notice = ''; launch.hidden = true;
+    room = null;
+    connection = '';
+    notice = '';
+    updateLauncher();
     launch.textContent = '演示板'; launch.title = '打开演示板，可拖动调整位置'; launch.setAttribute('aria-expanded', 'false');
   }
   function bind(next: Room | null, connected: boolean, isTeacher = !!options.companion) {
@@ -315,7 +378,10 @@ export function createShareWhiteboard(send: (message: any) => boolean, randomId:
       return;
     }
     if (!options.companion && !launch.isConnected) document.body.append(launch);
-    launch.hidden = !!options.companion || (opened && !!editor); positionLauncher();
+    // Ask for current permissions before exposing the button or replaying
+    // a student's pending commands on a replacement transport.
+    if (!teacher && online) permissionReady = false;
+    updateLauncher();
     syncPresentation(); syncPermission();
     if (opened && editor) { if (!wasAttached) editor.open(); editor.element.hidden = false; }
     if (opened && !editor) { opened = false; void open(true); }
@@ -323,7 +389,8 @@ export function createShareWhiteboard(send: (message: any) => boolean, randomId:
   }
   function receive(message: any) {
     if (!room || message.sessionId !== room.sessionId || (message.connectionId && message.connectionId !== connection)) return;
-    if (message.type === 'board:presentation') {
+    if (message.type === 'board:presentation'
+      || (message.type === 'board:permissions' && Number.isSafeInteger(message.presentationVersion))) {
       receivePresentation(message);
     } else if (message.type === 'board:permissions') {
       receivePermission(message);
@@ -346,6 +413,7 @@ export function createShareWhiteboard(send: (message: any) => boolean, randomId:
       }
     } else if (message.type === 'board:state') {
       if (!Number.isSafeInteger(message.revision) || message.revision < revision || !Array.isArray(message.items)) return;
+      receivePermission(message);
       clearTimeout(takingSnapshot); syncing = false; revision = message.revision; saved.clear();
       for (const item of message.items) saved.set(item.id, item);
       // An acknowledged write may have reached the database just before a socket drop.
@@ -382,7 +450,16 @@ export function createShareWhiteboard(send: (message: any) => boolean, randomId:
       clearTimeout(imageTimer); waitingImage = ''; images.set(message.imageId, message.imageData);
       showItems(); nextImage();
     } else if (message.type === 'board:error') {
-      if (message.operation === 'board:visibility' && pendingPresentation?.presentationId === message.presentationId) {
+      if (!teacher && message.code === 'BOARD_READ_ONLY') {
+        // A denial can beat the broadcast to this socket. Stop retries now,
+        // then reconcile against the latest version, including a quick unlock.
+        studentCanEdit = false;
+        cancelStudentActions();
+        updateLauncher();
+        status();
+        syncPresentation();
+        if (opened) sync();
+      } else if (message.operation === 'board:visibility' && pendingPresentation?.presentationId === message.presentationId) {
         if (['FORBIDDEN', 'INVALID_BOARD', 'ENDED'].includes(message.code)) {
           pendingPresentation = null; syncPresentation();
         }
@@ -427,25 +504,14 @@ export function createShareWhiteboard(send: (message: any) => boolean, randomId:
     }
   }
 
-  let position: { x: number; y: number } | null = null;
-  let drag: { id: number; x: number; y: number; left: number; top: number } | null = null;
-  let moved = false;
-  function positionLauncher() {
-    if (!position || launch.hidden) return;
-    const view = window.visualViewport;
-    const left = view?.offsetLeft || 0; const top = view?.offsetTop || 0;
-    const x = Math.max(left + 6, Math.min(position.x, left + (view?.width || innerWidth) - launch.offsetWidth - 6));
-    const y = Math.max(top + 6, Math.min(position.y, top + (view?.height || innerHeight) - launch.offsetHeight - 6));
-    Object.assign(launch.style, { left: x + 'px', top: y + 'px', right: 'auto', bottom: 'auto' });
-  }
   launch.addEventListener('pointerdown', e => {
-    if (e.button || !e.isPrimary) return;
+    if (!canControl() || launch.hidden || e.button || !e.isPrimary) return;
     const rect = launch.getBoundingClientRect(); moved = false;
     drag = { id: e.pointerId, x: e.clientX, y: e.clientY, left: rect.left, top: rect.top };
     try { launch.setPointerCapture(e.pointerId); } catch { drag = null; }
   });
   launch.addEventListener('pointermove', e => {
-    if (!drag || e.pointerId !== drag.id) return;
+    if (!canControl() || !drag || e.pointerId !== drag.id) return;
     const dx = e.clientX - drag.x; const dy = e.clientY - drag.y;
     if (!moved && Math.hypot(dx, dy) < 5) return;
     moved = true; position = { x: drag.left + dx, y: drag.top + dy };

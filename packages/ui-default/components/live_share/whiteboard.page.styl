@@ -28,6 +28,17 @@
     box-sizing: border-box
   &[hidden], [hidden]
     display: none !important
+  &[data-board-locked=true]
+    touch-action: none
+    overscroll-behavior: none
+    user-select: none
+    -webkit-touch-callout: none
+    .obo-board__handle, .obo-board__surface, .obo-board__surface[data-tool] .obo-board__item
+      cursor: default
+    .obo-board__surface
+      overflow: clip
+    .obo-board__status, .obo-board__help
+      color: var(--board-green)
   button
     appearance: none
     box-shadow: none

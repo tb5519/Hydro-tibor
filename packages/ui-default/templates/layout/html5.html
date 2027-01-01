@@ -89,7 +89,7 @@
     {% block body %}{% endblock %}
     {% include "partials/broadcast_dialog.html" %}
   {% else %}
-    <div style="position:fixed;inset:0;display:grid;place-items:center;background:#edf0f2;color:#657b8f;font-size:14px" role="status">正在打开页面…</div>
+    <div style="position:fixed;inset:0;display:grid;place-items:center;background:var(--site-bg,#edf0f2);color:var(--site-sub,#657b8f);font-size:14px" role="status">正在打开页面…</div>
     <noscript><iframe src="{{ handler.context.request.url }}" title="OneByOne 页面" style="position:fixed;inset:0;width:100%;height:100%;border:0"></iframe></noscript>
   {% endif %}
   {% include "partials/teacher_assistant.html" %}

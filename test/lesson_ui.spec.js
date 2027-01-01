@@ -688,6 +688,8 @@ it('lesson styling compiles with the camera panel and keeps responsive sizing as
     const css = stylus.render(fs.readFileSync(file, 'utf8'), { filename: file });
     assert.match(css, /width: min\(620px, calc\(100vw - 32px\)\)/);
     assert.match(css, /\.lesson-media/);
+    assert.match(css, /transform: scale\(var\(--lesson-scale, 1\)\)/);
+    assert.match(css, /\[data-lesson-resize\][^{]*\{[^}]*touch-action: none/);
 });
 
 it('the teacher can find every unfinished historical lesson and see ended and cancelled records below the arranged list', async t => {

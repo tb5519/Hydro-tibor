@@ -163,7 +163,12 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
     const t = key as Tool; const b = button(t, label, () => choose(t)); b.dataset.boardTool = t; tools.set(t, b); toolbar.append(b);
   }
   const fileInput = make('input', ''); fileInput.type = 'file'; fileInput.accept = 'image/png,image/jpeg,image/webp,image/gif,image/avif,image/bmp'; fileInput.hidden = true;
-  const fileButton = button('image', '插入图片', () => fileInput.click()); toolbar.append(fileButton);
+  let imageGeneration = 0;
+  let pickerGeneration = 0;
+  const fileButton = button('image', '插入图片', () => {
+    pickerGeneration = imageGeneration;
+    fileInput.click();
+  }); toolbar.append(fileButton);
   const palette = make('div', 'obo-board__palette'); palette.setAttribute('role', 'group'); palette.setAttribute('aria-label', '线条和文字颜色');
   for (const [label, value] of colors) {
     const b = make('button', 'obo-board__swatch'); b.type = 'button'; b.style.setProperty('--ink', value);
@@ -178,6 +183,7 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
   const editPermission = actions.onStudentEditingChange ? make('button', 'obo-board__permission', '允许学员编辑') : null;
   if (editPermission) {
     editPermission.type = 'button'; editPermission.setAttribute('role', 'switch');
+    editPermission.title = '关闭后，学员只能跟随老师观看，不能编辑、滚动、移动或收起演示板';
     editPermission.setAttribute('aria-checked', 'true');
     editPermission.addEventListener('click', () => actions.onStudentEditingChange?.(!studentCanEdit));
     toolbar.append(editPermission);
@@ -187,6 +193,7 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
   const world = make('div', 'obo-board__world'); surface.append(world);
   const footer = make('div', 'obo-board__footer');
   const help = make('span', 'obo-board__help', actions.companion ? '笔尖原地轻点两下切换画笔与橡皮擦 · 用「选择」拖动画布' : '按住右键画线 · 上下滚动可延伸 · 可直接粘贴图片');
+  const editingHelp = help.textContent;
   const locate = button('focus', '定位最近内容', () => {
     const item = (lastEdited && items.get(lastEdited)) || activeItem();
     panTo(item ? item.y + item.height / 2 - surface.clientHeight / zoom / 2 : 0, true);
@@ -197,6 +204,7 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
   const nodes = new Map<string, HTMLElement>();
   const previews = new Map<string, { node: HTMLElement; timeout: number }>();
   let selected = ''; let lastEdited = ''; let zoom = 1; let top = 0; let editable = true; let destroyed = false;
+  let locked = false;
   let typing: { node: HTMLTextAreaElement; item: WhiteboardItem } | null = null;
   let draft: HTMLElement | null = null; let previousFocus: HTMLElement | null = null;
   let leftRatio = 0.5; let topRatio = 0.4;
@@ -253,6 +261,7 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
     layout();
   }
   function panTo(y: number, notify = false) {
+    if (locked && notify) return;
     const previous = top;
     top = clamp(y, -yLimit, yLimit);
     world.style.transform = `scale(${zoom}) translateY(${-top}px)`;
@@ -457,10 +466,17 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
       node.style.height = `${height}px`;
       return height;
     };
-    const update = () => offerPreview({ ...item, text: node.value, height: resize() });
+    const update = () => {
+      if (typing?.node === node && editable) offerPreview({ ...item, text: node.value, height: resize() });
+    };
     resize(); node.addEventListener('input', update);
-    node.addEventListener('compositionstart', () => { composing = true; });
-    node.addEventListener('compositionend', () => { composing = false; update(); notifyIdle(); });
+    node.addEventListener('compositionstart', () => { if (typing?.node === node) composing = true; });
+    node.addEventListener('compositionend', () => {
+      if (typing?.node !== node) return;
+      composing = false;
+      update();
+      notifyIdle();
+    });
     node.addEventListener('blur', () => { if (typing?.node === node) finishText(); });
     node.addEventListener('keydown', ev => {
       if (ev.isComposing || ev.keyCode === 229) return;
@@ -487,22 +503,35 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
     endPreview(item.id, committed);
     composing = false; node.remove(); nodes.get(item.id)?.removeAttribute('hidden'); notifyIdle();
   }
+  function setStatus(message: string) {
+    status.textContent = message;
+    status.title = message;
+  }
   async function insertImage(file: File) {
     if (!editable || element.hidden || destroyed) return;
+    const generation = imageGeneration;
     finishText(); const center: Point = [worldWidth / 2, top + surface.clientHeight / (zoom * 2)];
     importingImages++;
     try {
       const raster = await prepareImage(file, doc);
-      if (!editable || element.hidden || destroyed) return;
+      if (!editable || element.hidden || destroyed || generation !== imageGeneration) return;
       const scale = Math.min(1, 520 / raster.width, 400 / raster.height);
       const width = Math.max(1, Math.round(raster.width * scale)), height = Math.max(1, Math.round(raster.height * scale));
       const key = id(); choose('select');
       actions.onEdit({ id: key, imageId: key, kind: 'image', width, height, x: Math.round(center[0]-width/2), y: coord(center[1]-height/2) }, raster.data);
       select(key);
-    } catch (err) { if (!destroyed) setStatus(err instanceof Error ? err.message : '插入图片失败，请重试。'); }
-    finally { importingImages--; notifyIdle(); }
+    } catch (err) {
+      if (!destroyed && generation === imageGeneration) setStatus(err instanceof Error ? err.message : '插入图片失败，请重试。');
+    } finally {
+      importingImages--;
+      notifyIdle();
+    }
   }
-  fileInput.addEventListener('change', () => { const file = fileInput.files?.[0]; if (file) void insertImage(file); fileInput.value = ''; });
+  fileInput.addEventListener('change', () => {
+    const file = fileInput.files?.[0];
+    if (file && pickerGeneration === imageGeneration) void insertImage(file);
+    fileInput.value = '';
+  });
   element.addEventListener('paste', ev => {
     if (element.hidden || !editable || !ev.clipboardData) return;
     const copied = Array.from(ev.clipboardData.items || []).find(i => i.kind === 'file' && i.type.startsWith('image/'));
@@ -776,24 +805,62 @@ export function createWhiteboardEditor(actions: BoardActions, doc: Document = do
   for (const name of ['keydown', 'keyup', 'pointerdown', 'pointerup', 'pointermove', 'click', 'dblclick', 'contextmenu', 'paste']) {
     element.addEventListener(name, ev => ev.stopPropagation());
   }
-  function setStatus(message: string) { status.textContent = message; status.title = message; }
   function setStudentCanEdit(allowed: boolean) {
     studentCanEdit = allowed; editPermission?.setAttribute('aria-checked', String(allowed));
   }
-  function setEditable(value: boolean, discardDraft = false) {
+  // A temporary loss of write access during reconnection still allows local
+  // navigation. Only a teacher lock disables presentation controls as well.
+  function setEditable(allowed: boolean, lockView = !allowed && locked) {
+    const value = allowed && !lockView;
     const restoring = value && !editable;
-    if (!value && gesture?.kind !== 'pan') cancelGesture();
-    if (!value && discardDraft) { finishTap(false); finishText(false); }
-    else if (!value && typing) endPreview(typing.item.id);
+    if (locked !== lockView) {
+      locked = lockView;
+      if (locked) {
+        element.dataset.boardLocked = 'true';
+        imageGeneration++;
+        fileInput.value = '';
+        const moving = positionDrag; positionDrag = null;
+        if (moving && drag.hasPointerCapture?.(moving.id)) drag.releasePointerCapture(moving.id);
+        finishTap(false);
+        finishText(false);
+        cancelGesture();
+        select('');
+      } else delete element.dataset.boardLocked;
+      closeButton.disabled = locate.disabled = locked;
+      if (!actions.companion) {
+        drag.tabIndex = locked ? -1 : 0;
+        drag.title = locked ? '' : '拖动窗口，或使用方向键移动';
+        drag.setAttribute('aria-disabled', String(locked));
+      }
+      surface.tabIndex = locked ? -1 : 0;
+      surface.setAttribute('aria-label', locked ? '演示板，正在跟随老师' : '演示板，上下滚动可延伸');
+      help.textContent = locked ? '正在跟随老师演示' : editingHelp;
+    }
+    if (!value && gesture && gesture.kind !== 'pan') cancelGesture();
+    if (!value && typing) endPreview(typing.item.id);
     if (typing) typing.node.readOnly = !value;
-    editable = value; element.dataset.readonly = String(!value); fileButton.disabled = !value;
-    for (const [key, b] of tools) b.disabled = !value && key !== 'select';
+    editable = value;
+    element.dataset.readonly = String(!value);
+    fileButton.disabled = fileInput.disabled = !value;
+    for (const [key, b] of tools) b.disabled = locked || (!value && key !== 'select');
     for (const b of Array.from(palette.querySelectorAll('button'))) b.disabled = !value;
     deleteButton.disabled = !value || !activeItem();
     if (value && pendingTap && !gesture && win.performance.now() - pendingTap.at >= doubleTapMs) finishTap();
     if (restoring && !element.hidden && typing && typing.node.value !== (typing.item.text || '')) {
       offerPreview({ ...typing.item, text: typing.node.value, height: Math.max(36, typing.node.scrollHeight + 2) });
     }
+  }
+  // Capture local input before any tool/drag handlers. The board still receives
+  // remote open, close, viewport and preview updates through its public API.
+  const blockLockedInput = (event: Event) => {
+    if (!locked && !element.inert) return;
+    if (event.type === 'keydown' && (event as KeyboardEvent).key === 'Tab') return;
+    if (event.cancelable) event.preventDefault();
+    event.stopImmediatePropagation();
+  };
+  for (const name of ['pointerdown', 'pointermove', 'pointerup', 'click', 'dblclick', 'auxclick', 'contextmenu',
+    'wheel', 'touchstart', 'touchmove', 'gesturestart', 'gesturechange', 'keydown', 'keyup', 'paste', 'dragstart', 'drop']) {
+    element.addEventListener(name, blockLockedInput, { capture: true, passive: false });
   }
   function bringToFront() {
     const front = doc.querySelector<HTMLElement>('[data-whiteboard][data-board-front]');

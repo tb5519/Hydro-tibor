@@ -80,10 +80,18 @@ function initSiteTheme(picker: HTMLElement) {
     }
     const index = choices.indexOf(event.target as HTMLButtonElement);
     if (index < 0) return;
-    const steps = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -3, ArrowDown: 3 };
-    if (!Object.hasOwn(steps, event.key)) return;
+    // The bottom tile spans all three columns. Enter it from any column,
+    // then return to the middle column when moving vertically.
+    const last = choices.length - 1;
+    const target = {
+      ArrowLeft: index === 0 ? last : index - 1,
+      ArrowRight: index === last ? 0 : index + 1,
+      ArrowUp: index === last ? last - 2 : (index < 3 ? last : index - 3),
+      ArrowDown: index === last ? 1 : Math.min(last, index + 3),
+    };
+    if (!Object.hasOwn(target, event.key)) return;
     event.preventDefault();
-    choices[(index + steps[event.key] + choices.length) % choices.length].focus();
+    choices[target[event.key]].focus();
   });
   function dismiss(event: Event) {
     if (!panel.hidden && !picker.contains(event.target as Node)) close();

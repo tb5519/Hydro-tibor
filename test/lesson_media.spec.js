@@ -718,6 +718,31 @@ it('teacher stays above learner for either participant and capture targets 960x5
     }
 });
 
+for (const uid of [lesson.teacherUid, lesson.studentUid]) {
+    it(`shrinks and restores UID ${uid}'s classroom without reopening devices or losing mute when storage is blocked`, async (t) => {
+        const f = fixture(t, { uid, manualClock: true, storageDenied: true });
+        await f.media.start(lesson); f.media.setConnected(true);
+        const toggle = f.root.querySelector('[data-lesson-compact]');
+        const microphone = f.root.querySelector('[data-lesson-microphone]');
+        const video = f.root.querySelector('[data-lesson-local-video]');
+        const stream = video.srcObject;
+        const stops = f.audioStops;
+        microphone.click();
+        assert.equal(toggle.getAttribute('aria-pressed'), 'false');
+        for (const mini of [true, false]) {
+            toggle.click();
+            assert.equal(toggle.getAttribute('aria-pressed'), String(mini));
+            assert.equal(f.root.classList.contains('is-mini'), mini);
+            assert.equal(f.root.querySelector('[data-lesson-local-video]').srcObject, stream);
+            assert.equal(f.streams[0].track.readyState, 'live');
+            assert.equal(f.captures.length, 1); assert.equal(f.audioStarts, 1);
+            assert.equal(f.audioStops, stops);
+            assert.equal(f.audio.muted, true); assert.equal(microphone.getAttribute('aria-pressed'), 'false');
+            assert.equal(f.left, 0);
+        }
+    });
+}
+
 it('camera and microphone icons live on the local picture and show clear off and muted states', async (t) => {
     const f = fixture(t, { uid: lesson.studentUid });
     await f.media.start(lesson); f.media.setConnected(true);

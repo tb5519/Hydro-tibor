@@ -16,7 +16,7 @@ import * as share from '../model/live_share';
 import domain from '../model/domain';
 import { switchDirection } from '../model/live_share_switch';
 import {
-    boardExpiry, boardImage, boardPermissions, boardPresentation, BoardPresenter, boardReadOnly, boardState, boardViewport,
+    boardExpiry, boardImage, boardPermissions, boardPresentation, BoardPresenter, boardReadOnly, boardState,
     desktopBoardPresentation, editBoard, setBoardPermissions, setBoardPresentation, setBoardViewport, setBoardVisibility,
 } from '../model/share_board';
 import * as broadcast from '../model/teacher_broadcast';
@@ -164,13 +164,26 @@ abstract class BoardConnection extends ConnectionHandler {
         }
         const { room, permissions } = this.boardLease;
         if (this.disposed || share.transportRetired(room._id)) return;
-        if (payload.type === 'board:viewport') {
-            const state = await setBoardViewport(share.connectionKey(room), payload.top, payload.viewportId);
-            if (!this.disposed && !share.transportRetired(room._id)) emitBoard(room, { type: payload.type, ...state });
-            return;
-        }
         const student = room.teacherUid !== this.user._id;
         if (student && !permissions.studentCanEdit) return;
+        if (payload.type === 'board:viewport') {
+            const state = await setBoardViewport(share.connectionKey(room), payload.top, payload.viewportId,
+                student ? permissions.permissionVersion : undefined);
+            if (!state) {
+                this.revokeBoardLease();
+                return;
+            }
+            if (!this.disposed && !share.transportRetired(room._id)) emitBoard(room, { type: payload.type, student, ...state });
+            return;
+        }
+        // Short-lived room leases do not authorize a learner's pen across a permission change.
+        if (student) {
+            const current = await boardPermissions(share.connectionKey(room));
+            if (this.disposed || share.transportRetired(room._id)) return;
+            if (!current.studentCanEdit || current.permissionVersion !== permissions.permissionVersion) {
+                this.revokeBoardLease(); return;
+            }
+        }
         const id = 'previewId' in payload ? payload.previewId : payload.strokeId;
         const active = 'previewId' in payload ? !!payload.item : !!payload.points.length;
         if (active && this.draftPreviews.size >= 16 && !this.draftPreviews.has(id)) {
@@ -185,26 +198,33 @@ abstract class BoardConnection extends ConnectionHandler {
         let room = await this.boardRoom(payload.sessionId);
         const id = share.connectionKey(room);
         const envelope = { sessionId: room._id, connectionId: id };
-        if (payload.type === 'board:edit' || payload.type === 'board:presentation' || payload.type === 'board:visibility' || payload.type === 'board:permissions') {
+        if (payload.type === 'board:edit' || payload.type === 'board:presentation'
+            || payload.type === 'board:visibility' || payload.type === 'board:permissions') {
             let message: Record<string, any>;
             let changed = true;
+            const student = room.teacherUid !== this.user._id;
+            let studentVersion: number | undefined;
+            if (student && (payload.type === 'board:edit' || payload.type === 'board:visibility')) {
+                const permissions = await boardPermissions(id);
+                if (!permissions.studentCanEdit) throw boardReadOnly();
+                studentVersion = permissions.permissionVersion;
+            }
             if (payload.type === 'board:presentation' || payload.type === 'board:visibility') {
-                if (payload.type === 'board:presentation' && room.teacherUid !== this.user._id) {
+                if (payload.type === 'board:presentation' && student) {
                     throw new LiveShareError('FORBIDDEN', '此演示板开关需要老师操作。');
                 }
-                const result = payload.type === 'board:visibility' ? await setBoardVisibility(id, payload.presentationId, payload.open)
+                const result = payload.type === 'board:visibility'
+                    ? await setBoardVisibility(id, payload.presentationId, payload.open, studentVersion)
                     : await setBoardPresentation(id, this.presenter, payload.presentationId, payload.open);
-                message = { type: 'board:presentation', ...result.state, ...await boardViewport(id) };
+                message = { type: 'board:presentation', ...result.state };
                 changed = result.changed;
             } else if (payload.type === 'board:permissions') {
-                if (room.teacherUid !== this.user._id) throw new LiveShareError('FORBIDDEN', '只有老师可以设置演示板的编辑权限。');
+                if (student) throw new LiveShareError('FORBIDDEN', '只有老师可以设置演示板的操作权限。');
                 const result = await setBoardPermissions(id, payload.permissionId, payload.studentCanEdit);
                 message = { type: 'board:permissions', ...result.state };
                 changed = result.changed;
             } else if (payload.type === 'board:edit') {
-                const student = room.teacherUid !== this.user._id;
-                if (student && !(await boardPermissions(id)).studentCanEdit) throw boardReadOnly();
-                message = { type: 'board:changed', ...await editBoard(id, payload, student), requestId: payload.requestId };
+                message = { type: 'board:changed', ...await editBoard(id, payload, studentVersion), requestId: payload.requestId };
                 this.draftPreviews.delete(payload.item?.id || payload.removeId);
             }
             // If a direction switch committed during the write, its new audience may have read the previous snapshot.
@@ -229,8 +249,7 @@ abstract class BoardConnection extends ConnectionHandler {
             let message: Record<string, any>;
             if (payload.type === 'board:sync') message = { type: 'board:state', ...envelope, ...await boardState(id) };
             else if (payload.type === 'board:presentation-sync') {
-                const [presentation, viewport] = await Promise.all([boardPresentation(id), boardViewport(id)]);
-                message = { type: 'board:presentation', ...envelope, ...presentation, ...viewport };
+                message = { type: 'board:presentation', ...envelope, ...await boardPresentation(id) };
             } else message = { type: 'board:image', ...envelope, imageId: payload.imageId, imageData: await boardImage(id, payload.imageId) };
             if (this.disposed) return;
             if (!await share.currentTransport(room)) throw new LiveShareError('STALE_SESSION', '共享方向已改变，请重新同步。');

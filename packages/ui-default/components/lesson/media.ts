@@ -78,6 +78,9 @@ const VIDEO_BYTES_PER_SECOND = 3 * 1024 * 1024;
 const VIDEO_FRAME_TARGET = Math.floor(VIDEO_BYTES_PER_SECOND / VIDEO_FPS) - 256;
 const MAX_VIDEO_LENGTH = 262144;
 const STALE_VIDEO_MS = 1800;
+const PANEL_WIDTH = 220;
+const MINI_WIDTH = 140;
+const MAX_PANEL_WIDTH = PANEL_WIDTH * 2;
 // The page and the desktop PiP window have separate stylesheets.
 const SHARED_MEDIA_STYLE = `
 .lesson-media__header:has(.lesson-countdown) { container-type:inline-size; }
@@ -145,6 +148,7 @@ ${SHARED_MEDIA_STYLE}
 .lesson-media__icon[data-lesson-noise][data-state=on]{color:#b9fff0;background:#14594f;border-color:#5eead480}
 .lesson-media__icon[data-lesson-noise][data-state=off]{color:#ced7e3;background:#111827df;border-color:#ffffff40}
 .lesson-media__tile-controls.is-teacher{gap:3px}.lesson-media__tile-controls.is-teacher .lesson-media__icon{box-sizing:border-box;width:25px;height:27px;padding:3px}
+.lesson-media__controls [data-lesson-resize]{display:none}
 [hidden]{display:none!important}.lesson-media__pip-composite{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
 `;
 
@@ -272,7 +276,11 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     outputRetry.hidden = !visible;
     pageOutputRetry.hidden = !visible || root.ownerDocument === doc;
   }
+  const compact = control('缩小', 'data-lesson-compact');
   const leave = control('离开课堂', 'data-lesson-media-leave'); leave.className = 'is-danger';
+  const grip = control('', 'data-lesson-resize');
+  grip.title = '拖动调整摄像头窗口大小，也可使用方向键';
+  grip.setAttribute('aria-label', grip.title);
   const exitOverlay = el('div', 'lesson-media__exit'); exitOverlay.hidden = true; exitOverlay.dataset.lessonExitDialog = '';
   exitOverlay.setAttribute('role', 'dialog'); exitOverlay.setAttribute('aria-modal', 'true'); exitOverlay.setAttribute('aria-label', '确认退出课堂');
   const exitCard = el('div', 'lesson-media__exit-card'); const exitTitle = el('strong'); const exitDetail = el('p');
@@ -290,7 +298,10 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     macScreenHelp.append(el('p', '', macSystemPermission(browser, '屏幕录制')), el('p', '', '设置好后回到课堂，点「选择整个屏幕」。'));
     screenStatus.after(macScreenHelp);
   }
-  root.append(header, outputRetry, content, controls, exitOverlay); doc.body.append(root, pageOutputRetry);
+  // The default placement leaves little room to drag towards the bottom right.
+  const startGrip = el('span', 'lesson-media__resize-start');
+  startGrip.title = grip.title; startGrip.setAttribute('aria-hidden', 'true');
+  root.append(header, outputRetry, content, controls, startGrip, exitOverlay); doc.body.append(root, pageOutputRetry);
 
   let current: LessonMediaRoom | null = null;
   let connected = false;
@@ -417,6 +428,9 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
   let remoteReady = false;
   let position: { x: number; y: number } | null = null;
   let drag: { x: number; y: number; left: number; top: number; pointerId: number } | null = null;
+  let sizing: { id: number, x: number, y: number, bounds: DOMRect } | null = null;
+  let panelWidth = PANEL_WIDTH;
+  let returnToDesktop: { width: number, height: number } | null = null;
   let pip: PictureInPictureWindow | null = null;
   let pipPending = false;
   let dockResizeFrame = 0;
@@ -1115,6 +1129,14 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     });
   }
 
+  function updatePanelSizeButton() {
+    const minimized = !pip && (panelWidth < PANEL_WIDTH || !!returnToDesktop);
+    root.classList.toggle('is-mini', minimized);
+    compact.textContent = minimized ? '还原' : '缩小';
+    compact.setAttribute('aria-pressed', String(minimized));
+    compact.title = returnToDesktop ? '还原到桌面置顶悬浮窗' : minimized ? '还原摄像头窗口大小'
+      : pip ? '缩小到网页内，可随时还原桌面置顶' : '缩小摄像头窗口';
+  }
   function render() {
     if (disposed) return;
     setPlaybackRetryVisible(!outputRetry.hidden);
@@ -1191,6 +1213,8 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     noise.setAttribute('aria-pressed', String(noiseWanted));
     desktop.hidden = !!pip || !!fallbackVideo || pipPending || !desktopFailure;
     desktop.disabled = pipPending;
+    compact.disabled = pipPending;
+    updatePanelSizeButton();
     retry.hidden = !rtcFailure && !cameraFailure && !audioFailure && (!!cameraStream || !cameraWanted) && microphoneReady();
     peerLabel.textContent = peerOnline ? '双方已连接' : '等待对方';
     peerLabel.title = peerLabel.textContent;
@@ -1218,7 +1242,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     for (const row of Array.from(content.children) as HTMLElement[]) {
       if (row === grid || row.hidden) continue;
       const style = host.getComputedStyle(row);
-      remaining -= row.getBoundingClientRect().height + parseFloat(style.marginTop || '0') + parseFloat(style.marginBottom || '0');
+      remaining -= row.offsetHeight + Number.parseFloat(style.marginTop || '0') + Number.parseFloat(style.marginBottom || '0');
     }
     if (!beautyControls.hidden) remaining -= beautyControls.offsetHeight + 1;
     remaining -= wide ? 1 : 2;
@@ -1242,10 +1266,25 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     legacyOutputAttempt++; legacyHasSpeech = false; legacyAudioBlocked = false; showPlaybackRetry();
   }
   function place(next: { x: number; y: number }) {
-    const width = root.offsetWidth || 360; const height = root.offsetHeight || 230;
+    // Pointer coordinates and viewport bounds are visual pixels, unlike offsetWidth after scaling.
+    const { width, height } = root.getBoundingClientRect();
     position = { x: Math.max(8, Math.min(Math.max(8, win.innerWidth - width - 8), next.x)),
       y: Math.max(8, Math.min(Math.max(8, win.innerHeight - height - 8), next.y)) };
+    root.style.transformOrigin = 'top left';
     root.style.left = `${position.x}px`; root.style.top = `${position.y}px`; root.style.right = 'auto'; root.style.bottom = 'auto';
+  }
+  function setPanelWidth(width: number, anchor?: DOMRect) {
+    panelWidth = Math.max(MINI_WIDTH, Math.min(MAX_PANEL_WIDTH, Math.round(width)));
+    if (panelWidth === PANEL_WIDTH) root.style.removeProperty('--lesson-scale');
+    else root.style.setProperty('--lesson-scale', String(panelWidth / PANEL_WIDTH));
+    updatePanelSizeButton();
+    if (!position || pip || root.hidden) return;
+    if (!anchor) {
+      place(position);
+      return;
+    }
+    const bounds = root.getBoundingClientRect();
+    place({ x: anchor.right - bounds.width, y: anchor.bottom - bounds.height });
   }
   function stopCamera() {
     publishCamera(null); beautyTrack?.stop(); beautyTrack = null; triedBeautyCapture = false;
@@ -1386,7 +1425,7 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     if (desktopReservation === reservation) desktopReservation = null;
     try { reservation.window?.close(); } catch { /* The user may already have closed it. */ }
   }
-  function prepareDesktop(): LessonDesktopReservation | undefined {
+  function prepareDesktop(size = { width: PANEL_WIDTH, height: 350 }): LessonDesktopReservation | undefined {
     if (disposed) return;
     const picture = (win as DesktopWindow).documentPictureInPicture;
     if (!picture?.requestWindow) return;
@@ -1394,8 +1433,11 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
       promise: null as unknown as Promise<PictureInPictureWindow>, timer: 0 };
     reservations.add(reservation);
     // This call must run synchronously in the join click, before its REST await.
-    try { reservation.promise = picture.requestWindow({ width: 220, height: 350, preferInitialWindowPlacement: true }); }
-    catch (cause) { reservation.promise = Promise.reject(cause); }
+    try {
+      reservation.promise = picture.requestWindow({ ...size, preferInitialWindowPlacement: true });
+    } catch (cause) {
+      reservation.promise = Promise.reject(cause);
+    }
     const request = reservation.promise.then(next => {
       reservation.window = next;
       if (disposed || reservation.cancelled || next.closed) { next.close(); return next; }
@@ -1452,10 +1494,10 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
       cancelDesktop(reservation);
     } finally { if (attempt === generation) { pipPending = false; render(); } }
   }
-  async function openDesktop() {
+  async function openDesktop(size?: { width: number, height: number }) {
     if (!current || disposed || pipPending || pip || fallbackVideo) return;
     const attempt = generation;
-    const reservation = prepareDesktop();
+    const reservation = prepareDesktop(size);
     if (reservation) { await adoptDesktop(reservation, attempt); return; }
     desktopFailure = ''; pipPending = true; render();
     try {
@@ -1514,6 +1556,10 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     if (!starting) discardPreparedPlayback();
     dismissExit(); beautyExpanded = false;
     release(preserve); current = null; connected = false; peerOnline = false; root.hidden = true;
+    drag = null;
+    sizing = null;
+    returnToDesktop = null;
+    setPanelWidth(PANEL_WIDTH);
   }
   function dismissExit() {
     exitLessonId = ''; exitOverlay.hidden = true;
@@ -1632,6 +1678,55 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     void Promise.all([startCamera(), startAudio()]);
   });
   leave.addEventListener('click', requestExit);
+  compact.addEventListener('click', () => {
+    if (pipPending || !current || disposed) return;
+    if (pip) {
+      // Native PiP has a browser-enforced minimum width. Move the *same* live
+      // panel back to the page, without rejoining or touching any device track.
+      returnToDesktop = { width: pip.innerWidth, height: pip.innerHeight };
+      closeDesktop();
+      setPanelWidth(MINI_WIDTH);
+      win.focus();
+      compact.focus({ preventScroll: true });
+    } else if (returnToDesktop) {
+      const size = returnToDesktop;
+      returnToDesktop = null;
+      setPanelWidth(PANEL_WIDTH);
+      void openDesktop(size); // Keep requestWindow inside this trusted click.
+    } else {
+      setPanelWidth(panelWidth < PANEL_WIDTH ? PANEL_WIDTH : MINI_WIDTH);
+    }
+  });
+  function bindResizeGrip(handle: HTMLElement) {
+    const reverse = handle === startGrip;
+    handle.addEventListener('pointerdown', (event) => {
+      if (event.button !== 0 || pip || sizing || exitLessonId) return;
+      const bounds = root.getBoundingClientRect();
+      if (!reverse) place(bounds);
+      sizing = { id: event.pointerId, x: event.clientX, y: event.clientY, bounds };
+      handle.setPointerCapture?.(event.pointerId);
+      event.preventDefault();
+    });
+    handle.addEventListener('pointermove', (event) => {
+      if (sizing?.id !== event.pointerId || pip) return;
+      const { bounds, x, y } = sizing;
+      const dx = event.clientX - x;
+      const dy = (event.clientY - y) * bounds.width / bounds.height;
+      const delta = Math.abs(dx) >= Math.abs(dy) ? dx : dy;
+      setPanelWidth(bounds.width + (reverse ? -delta : delta), reverse ? bounds : undefined);
+    });
+    const endSize = () => { sizing = null; };
+    handle.addEventListener('pointerup', endSize);
+    handle.addEventListener('pointercancel', endSize);
+    handle.addEventListener('lostpointercapture', endSize);
+  }
+  bindResizeGrip(grip);
+  bindResizeGrip(startGrip);
+  grip.addEventListener('keydown', (event) => {
+    if (pip || !/^Arrow(?:Left|Right|Up|Down)$/.test(event.key)) return;
+    event.preventDefault();
+    setPanelWidth(panelWidth + (event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 10 : -10));
+  });
   header.addEventListener('pointerdown', (event) => {
     if (event.button !== 0 || pip) return;
     const bounds = root.getBoundingClientRect(); drag = { x: event.clientX, y: event.clientY, left: bounds.left, top: bounds.top, pointerId: event.pointerId };
@@ -1648,8 +1743,12 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
     place({ x: bounds.left + (event.key === 'ArrowRight' ? 20 : event.key === 'ArrowLeft' ? -20 : 0),
       y: bounds.top + (event.key === 'ArrowDown' ? 20 : event.key === 'ArrowUp' ? -20 : 0) });
   });
-  const resize = () => { if (position && !pip) place(position); };
+  const resize = () => { if (position && !pip && !root.hidden) place(position); };
   win.addEventListener('resize', resize);
+  // A peer joining, an error message or a beauty panel can change the height
+  // without a viewport resize. Keep the controls inside the page in that case.
+  const panelObserver = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(resize);
+  panelObserver?.observe(root);
   let observingDock = false;
   const dockObserver = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => {
     const host = root.ownerDocument.defaultView;
@@ -2005,7 +2104,11 @@ export function mountLessonMedia(config: { uid: number }, options: MediaOptions)
       win.removeEventListener('pageshow', checkDevices); win.removeEventListener('focus', checkDevices);
       win.navigator.mediaDevices?.removeEventListener?.('devicechange', checkDevices);
       pageConsent.dispose(); desktopConsent?.dispose(); screen?.dispose();
-      dockObserver?.disconnect(); teacherDesktop.dispose(); screenView.dispose(); nativeCamera.dispose();
+      panelObserver?.disconnect();
+      dockObserver?.disconnect();
+      teacherDesktop.dispose();
+      screenView.dispose();
+      nativeCamera.dispose();
       stopCaptureClocks();
       win.clearInterval(staleTimer);
       win.removeEventListener('resize', resize); root.remove(); directAudio.remove(); pageOutputRetry.remove(); mediaStyle.remove();

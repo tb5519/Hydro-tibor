@@ -1,0 +1,193 @@
+// Independent of the legacy dark mode, which also changes editor controls.
+html[data-site-theme="ink"], .site-theme__choice[data-palette="ink"]
+  --site-bg: #111316
+  --site-surface: #1b1e23
+  --site-muted: #23272e
+  --site-line: #363c45
+  --site-ink: #edf1f6
+  --site-sub: #b0bbc9
+  --site-accent: #91c8ff
+  --site-action: #2a65ab
+  --site-strong: #21538e
+  --site-soft: #22364c
+  --site-highlight: #5077a4
+  --site-nav: #16181c
+  --site-nav-ink: #d6dde6
+  --site-nav-active: #a3d1ff
+  --site-nav-hover: #262c34
+  --site-light: #c9e4ff
+  --site-glow: rgba(123, 187, 255, .14)
+  --site-radius: 13px
+  --site-shadow: 0 4px 18px rgba(0, 0, 0, .16)
+
+// The dark swatch spans the last row, with its own miniature page and moon.
+.footer--honors .site-theme .site-theme__choice[data-palette="ink"]
+  grid-column: 1 / -1
+  display: flex
+  align-items: center
+  gap: 8px
+  color: var(--site-ink)
+  background: radial-gradient(ellipse at 100% 100%, #26374e, transparent 65%), var(--site-surface)
+  border-color: #414a56
+  &:hover, &[aria-pressed="true"]
+    border-color: var(--site-accent)
+    color: var(--site-accent)
+  .site-theme__sample
+    width: 29%
+    margin-right: 5px
+    &::after
+      background: linear-gradient(90deg, #343d4c 0 62%, transparent 62% 68%, #343d4c 68%)
+  .site-theme__moon
+    color: var(--site-nav-active)
+  .site-theme__name
+    padding: 0
+  .site-theme__check
+    top: calc(50% - 8px)
+    right: 15px
+    color: #132237
+    box-shadow: none
+
+html[data-site-theme="ink"] .footer--honors .site-theme
+  .site-theme__panel
+    color: var(--site-ink)
+    background: var(--site-surface)
+    border-color: var(--site-line)
+    box-shadow: 0 16px 48px rgba(0, 0, 0, .46)
+  .site-theme__heading span
+    color: var(--site-sub)
+  .site-theme__choice:not(:hover):not([aria-pressed="true"])
+    border-color: #414a56
+    color: #dce3ec
+  .site-theme__status:not(:empty)
+    color: #ffabae
+
+html.layout--basic[data-site-theme="ink"]:not([data-page^="scratch_editor"]) > body:not(.mode--scratchpad):not(.online-ide-mode)
+  background: var(--site-bg)
+  > .nav .dropdown-target.menu, > .dropdown .menu
+    background: var(--site-surface)
+    color: var(--site-ink)
+    .menu__link:not(.active)
+      color: var(--site-ink)
+      &:hover
+        background: var(--site-soft)
+  > #panel > .main
+    color-scheme: dark
+    color: var(--site-ink)
+    --ui-v2-surface: var(--site-surface)
+    --ui-v2-shadow: var(--site-shadow)
+    .section, .section__table-header, .section__tab-main, .section__table-container
+      background-color: var(--site-surface)
+      color: var(--site-ink)
+    .section__title a, .section__header .section__title, .section__body > label, .section__body > form label,
+    .menu__link:not(.active), .typo, .typo h1, .typo h2, .typo h3, .typo h4, .typo strong, .problem__title a
+      color: var(--site-ink)
+    .section__footer, .section__body, .section__list, .section__list > li, .section__tab-header,
+    .menu__seperator, .data-table tr, .data-table th, .data-table td, .pager, .pager__item, hr
+      border-color: var(--site-line)
+    .section__footer, .section__footer a, .section__body .supplementary, .section__tab-header-item,
+    .pager__item, .menu__header, .section__body .help-text, .section__body .text-gray
+      color: var(--site-sub)
+    .typo a:not(.button):not(.user-profile-name), .typo-a:not(.user-profile-name), .section__body > p > a,
+    .section__footer a:hover, .pager__item.current, .section__title a:hover
+      color: var(--site-accent)
+    .typo pre, .typo code:not(pre code), .typo blockquote, .typo table th, .typo table tr:nth-child(even),
+    .section__tab-container:not(.immersive) .section__tab-header, .section__footer,
+    .button:not(.primary):not(.danger):not(.codicon):not(.success):not(.warning)
+      color: var(--site-ink)
+      background-color: var(--site-muted)
+      border-color: var(--site-line)
+    .menu__link:not(.active):hover, .pager__item:hover,
+    .button:not(.primary):not(.danger):not(.codicon):not(.success):not(.warning):hover
+      background-color: var(--site-soft)
+      color: var(--site-accent)
+    .textbox, .select, .search input, .autocomplete-wrapper
+      background-color: var(--site-bg)
+      color: var(--site-ink)
+      border-color: #47505d
+      &::placeholder
+        color: #9ba8b9
+      &:focus
+        border-color: var(--site-accent)
+    .data-table
+      color: var(--site-ink)
+      tbody tr:not(.ranking-row--badge):not(.star-highlight)
+        background-color: var(--site-surface)
+        &:nth-child(even)
+          background-color: var(--site-muted)
+        &:hover
+          background-color: var(--site-soft)
+    .scratch-app, .domain-workbench, .tdash
+      --sc-paper: var(--site-surface)
+      --td-paper: var(--site-surface)
+      --td-light: var(--site-muted)
+      --td-ink: var(--site-ink)
+      --td-muted: var(--site-sub)
+      --td-line: var(--site-line)
+      --td-teal: #79dacf
+      --td-teal-soft: #1e3635
+    // Posters have a bright area reserved for the title. The HTML fallback
+    // stays dark until the image has decoded, and remains dark on phones.
+    @media (min-width: 768px)
+      .ui-v2-home__hero--poster-ready .ui-v2-home__hero-text
+        --site-ink: #0c1429
+        --site-sub: #40516b
+        --site-accent: #255085
+        --site-muted: #fff
+        --site-line: #cad6e5
+        --site-soft: #e8f1ff
+    @import './ink-dashboard'
+    @import './ink-learning'
+
+  > [data-daily-quiz]
+    background: var(--site-bg)
+    .daily-quiz
+      --quiz-blue: var(--site-action)
+      &__brand, &__progress-heading, &__meta, &__stats span, &__complete p, &__footnote
+        color: var(--site-sub)
+      &__brand strong, &__intro h1, &__complete h1, &__feedback h2, &__analysis h3, .typo
+        color: var(--site-ink)
+      &__stats strong, &__progress-heading strong, &__complete-icon
+        color: var(--site-accent)
+      &__progress, &__complete-icon
+        background: var(--site-soft)
+      &__card, &__option, &__letter, &__feedback, &__stats > div
+        background: var(--site-surface)
+        border-color: var(--site-line)
+        color: var(--site-ink)
+      &__option.is-selected, &__option:not(.is-locked):hover, &__kind
+        background: var(--site-soft)
+        border-color: var(--site-accent)
+        color: var(--site-accent)
+      &__option.is-selected .daily-quiz__letter
+        background: var(--site-action)
+        color: #fff
+      &__option.is-correct
+        background: #18392e
+        border-color: #5bbd99
+        .daily-quiz__letter, .daily-quiz__option-note
+          color: #88e4b3
+      &__option.is-incorrect
+        background: #433321
+        border-color: #cc9d62
+        .daily-quiz__letter, .daily-quiz__option-note
+          color: #ffd08f
+
+html.page--user_login.layout--immersive[data-site-theme="ink"]
+  &, body, #panel
+    color-scheme: dark
+    background: var(--site-bg) !important
+  .one-login, .one-login__brand, .one-login__welcome h1, .one-login__card-heading h2, .one-login__form .one-login__field
+    color: var(--site-ink)
+  .one-login__entry
+    background: var(--site-bg)
+  .one-login__card-heading p, .one-login__remember, .one-login__welcome-footer, #panel > .footer, #panel > .footer a,
+  #panel > .footer .footer__extra-link-item > span
+    color: var(--site-sub)
+  .one-login__field input, .one-login__oauth-button
+    background: var(--site-muted)
+    border-color: #485260
+    color: var(--site-ink)
+    &:focus
+      background: var(--site-surface)
+      border-color: var(--site-accent)
+      outline-color: var(--site-accent)

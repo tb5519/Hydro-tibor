@@ -1,0 +1,220 @@
+// Home cards and profile panels share the site palette. Keep artwork intact.
+.ui-v2-home-training-overview
+  background: var(--site-surface)
+  &__header, .ui-v2-home-learning-group, a.ui-v2-home-homework, a.ui-v2-home-training-plan
+    color: var(--site-ink)
+    border-color: var(--site-line)
+  &__welcome, .ui-v2-home-homework-summary
+    color: var(--site-sub)
+  &__welcome.has-progress, a.ui-v2-home-homework:hover, a.ui-v2-home-training-plan:hover
+    background: var(--site-muted)
+    border-color: var(--site-line)
+  &__count, .ui-v2-home-homework__icon, .ui-v2-home-training-plan__icon
+    background: var(--site-soft)
+    color: var(--site-accent)
+    border-color: var(--site-line)
+  &__welcome-head, &__more, .ui-v2-home-learning-group__head a, .ui-v2-home-learning-group__head h2,
+  .ui-v2-home-homework__action, .ui-v2-home-training-plan__percent
+    color: var(--site-accent)
+  .is-done
+    .ui-v2-home-homework__icon, .ui-v2-home-training-plan__icon
+      background: #1c392e
+      border-color: #34514c
+    .ui-v2-home-homework__icon, .ui-v2-home-training-plan__icon, .ui-v2-home-training-plan__percent
+      color: #88e4b3
+  .ui-v2-home-training-plan__meter
+    background: var(--site-line)
+  .ui-v2-home-bulletin-source
+    &, p, li
+      color: var(--site-sub)
+    h1, h2, h3
+      color: var(--site-ink) !important
+
+.homepage-personal
+  &__badges, &__stat, &__help-panel
+    background: var(--site-muted)
+    border-color: var(--site-line)
+  &__name, &__stat strong, &__time-value, &__help-panel strong
+    color: var(--site-ink)
+  &__label, &__empty, &__stat-label, &__cutoff, &__time-value small, &__approx, &__help-panel
+    color: var(--site-sub)
+  &__stat--weekly
+    background: linear-gradient(115deg, var(--site-soft), var(--site-muted))
+  &__weekly-heading .homepage-personal__stat-label, &__weekly-value > strong
+    color: var(--site-accent)
+  &__weekly-top
+    background: #3c3222
+    border-color: #645334
+    color: #ffd581
+  &__stat--time
+    background: #1c302b
+  &__stat--average
+    background: #2e293b
+  &__help > summary, &__time-icon
+    background: var(--site-soft)
+    color: var(--site-accent)
+  &__stat--time .homepage-personal__help > summary, &__stat--time .homepage-personal__time-icon
+    background: #29453d
+    color: #93dfc6
+  &__stat--average .homepage-personal__help > summary, &__stat--average .homepage-personal__time-icon
+    background: #413953
+    color: #d4baf9
+
+.home-course-card
+  background: linear-gradient(110deg, #1b302d, var(--site-surface))
+  border-color: #34514c
+  color: #c5f3e5
+  &:hover, &:focus-visible
+    border-color: #77ceba
+  &__date
+    background: var(--site-muted)
+    border-color: #41635b
+  &__date > strong, &__info > small
+    color: #90e0c9
+  &__info > span
+    color: var(--site-sub)
+
+dialog.home-course-calendar
+  background: var(--site-surface)
+  border-color: var(--site-line)
+  color: var(--site-ink)
+  .home-course-calendar
+    &__week, &__header small, &__agenda li.is-empty, &__agenda small, &__status
+      color: var(--site-sub)
+    &__agenda, &__icon, &__today
+      border-color: var(--site-line)
+    &__icon, &__today, &__days button:not([aria-pressed=true])
+      background: var(--site-muted)
+      color: var(--site-ink)
+    &__days button.is-past:not([aria-pressed=true])
+      background: var(--site-bg)
+      color: var(--site-sub)
+    &__days button:not([aria-pressed=true]) small
+      color: #90e0c9
+
+.ui-pinned-contest
+  background: var(--site-surface)
+  border-color: var(--site-line)
+  &__title
+    color: var(--site-ink)
+  &__kicker, &__meta, &__meta .icon
+    color: var(--site-sub)
+  &__state
+    background: var(--site-soft)
+    color: var(--site-accent)
+    &.is-live
+      background: #1c392e
+      color: #88e4b3
+    &.is-upcoming
+      background: #3c3222
+      color: #ffd581
+
+.contest__item
+  &--pinned
+    background: linear-gradient(105deg, #352e21, var(--site-muted), var(--site-surface)) !important
+    .contest__date
+      background: var(--site-muted)
+      border-color: var(--site-line)
+  .contest__title a, .numbox__num
+    color: var(--site-ink)
+  .contest__title a:hover
+    color: var(--site-accent)
+  .supplementary, .numbox__text
+    color: var(--site-sub)
+  .contest__info-attended
+    color: #76ddaa
+  .contest-tag-pinned
+    background: #3c3222
+    color: #ffd581
+
+// Badge rows have a light, animated background. Leave judge cell styles alone.
+.contest-scoreboard-table thead, .contest-scoreboard-table thead th
+  background: var(--site-muted)
+.contest-scoreboard-table tr.star-highlight:not(.ranking-row--badge)
+  background: var(--site-soft)
+.ranking-badge-effects tbody, .homepage-ranking-table tbody
+  tr:not(.ranking-row--badge)
+    .user-profile-name
+      color: var(--site-ink)
+    td.col--bio
+      color: var(--site-sub)
+  tr.ranking-row--badge
+    background-color: #fff
+    td:not([data-scoreboard-cell-style]), .user-profile-name
+      color: #14243b
+
+.achievement-wall
+  --achievement-ink: var(--site-ink)
+  --achievement-muted: var(--site-sub)
+  --achievement-line: var(--site-line)
+  --achievement-paper: var(--site-surface)
+  --achievement-soft: var(--site-muted)
+  --achievement-gold: #edc47d
+  --achievement-tint: #3c3222
+
+.sidebar-user-stat .numbox__num
+  color: var(--site-ink)
+.sidebar-user-stat .numbox__text
+  color: var(--site-sub)
+@media (min-width: 601px)
+  .profile-content .section__tab-header-item.selected
+    background: var(--site-surface)
+    color: var(--site-ink)
+
+// Domain settings use native form controls and their own dialog.
+.domain-workbench
+  .dw-heading h1, .dw-roster h2, .dw-dialog h2, .dw-nav-grid label, .dw-profile__meta strong
+    color: var(--site-ink)
+  .dw-roster, .dw-card, .dw-dialog
+    background: var(--site-surface)
+    box-shadow: var(--site-shadow)
+  .dw-profile, .dw-poster:not(:has(img:not([hidden])))
+    background: linear-gradient(105deg, var(--site-soft), var(--site-muted))
+    border-color: var(--site-line)
+  .dw-profile__meta span, .dw-poster span
+    color: var(--site-sub)
+  // The image preview keeps the same light caption scrim as the actual poster.
+  .dw-poster:has(img:not([hidden])) figcaption
+    color: #0c1429
+    span
+      color: #40516b
+  .dw-avatar
+    background: var(--site-muted)
+    border-color: var(--site-line)
+  .dw-domain-search, .dw-field input, .dw-field textarea
+    background: var(--site-bg)
+    border-color: #47505d
+    color: var(--site-ink)
+    &::placeholder
+      color: #9ba8b9
+    &:focus
+      border-color: var(--site-accent)
+      outline-color: var(--site-glow)
+  .dw-domain-link:hover, .dw-domain-link[aria-current=true], .dw-choices label:has(input:checked)
+    border-color: var(--site-highlight)
+    background: var(--site-soft)
+  .dw-switch
+    background: #586271
+    &:checked
+      background: var(--site-action)
+  .dw-file-action, .dw-dialog button:not(.dw-save)
+    color: var(--site-ink)
+    background: var(--site-muted)
+    border-color: #47505d
+    &:hover
+      border-color: var(--site-accent)
+      background: var(--site-soft)
+  .dw-save, .dw-dialog .dw-save
+    background: var(--site-action)
+    border-color: var(--site-action)
+    color: white
+    &:hover:not(:disabled)
+      background: var(--site-strong)
+    &:disabled
+      background: var(--site-muted)
+      border-color: var(--site-line)
+      color: var(--site-sub)
+  .dw-text-action, .dw-dialog button[data-discard-switch]:not(.dw-save), .dw-footer [role=status][data-state=error]
+    color: #ffabad
+  .dw-footer [role=status][data-state=success]
+    color: #88e4b3

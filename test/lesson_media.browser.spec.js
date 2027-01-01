@@ -742,10 +742,13 @@ function panelGeometry(root) {
     };
     const content = root.querySelector('.lesson-media__content');
     const tiles = Array.from(root.querySelectorAll('[data-lesson-participant]'));
+    const footerButtons = Array.from(root.querySelectorAll('.lesson-media__controls button:not([data-lesson-resize])'))
+        .filter((button) => button.getClientRects().length);
     return {
         panel: rect(root), grid: rect(content.firstElementChild), tiles: tiles.map(rect),
         last: rect(Array.from(content.children).filter(el => el.getClientRects().length).at(-1)),
         footer: rect(root.querySelector('.lesson-media__controls')),
+        buttonsBottom: Math.max(...footerButtons.map((button) => rect(button).bottom)),
         scrollWidth: content.scrollWidth, clientWidth: content.clientWidth, remainingScroll: content.scrollHeight - content.clientHeight - content.scrollTop,
     };
 }
@@ -776,6 +779,69 @@ async function showPeerCamera(page) {
         return !doc.querySelector('[data-lesson-remote-video]').hidden;
     });
 }
+
+it('moves a tall desktop PiP into a small page panel and back with the same live camera, microphone state and countdown', async (t) => {
+    const { page, errors } = await fixture(t, { clock: true });
+    const supported = await page.evaluate(() => {
+        const api = window.documentPictureInPicture;
+        if (!api?.requestWindow) return false;
+        const open = api.requestWindow.bind(api);
+        api.requestWindow = (options) => {
+            api.requestWindow = open;
+            return open({ ...options, width: 300, height: 480 });
+        };
+        return true;
+    });
+    if (!supported) {
+        t.skip('Document PiP unavailable');
+        return;
+    }
+    await page.locator('#join').click(); await page.evaluate(() => window.joined);
+    await page.waitForFunction(() => documentPictureInPicture.window?.document.querySelector('[data-lesson-microphone]')?.dataset.state === 'on');
+    const desktop = page.context().pages().find((other) => other !== page);
+    const original = await desktop.locator('[data-lesson-media]').evaluate(panelGeometry);
+    await page.evaluate(() => {
+        const doc = documentPictureInPicture.window.document;
+        window.track = doc.querySelector('[data-lesson-local-video]').srcObject.getVideoTracks()[0];
+        window.timer = doc.querySelector('[role=timer]');
+    });
+    await desktop.locator('[data-lesson-microphone]').click();
+    await desktop.locator('[data-lesson-compact]').click();
+    const panel = page.locator('[data-lesson-media].is-mini');
+    await panel.waitFor();
+    await page.waitForFunction(() => !documentPictureInPicture.window);
+    const mini = await panel.evaluate(panelGeometry);
+    assertPanelFits(mini);
+    assert(Math.abs(mini.panel.width - 140) <= 1 && mini.panel.height < original.panel.height / 2);
+    assert(mini.panel.bottom - mini.buttonsBottom >= 0 && mini.panel.bottom - mini.buttonsBottom <= 7,
+        'the mini panel ends just below the visible buttons, including when the desktop footer was tall');
+    assert(await page.evaluate(() => window.timer === document.querySelector('[role=timer]') && window.track.readyState === 'live'
+        && document.querySelector('[data-lesson-local-video]').srcObject.getVideoTracks()[0] === window.track));
+    assert.equal(await panel.locator('[data-lesson-microphone]').getAttribute('data-state'), 'off');
+    // The page controller owns the clock while the native PiP is closed.
+    await page.evaluate(() => {
+        window.clockNow += 115 * 60000; window.clock.tick();
+    });
+    await panel.locator('.is-urgent [role=timer]').waitFor();
+    await panel.locator('[data-lesson-compact]').click();
+    await page.waitForFunction(() => documentPictureInPicture.window?.document.querySelector('[data-lesson-media]'));
+    const restored = await page.evaluate(() => {
+        const pip = documentPictureInPicture.window;
+        const doc = pip.document;
+        return {
+            width: pip.innerWidth, height: pip.innerHeight,
+            sameTrack: doc.querySelector('[data-lesson-local-video]').srcObject.getVideoTracks()[0] === window.track
+                && window.track.readyState === 'live',
+            sameClock: window.timer === doc.querySelector('[role=timer]'), remaining: window.timer.textContent,
+            microphone: doc.querySelector('[data-lesson-microphone]').dataset.state,
+            minimized: doc.querySelector('[data-lesson-compact]').getAttribute('aria-pressed'), left: window.left,
+        };
+    });
+    assert.deepEqual(restored, { width: original.panel.width, height: original.panel.height,
+        sameTrack: true, sameClock: true, remaining: '05:00', microphone: 'off', minimized: 'false', left: 0 });
+    assert.equal(await page.locator('[data-lesson-media]').count(), 0);
+    assert.deepEqual(errors, []);
+});
 
 it('fits one or two cameras against the real Document PiP edges at compact, tall and landscape sizes', async t => {
     for (const [width, height] of [[220, 350], [300, 480], [540, 240]]) {
@@ -848,6 +914,50 @@ it('fits one or two cameras against the real Document PiP edges at compact, tall
         assert.equal(await page.evaluate(() => left), 1); assert.deepEqual(errors, []);
         await page.context().close();
     }
+});
+
+it('drags the page camera corner in both directions and clamps the scaled panel inside a narrow viewport', async (t) => {
+    const { page, errors } = await fixture(t, { noDocumentPip: true });
+    await page.locator('#join').click(); await page.evaluate(() => window.joined);
+    await page.waitForFunction(() => document.pictureInPictureElement?.videoHeight === 180);
+    const panel = page.locator('[data-lesson-media]');
+    const grip = panel.locator('[data-lesson-resize]');
+    const drag = async (handle, dx, dy) => {
+        const { x, y, width, height } = await handle.boundingBox();
+        await page.mouse.move(x + width / 2, y + height / 2);
+        await page.mouse.down();
+        await page.mouse.move(x + width / 2 + dx, y + height / 2 + dy, { steps: 4 });
+        await page.mouse.up();
+    };
+    const anchored = await panel.boundingBox();
+    const startGrip = panel.locator('.lesson-media__resize-start');
+    await drag(startGrip, -60, -30);
+    const enlarged = await panel.boundingBox();
+    assert(enlarged.width > anchored.width + 55 && enlarged.height > anchored.height, JSON.stringify({ enlarged, anchored }));
+    assert(Math.abs(enlarged.x + enlarged.width - anchored.x - anchored.width) <= 1
+        && Math.abs(enlarged.y + enlarged.height - anchored.y - anchored.height) <= 1, 'the bottom right corner stays anchored');
+    await drag(startGrip, 60, 30);
+    await drag(panel.locator('.lesson-media__header'), -600, -320);
+    const normal = await panel.boundingBox();
+    await drag(grip, -150, -50);
+    const small = await panel.boundingBox();
+    assert(Math.abs(small.width - 140) <= 1 && Math.abs(small.height - normal.height * small.width / normal.width) <= 1);
+    assert(Math.abs(small.x - normal.x) <= 1 && Math.abs(small.y - normal.y) <= 1, 'the top left corner stays anchored');
+    await grip.press('ArrowRight');
+    assert(Math.abs((await panel.boundingBox()).width - 150) <= 1);
+    await drag(grip, 400, 200);
+    const large = await panel.boundingBox();
+    assert(Math.abs(large.width - 440) <= 1 && Math.abs(large.height - normal.height * 2) <= 1);
+    await page.setViewportSize({ width: 360, height: 320 });
+    await page.waitForFunction(() => {
+        const rect = document.querySelector('[data-lesson-media]').getBoundingClientRect();
+        return rect.left >= 0 && rect.right <= innerWidth && rect.top >= 0 && rect.bottom <= innerHeight;
+    }, null, { timeout: 3000 });
+    await drag(grip, -260, -80);
+    assert(Math.abs((await panel.boundingBox()).width - 140) <= 1);
+    await panel.locator('[data-lesson-microphone]').click();
+    assert.equal(await panel.locator('[data-lesson-microphone]').getAttribute('data-state'), 'off');
+    assert.deepEqual(errors, []);
 });
 
 it('keeps the page fallback tight at desktop and mobile widths and crops the video-only PiP canvas to the available pictures', async t => {

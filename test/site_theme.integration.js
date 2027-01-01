@@ -59,7 +59,8 @@ async function run() {
             const picker = document.querySelector('footer [data-site-picker]');
             assert.equal(picker.dataset.preferenceUrl, `${url.match(/^\/d\/[^/]+/)[0]}/home/settings/preference`);
             assert.deepEqual([...picker.querySelectorAll('[data-palette]')].map((item) => item.dataset.palette),
-                ['default', 'jade', 'iris', 'amber', 'rose', 'tide']);
+                ['default', 'jade', 'iris', 'amber', 'rose', 'tide', 'ink']);
+            assert.equal(picker.querySelector('[data-palette="ink"] .site-theme__name').textContent.trim(), '墨夜');
         }
         if (agent !== teacher) {
             assert(root.classList.contains('theme--dark'));
@@ -88,11 +89,16 @@ async function run() {
     }
     console.log('PASS Unknown and non-string themes cannot replace the saved choice');
 
-    for (const choice of ['iris', 'amber', 'rose', 'tide', 'default']) {
+    for (const choice of ['iris', 'amber', 'rose', 'tide', 'ink', 'default']) {
         await save(choice).expect(200);
         const { siteTheme, theme, scratchpadTheme, editorThemeLegacyAfter } = await users.coll.findOne({ _id: uid });
         assert.equal(siteTheme, choice);
         assert.deepEqual({ theme, scratchpadTheme, editorThemeLegacyAfter }, editor);
+        if (choice === 'ink') {
+            await checkPage(student, `/d/${first}/`, 'ink', 'document');
+            await checkPage(newSession, `/d/${second}/`, 'ink');
+            await checkPage(teacher, `/d/${first}/user/${uid}`, 'default');
+        }
     }
     await checkPage(newSession, endpoint, 'default');
     console.log('PASS All palettes and reset preserve dark mode, editor preferences and badge-theme precedence');
