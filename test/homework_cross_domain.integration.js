@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { JSDOM } = require('jsdom');
 const { ObjectId } = require('mongodb');
 const supertest = require('supertest');
 
@@ -254,6 +255,35 @@ async function run() {
     assert.deepEqual(initialRows.map(({ key }) => key).sort(), [alias, local].sort());
     assert(initialRows.every(({ completed, score, hasSubmission }) => completed && score === 100 && hasSubmission));
     assert.equal((await queueRows(other)).length, 0);
+
+    const workspace = (agent, uid) => agent.get(homeworkList).set('Accept', 'text/html').query({ uid, workspace: 1 });
+    async function teacherWorkspace(uid) {
+        const res = await workspace(teacher, uid);
+        response(res);
+        assert.match(res.headers['cache-control'], /no-store/);
+        assert.doesNotMatch(res.text, /<html\b|<!doctype|data-homework-queue-learner/i);
+        const fragment = JSDOM.fragment(res.text);
+        assert.equal(fragment.children.length, 1);
+        const panel = fragment.firstElementChild;
+        assert(panel.matches(`.homework-queue__workspace[data-homework-workspace-uid="${uid}"]`));
+        assert.equal(panel.querySelector('.homework-queue__add').getAttribute('href'), `${homeworkList}/create?uid=${uid}`);
+        return panel;
+    }
+    const filled = await teacherWorkspace(studentId);
+    assert.doesNotMatch(filled.textContent, /cross_other/);
+    const removals = [...filled.querySelectorAll('[data-homework-question-remove]')];
+    assert.deepEqual(removals.map((form) => Number(form.elements.pid.value)).sort(), [alias, local].sort());
+    assert(removals.every((form) => form.elements.uid.value === String(studentId) && form.getAttribute('action') === homeworkList));
+    const reviews = [...filled.querySelectorAll('.homework-queue__open')];
+    assert.equal(reviews.length, 2);
+    assert(reviews.every((link) => new URL(link.getAttribute('href'), origin).searchParams.get('reviewUid') === String(studentId)));
+    const empty = await teacherWorkspace(otherStudentId);
+    assert.doesNotMatch(empty.textContent, /cross_student|Python addition/);
+    assert.equal(empty.querySelector('[data-homework-question]'), null);
+    denied(await workspace(other, studentId));
+    denied(await workspace(teacher, foreignOwner));
+    console.log('PASS teacher-only learner workspace fragments, empty queue, scoped actions and roster restrictions');
+
     denied(await addProblems(student, [otherStudentId], [choices[0]]));
     denied(await addProblems(teacher, [studentId, foreignOwner], [choices[0]]));
     denied(await addProblems(teacher, [studentId], [p(foreign, foreignPid)]));

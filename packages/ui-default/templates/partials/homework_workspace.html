@@ -1,0 +1,92 @@
+{% set selected = homeworkQueue.selected %}
+{% set questions = homeworkQueue.questions %}
+{% set pending = questions | rejectattr('completed') | list %}
+{% set done = questions | selectattr('completed') | sort(true, false, 'completedAt') %}
+{% set recentCount = done | selectattr('recentlyCompleted') | length %}
+{% macro questionIdentity(question) %}
+  {% if question.pid or question.sourceName or question.lastSubmittedAt %}
+  <small class="homework-queue__meta">
+    {% if question.pid or question.sourceName %}<span>{{ question.pid }}{% if question.pid and question.sourceName %} · {% endif %}{{ question.sourceName }}</span>{% endif %}
+    {% if question.lastSubmittedAt %}
+    <span class="homework-queue__submitted" title="北京时间 {{ question.submittedFull }}">
+      <span class="icon icon-schedule" aria-hidden="true"></span>
+      最近提交 <time datetime="{{ question.submittedFull }}+08:00">{{ question.submittedLabel }}</time>
+    </span>
+    {% endif %}
+  </small>
+  {% endif %}
+{% endmacro %}
+{% macro questionRows(items, completed) %}
+  {% if items.length %}
+  <ul class="homework-queue__questions">
+    {% for question in items %}
+    {% set wholeRow = not canManageHomework and question.href %}
+    <li class="homework-queue__question{% if wholeRow %} homework-queue__question--linked{% endif %}" data-homework-question="{{ question.title }} {{ question.pid }} {{ question.sourceName }}"{% if question.recentlyCompleted %} data-homework-recent{% endif %}>
+      {% if wholeRow %}
+      <a class="homework-queue__question-link" href="{{ question.href }}">
+        <span class="homework-queue__question-icon icon icon-{{ 'check' if completed else 'code' }}" aria-hidden="true"></span>
+        <span class="homework-queue__question-text">
+          <span class="homework-queue__question-title">{{ question.title }}</span>
+          {{ questionIdentity(question) }}
+        </span>
+        <span class="homework-queue__score {{ 'is-completed' if completed else '' }} {{ 'is-unscored' if question.score is not number else '' }}">
+          {% if question.score is number %}<b>{{ question.score }}</b> 分{% else %}{{ '暂无分数' if question.hasSubmission or completed else '未提交' }}{% endif %}
+        </span>
+        <span class="homework-queue__arrow" aria-hidden="true">→</span>
+      </a>
+      {% else %}
+      <span class="homework-queue__question-icon icon icon-{{ 'check' if completed else 'code' }}" aria-hidden="true"></span>
+      <div class="homework-queue__question-text">
+        {% if question.href %}<a class="homework-queue__question-title" href="{{ question.href }}">{{ question.title }}</a>
+        {% else %}<span class="homework-queue__question-title">{{ question.title }}</span>{% endif %}
+        {{ questionIdentity(question) }}
+      </div>
+      <div class="homework-queue__actions">
+        {% if question.href %}
+        <a class="homework-queue__open" href="{{ question.href }}" aria-label="{{ ('看题' if canManageHomework else ('复习' if completed else '做题')) ~ ' ' ~ question.title }}">{{ '看题' if canManageHomework else ('复习' if completed else '做题') }} <span aria-hidden="true">→</span></a>
+        {% else %}<small>题目暂不可用</small>{% endif %}
+        {% if canManageHomework and homeworkQueue.canRemove %}
+        <form method="post" action="{{ url('homework_main') }}" data-homework-question-remove="{{ question.title }}">
+          <input type="hidden" name="operation" value="remove_problem">
+          <input type="hidden" name="uid" value="{{ selected.uid }}">
+          <input type="hidden" name="pid" value="{{ question.key }}">
+          <button class="homework-queue__remove" type="submit" aria-label="移除 {{ question.title }}">移除</button>
+        </form>
+        {% endif %}
+      </div>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="homework-queue__empty">{{ '还没有完成的题目' if completed else ('所有题目都已完成' if done.length else '还没有作业题目') }}</p>
+  {% endif %}
+{% endmacro %}
+<div class="homework-queue__workspace"{% if canManageHomework and selected %} data-homework-workspace-uid="{{ selected.uid }}"{% endif %}>
+  {% if not canManageHomework or selected %}
+  <header class="homework-queue__overview">
+    <div>
+      {% if canManageHomework %}<h2>{{ selected.displayName or selected.uname }} <small>UID {{ selected.uid }}</small></h2>{% endif %}
+      <div class="homework-queue__progress">
+        <span>已完成 <b>{{ done.length }}</b> / {{ questions.length }} 题</span>
+        {% if questions.length %}<progress value="{{ done.length }}" max="{{ questions.length }}" aria-label="作业完成进度"></progress>{% endif %}
+      </div>
+    </div>
+    {% if canManageHomework and canCreateHomework %}<a class="primary button homework-queue__add" href="{{ url('homework_create', query={uid:selected.uid}) }}"><span class="icon icon-add" aria-hidden="true"></span> 添加题目</a>{% endif %}
+  </header>
+  <div class="homework-queue__tools">
+    <div class="homework-queue__states" role="group" aria-label="完成状态">
+      <button type="button" aria-pressed="true" aria-controls="homework-queue-pending" data-homework-queue-view="pending">未完成 <span>{{ pending.length }}</span></button>
+      <button type="button" aria-pressed="false" aria-controls="homework-queue-done" data-homework-queue-view="recent" title="按首次通过时间统计，含今天和前 6 天">最近 7 天完成 <span>{{ recentCount }}</span></button>
+      <button type="button" aria-pressed="false" aria-controls="homework-queue-done" data-homework-queue-view="done">所有已完成 <span>{{ done.length }}</span></button>
+    </div>
+    {% if questions.length %}<label class="homework-queue__search"><span class="icon icon-search" aria-hidden="true"></span><input type="search" placeholder="搜索题号或标题" aria-label="搜索作业题目" data-homework-queue-search autocomplete="off"></label>{% endif %}
+  </div>
+  <section id="homework-queue-pending" data-homework-queue-panel="pending" aria-label="未完成题目">{{ questionRows(pending, false) }}</section>
+  <section id="homework-queue-done" data-homework-queue-panel="done" aria-label="已完成题目" hidden>{{ questionRows(done, true) }}</section>
+  <p class="homework-queue__empty" data-homework-queue-no-recent role="status" hidden>最近 7 天还没有完成的题目</p>
+  <p class="homework-queue__empty" data-homework-queue-no-question role="status" hidden>没有找到题目</p>
+  {% else %}
+  <p class="homework-queue__empty">选择学员后查看题目</p>
+  {% endif %}
+</div>

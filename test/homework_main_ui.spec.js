@@ -97,6 +97,134 @@ describe('individual homework question lists', () => {
         { key: 3, pid: 'P1003', title: '数组求和', sourceName: '', href: '/p/P1003?tid=queue', completed: false, score: null },
     ];
     const homeworkQueue = { learners, selected: learners[0], questions, canRemove: true };
+    const learnerResponse = (selected, items = questions) => ({
+        ok: true, redirected: false,
+        text: async () => JSDOM.fragment(render({ homeworkQueue: { ...homeworkQueue, selected, questions: items } }))
+            .querySelector('.homework-queue__workspace').outerHTML,
+    });
+    const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+    it('changes only the workspace, keeping both searches, the completion filter, roster scroll and native links', async (t) => {
+        const { dom, find, input } = harness(t, { homeworkQueue }, 'https://example.test/homework');
+        const roster = find('.homework-queue__learners');
+        const second = roster.lastElementChild;
+        const requests = [];
+        dom.window.fetch = async (url, options) => {
+            requests.push({ url: new URL(url), options });
+            return learnerResponse(learners[1], [{ ...questions[1], recentlyCompleted: true }]);
+        };
+        input('[data-homework-queue-learner-search]', '小');
+        roster.scrollTop = 130;
+        input('[data-homework-queue-search]', 'P1002');
+        find('[data-homework-queue-view="recent"] span').click();
+        const modified = new dom.window.MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true });
+        // Observe modified clicks without allowing jsdom to navigate.
+        dom.window.document.addEventListener('click', (event) => {
+            assert.equal(event.defaultPrevented, false);
+            event.preventDefault();
+        }, { once: true });
+        second.dispatchEvent(modified);
+        assert.equal(requests.length, 0);
+        second.querySelector('b').click();
+        assert(find('.homework-queue__workspace[inert]'));
+        await settle();
+        assert.equal(requests.length, 1);
+        assert.equal(requests[0].url.searchParams.get('workspace'), '1');
+        assert.equal(requests[0].url.searchParams.get('uid'), '8');
+        assert.equal(requests[0].options.cache, 'no-store');
+        assert.equal(dom.window.location.search, '?uid=8&view=recent');
+        assert.equal(find('.homework-queue__learners'), roster);
+        assert.equal(roster.scrollTop, 130);
+        assert.equal(find('[data-homework-queue-learner-search]').value, '小');
+        assert.equal(find('[aria-current]'), second);
+        assert.equal(find('[data-homework-queue-search]').value, 'P1002');
+        assert.equal(find('[aria-pressed="true"]').dataset.homeworkQueueView, 'recent');
+        assert.equal(find('.homework-queue__add').getAttribute('href'), '/homework/create?uid=8');
+        const remove = find('[data-homework-question-remove]');
+        assert.equal(remove.elements.uid.value, '8');
+        dom.window.confirm = () => false;
+        assert.equal(remove.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true })), false);
+        input('[data-homework-queue-search]', 'other');
+        assert.equal(find('[data-homework-queue-no-question]').hidden, false);
+        find('[data-homework-queue-view="done"]').click();
+        assert.equal(dom.window.location.search, '?uid=8&view=done');
+        second.click();
+        assert.equal(requests.length, 1);
+    });
+
+    it('restores the default learner and matching filter on history navigation with no initial UID', async (t) => {
+        const { dom, find } = harness(t, { homeworkQueue }, 'https://example.test/homework?view=recent');
+        const { window } = dom;
+        window.fetch = async (url) => learnerResponse(learners.find(({ uid }) => String(uid) === new URL(url).searchParams.get('uid')));
+        find('[data-homework-queue-learner]:last-child').click();
+        await settle();
+        find('[data-homework-queue-view="done"]').click();
+        const navigate = async (direction) => {
+            const changed = new Promise((resolve) => window.addEventListener('popstate', resolve, { once: true }));
+            window.history[direction]();
+            await changed;
+            await settle();
+        };
+        await navigate('back');
+        assert.equal(find('[data-homework-workspace-uid]').dataset.homeworkWorkspaceUid, '7');
+        assert.equal(find('[aria-pressed="true"]').dataset.homeworkQueueView, 'recent');
+        await navigate('forward');
+        assert.equal(find('[data-homework-workspace-uid]').dataset.homeworkWorkspaceUid, '8');
+        assert.equal(find('[aria-pressed="true"]').dataset.homeworkQueueView, 'done');
+        assert.equal(window.history.length, 2);
+    });
+
+    it('ignores out-of-order learner responses, and cancels a switch back to the displayed learner', async (t) => {
+        const third = { uid: 9, displayName: '小白', uname: 'bai' };
+        const { dom, find } = harness(t, { homeworkQueue: { ...homeworkQueue, learners: [...learners, third] } });
+        const links = find('.homework-queue__learners').children;
+        const requests = [];
+        dom.window.fetch = (_, { signal }) => new Promise((resolve) => requests.push({ signal, resolve }));
+        links[1].click();
+        links[1].click();
+        const oldForm = find('[data-homework-question-remove]');
+        dom.window.confirm = () => true;
+        assert.equal(oldForm.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true })), false);
+        links[2].click();
+        assert.equal(requests.length, 2);
+        assert(requests[0].signal.aborted);
+        requests[1].resolve(learnerResponse(third, []));
+        await settle();
+        requests[0].resolve(learnerResponse(learners[1]));
+        await settle();
+        assert.equal(find('[aria-current]'), links[2]);
+        assert.equal(find('[data-homework-workspace-uid]').dataset.homeworkWorkspaceUid, '9');
+        assert.equal(find('[data-homework-question-remove]'), null);
+        assert.equal(dom.window.history.length, 2);
+        links[1].click();
+        links[2].click();
+        assert(requests[2].signal.aborted);
+        requests[2].resolve(learnerResponse(learners[1]));
+        await settle();
+        assert.equal(find('[aria-current]'), links[2]);
+        assert.equal(find('[inert], [aria-busy], .is-error'), null);
+    });
+
+    it('keeps the correct learner on failure, rejects mismatched workspaces and retries without leaving the page', async (t) => {
+        const { dom, find } = harness(t, { homeworkQueue }, 'https://example.test/homework?uid=7');
+        const replies = [{ ok: false }, { ok: true, redirected: true }, learnerResponse(learners[0]), learnerResponse(learners[1])];
+        dom.window.fetch = async () => replies.shift();
+        const original = find('.homework-queue__workspace');
+        find('[data-homework-queue-learner]:last-child').click();
+        const retry = find('[data-homework-queue-retry]');
+        for (let i = 0; i < 3; i++) {
+            await settle();
+            assert.equal(find('.homework-queue__workspace'), original);
+            assert.equal(dom.window.location.search, '?uid=7');
+            assert.equal(retry.hidden, false);
+            assert.match(find('[data-homework-queue-status]').textContent, /小红.*小明/);
+            retry.click();
+        }
+        await settle();
+        assert.equal(retry.hidden, true);
+        assert.equal(dom.window.location.search, '?uid=8');
+        assert.equal(find('[data-homework-question-remove]').elements.uid.value, '8');
+    });
 
     it('groups individual questions only by completion and links straight to each problem', (t) => {
         const { find, doc, input } = harness(t, { canManageHomework: false, homeworkQueue });

@@ -3,7 +3,7 @@ import moment from 'moment-timezone';
 import { ObjectId } from 'mongodb';
 import { sortFiles } from '@hydrooj/utils/lib/utils';
 import {
-    ContestNotFoundError, FileLimitExceededError, FileUploadError, HomeworkNotLiveError, NotAssignedError, ValidationError,
+    ContestNotFoundError, FileLimitExceededError, FileUploadError, HomeworkNotLiveError, NotAssignedError, PermissionError, ValidationError,
 } from '../error';
 import { Tdoc } from '../interface';
 import { isScratchDomain } from '../lib/domain_type';
@@ -176,7 +176,10 @@ async function autoAttendAssignedUsers(domainId: string, tid: ObjectId, uids: nu
 
 class HomeworkMainHandler extends Handler {
     async showHomeworkQueue(domainId: string, uid: number, canManageHomework: boolean, canCreateHomework: boolean) {
-        const learners = canManageHomework ? await getHomeworkQueueLearners(this) : [];
+        const workspaceOnly = this.request.query?.workspace === '1';
+        if (workspaceOnly && !canManageHomework) throw new PermissionError();
+        if (workspaceOnly && !uid) throw new ValidationError('uid');
+        const learners = canManageHomework ? await getHomeworkQueueLearners(this, workspaceOnly ? [uid] : undefined) : [];
         const selected = uid ? learners.find((item) => item.uid === uid) : learners[0];
         if (canManageHomework && uid && !selected) throw new ValidationError('uid', null, '请选择当前课堂的学员。');
         const visibility = this.user.hasPerm(PERM.PERM_VIEW_HIDDEN_HOMEWORK, PERM.PERM_EDIT_HOMEWORK)
@@ -210,7 +213,7 @@ class HomeworkMainHandler extends Handler {
             };
         });
         this.response.addHeader('Cache-Control', 'private, no-store');
-        this.response.template = 'homework_main.html';
+        this.response.template = workspaceOnly ? 'partials/homework_workspace.html' : 'homework_main.html';
         this.response.body = {
             homeworkQueue: {
                 learners, selected, questions,

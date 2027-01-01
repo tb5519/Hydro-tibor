@@ -16,17 +16,19 @@ function initHomeworkQueue(queue) {
     });
   }
 
-  const search = queue.querySelector('[data-homework-queue-search]');
-  const states = [...queue.querySelectorAll('[data-homework-queue-view]')];
-  const panels = [...queue.querySelectorAll('[data-homework-queue-panel]')];
-  if (!states.length) return;
-  const requested = new URL(window.location.href).searchParams.get('view');
-  let current = states.some((state) => state.dataset.homeworkQueueView === requested) ? requested : 'pending';
+  let workspace = queue.querySelector('.homework-queue__workspace');
+  if (!workspace.querySelector('[data-homework-queue-view]')) return;
+  const viewFor = (url) => {
+    const view = url.searchParams.get('view');
+    return ['recent', 'done'].includes(view) ? view : 'pending';
+  };
+  let current = 'pending';
+  let searchText = '';
   function refreshQuestions() {
-    const query = normalizeSearch(search?.value);
+    const query = normalizeSearch(workspace.querySelector('[data-homework-queue-search]')?.value);
     const recent = current === 'recent';
     let matches = false;
-    for (const panel of panels) {
+    for (const panel of workspace.querySelectorAll('[data-homework-queue-panel]')) {
       panel.hidden = panel.dataset.homeworkQueuePanel !== (recent ? 'done' : current);
       if (panel.hidden) continue;
       for (const row of panel.querySelectorAll('[data-homework-question]')) {
@@ -37,30 +39,131 @@ function initHomeworkQueue(queue) {
       const empty = panel.querySelector('.homework-queue__empty');
       if (empty) empty.hidden = !!query || recent;
     }
-    queue.querySelector('[data-homework-queue-no-recent]').hidden = !recent || !!query || matches;
-    queue.querySelector('[data-homework-queue-no-question]').hidden = !query || matches;
+    workspace.querySelector('[data-homework-queue-no-recent]').hidden = !recent || !!query || matches;
+    workspace.querySelector('[data-homework-queue-no-question]').hidden = !query || matches;
+  }
+  function withView(href) {
+    const url = new URL(href);
+    if (current === 'pending') url.searchParams.delete('view');
+    else url.searchParams.set('view', current);
+    return url.pathname + url.search + url.hash;
   }
   function selectView(view) {
-    current = view;
-    for (const state of states) {
-      state.setAttribute('aria-pressed', String(state.dataset.homeworkQueueView === current));
+    if (current !== view) {
+      current = view;
+      for (const learner of learners) learner.setAttribute('href', withView(learner.href));
     }
-    // Keep the same filter when the teacher checks the next learner.
-    for (const learner of learners) {
-      const url = new URL(learner.href);
-      if (view === 'pending') url.searchParams.delete('view');
-      else url.searchParams.set('view', view);
-      learner.setAttribute('href', url.pathname + url.search);
+    for (const state of workspace.querySelectorAll('[data-homework-queue-view]')) {
+      state.setAttribute('aria-pressed', String(state.dataset.homeworkQueueView === current));
     }
     refreshQuestions();
   }
-  search?.addEventListener('input', refreshQuestions);
-  for (const state of states) state.addEventListener('click', () => selectView(state.dataset.homeworkQueueView));
-  if (current !== 'pending') selectView(current);
+  queue.addEventListener('input', (event) => {
+    if (!event.target.matches('[data-homework-queue-search]')) return;
+    searchText = event.target.value;
+    refreshQuestions();
+  });
+  queue.addEventListener('click', (event) => {
+    const state = event.target.closest('[data-homework-queue-view]');
+    if (!state) return;
+    selectView(state.dataset.homeworkQueueView);
+    if (learners.length) window.history.replaceState(window.history.state, '', withView(window.location.href));
+  });
+  const initialView = viewFor(new URL(window.location.href));
+  if (initialView !== 'pending') selectView(initialView);
   queue.addEventListener('submit', (event) => {
     const title = event.target.dataset.homeworkQuestionRemove;
-    if (title !== undefined && !window.confirm(`从该学员的作业清单移除「${title}」？`)) event.preventDefault();
+    if (title === undefined) return;
+    // eslint-disable-next-line no-alert -- keep the existing confirmation for the native removal form
+    if (workspace.hasAttribute('inert') || !window.confirm(`从该学员的作业清单移除「${title}」？`)) event.preventDefault();
   });
+
+  if (!learners.length || !workspace.dataset.homeworkWorkspaceUid) return;
+  const initialUid = workspace.dataset.homeworkWorkspaceUid;
+  const roster = new Map(learners.map((link) => [new URL(link.href).searchParams.get('uid'), link]));
+  const status = queue.querySelector('[data-homework-queue-status]');
+  const message = status.querySelector('span');
+  const retry = status.querySelector('button');
+  let activeRequest;
+  let failedLink;
+
+  const uidFor = (url) => url.searchParams.get('uid') || initialUid;
+  async function loadLearner(url, push) {
+    const uid = uidFor(url);
+    const link = roster.get(uid);
+    if (!link || url.origin !== window.location.origin) return;
+    const previous = roster.get(workspace.dataset.homeworkWorkspaceUid);
+    activeRequest?.abort();
+    activeRequest = null;
+    queue.querySelector('[data-homework-queue-learner][aria-busy]')?.removeAttribute('aria-busy');
+    status.classList.remove('is-error');
+    retry.hidden = true;
+    message.textContent = '';
+    if (previous === link) {
+      workspace.removeAttribute('inert');
+      if (!push) selectView(viewFor(url));
+      else if (uidFor(new URL(window.location.href)) !== uid) {
+        window.history.replaceState(null, '', link.href);
+      }
+      return;
+    }
+
+    const controller = new AbortController();
+    activeRequest = controller;
+    const timeout = window.setTimeout(() => controller.abort(), 15000);
+    link.setAttribute('aria-busy', 'true');
+    workspace.setAttribute('inert', '');
+    const name = link.querySelector('b').textContent;
+    message.textContent = `正在加载${name}的作业`;
+    try {
+      const requestUrl = new URL(url.href);
+      requestUrl.searchParams.set('uid', uid);
+      requestUrl.searchParams.set('workspace', '1');
+      const response = await fetch(requestUrl.href, {
+        headers: { Accept: 'text/html' }, credentials: 'same-origin', cache: 'no-store', signal: controller.signal,
+      });
+      if (!response.ok || response.redirected) throw new Error('Unavailable homework');
+      const html = await response.text();
+      if (activeRequest !== controller) return;
+      const next = new DOMParser().parseFromString(html, 'text/html').body.firstElementChild;
+      if (next?.dataset.homeworkWorkspaceUid !== uid || !next.querySelector('[data-homework-queue-view]')) {
+        throw new Error('Unexpected homework workspace');
+      }
+      // Commit the selected learner and all learner-specific actions together.
+      if (push) window.history.pushState({ homeworkQueueUid: uid }, '', url.href);
+      previous.removeAttribute('aria-current');
+      link.setAttribute('aria-current', 'page');
+      workspace.replaceWith(next);
+      workspace = next;
+      const search = workspace.querySelector('[data-homework-queue-search]');
+      if (search) search.value = searchText;
+      selectView(viewFor(url));
+      message.textContent = `已加载${name}的作业`;
+    } catch {
+      if (activeRequest !== controller) return;
+      if (!push) window.history.replaceState(null, '', previous.href);
+      failedLink = link;
+      message.textContent = `未能加载${name}的作业，仍在显示${previous.querySelector('b').textContent}的清单。`;
+      status.classList.add('is-error');
+      retry.hidden = false;
+    } finally {
+      window.clearTimeout(timeout);
+      if (activeRequest === controller) {
+        activeRequest = null;
+        link.removeAttribute('aria-busy');
+        workspace.removeAttribute('inert');
+      }
+    }
+  }
+
+  queue.addEventListener('click', (event) => {
+    const link = event.target.closest('[data-homework-queue-learner]');
+    if (!link || event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    if (!link.hasAttribute('aria-busy')) void loadLearner(new URL(link.href), true);
+  });
+  retry.addEventListener('click', () => { void loadLearner(new URL(failedLink.href), true); });
+  window.addEventListener('popstate', () => { void loadLearner(new URL(window.location.href), false); });
 }
 
 const page = new NamedPage('homework_main', () => {
@@ -228,7 +331,6 @@ const page = new NamedPage('homework_main', () => {
       if (!details) return;
       $trigger.attr('aria-expanded', String(!expanded));
       details.hidden = expanded;
-
     },
   );
 
@@ -270,7 +372,10 @@ const page = new NamedPage('homework_main', () => {
   $(document).off('click.homework-student-clear', '[data-homework-student-clear]').on('click.homework-student-clear', '[data-homework-student-clear]', () => {
     studentState.search = '';
     const input = document.querySelector('[data-homework-student-search]');
-    if (input) { input.value = ''; input.focus(); }
+    if (input) {
+      input.value = '';
+      input.focus();
+    }
     refreshStudent();
   });
   refreshRoster();
