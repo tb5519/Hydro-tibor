@@ -12,15 +12,17 @@ function animateLearnerSwitch(workspace, movingDown) {
   const timing = { duration: 220, easing: 'cubic-bezier(.2,.75,.25,1)', fill: 'backwards' };
   workspace.querySelector('.homework-queue__overview > div')?.animate(frames, timing);
 
-  // Keep the controls stationary and cap the stagger even for very long completed lists.
+  // Animate every matching question, keeping the controls stationary.
   const items = workspace.querySelectorAll([
     '[data-homework-queue-panel]:not([hidden]) [data-homework-question]:not([hidden]) .homework-queue__question-text',
     '[data-homework-queue-panel]:not([hidden]) .homework-queue__empty:not([hidden])',
     ':scope > .homework-queue__empty:not([hidden])',
   ].join(','));
-  for (let i = 0; i < Math.min(items.length, 5); i++) {
-    items[i].animate(frames, { ...timing, delay: (i + 1) * 20 });
-  }
+  items.forEach((item, index) => {
+    // Start at 20 ms and taper the gaps so even the last row starts within 130 ms.
+    const delay = 20 + (110 * index) / (index + 5);
+    item.animate(frames, { ...timing, delay });
+  });
 }
 
 function initHomeworkQueue(queue) {

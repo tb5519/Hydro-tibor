@@ -152,7 +152,7 @@ describe('individual homework question lists', () => {
         assert.equal(requests.length, 1);
     });
 
-    it('stages only visible learner details after a successful switch and respects reduced motion', async (t) => {
+    it('animates every matching question on a successful switch, bounding total time and respecting reduced motion', async (t) => {
         const { dom, find, input } = harness(t, { homeworkQueue });
         const { window } = dom;
         const animations = [];
@@ -173,7 +173,8 @@ describe('individual homework question lists', () => {
         find('[data-homework-queue-retry]').click();
         await settle();
         assert.equal(animations[0].el, find('.homework-queue__overview > div'));
-        assert.deepEqual(animations.slice(1).map(({ el }) => el.querySelector('a').textContent), ['练习 1', '练习 3', '练习 5', '练习 7', '练习 9']);
+        const matchingTitles = longList.filter((q) => q.recentlyCompleted).map((q) => q.title);
+        assert.deepEqual(animations.slice(1).map(({ el }) => el.querySelector('a').textContent), matchingTitles);
         assert(animations.every(({ el, delay = 0, duration }) => !el.closest('[hidden], [inert]') && delay + duration <= 350));
         assert(animations.slice(1).every(({ delay }, i) => delay > (animations[i].delay || 0)));
         const down = animations[0].start;
