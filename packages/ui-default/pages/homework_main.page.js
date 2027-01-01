@@ -3,6 +3,26 @@ import { NamedPage } from 'vj/misc/Page';
 
 const normalizeSearch = (value) => String(value || '').normalize('NFKC').trim().toLocaleLowerCase();
 
+function animateLearnerSwitch(workspace, movingDown) {
+  if (!workspace.animate || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+  const frames = [
+    { opacity: 0.35, transform: `translateY(${movingDown ? 7 : -7}px)` },
+    { opacity: 1, transform: 'translateY(0)' },
+  ];
+  const timing = { duration: 220, easing: 'cubic-bezier(.2,.75,.25,1)', fill: 'backwards' };
+  workspace.querySelector('.homework-queue__overview > div')?.animate(frames, timing);
+
+  // Keep the controls stationary and cap the stagger even for very long completed lists.
+  const items = workspace.querySelectorAll([
+    '[data-homework-queue-panel]:not([hidden]) [data-homework-question]:not([hidden]) .homework-queue__question-text',
+    '[data-homework-queue-panel]:not([hidden]) .homework-queue__empty:not([hidden])',
+    ':scope > .homework-queue__empty:not([hidden])',
+  ].join(','));
+  for (let i = 0; i < Math.min(items.length, 5); i++) {
+    items[i].animate(frames, { ...timing, delay: (i + 1) * 20 });
+  }
+}
+
 function initHomeworkQueue(queue) {
   const learnerSearch = queue.querySelector('[data-homework-queue-learner-search]');
   const learners = [...queue.querySelectorAll('[data-homework-queue-learner]')];
@@ -146,6 +166,7 @@ function initHomeworkQueue(queue) {
       message.textContent = `未能加载${name}的作业，仍在显示${previous.querySelector('b').textContent}的清单。`;
       status.classList.add('is-error');
       retry.hidden = false;
+      return;
     } finally {
       window.clearTimeout(timeout);
       if (activeRequest === controller) {
@@ -154,6 +175,7 @@ function initHomeworkQueue(queue) {
         workspace.removeAttribute('inert');
       }
     }
+    animateLearnerSwitch(workspace, learners.indexOf(link) > learners.indexOf(previous));
   }
 
   queue.addEventListener('click', (event) => {

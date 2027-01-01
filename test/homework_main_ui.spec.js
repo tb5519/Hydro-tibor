@@ -152,6 +152,49 @@ describe('individual homework question lists', () => {
         assert.equal(requests.length, 1);
     });
 
+    it('stages only visible learner details after a successful switch and respects reduced motion', async (t) => {
+        const { dom, find, input } = harness(t, { homeworkQueue });
+        const { window } = dom;
+        const animations = [];
+        let reduce = false;
+        window.matchMedia = (query) => ({ matches: reduce && query === '(prefers-reduced-motion: reduce)' });
+        window.Element.prototype.animate = function animate(frames, timing) {
+            animations.push({ el: this, start: frames[0].transform, ...timing });
+        };
+        const links = find('.homework-queue__learners').children;
+        const longList = Array.from({ length: 40 }, (_, i) => ({ ...questions[1], recentlyCompleted: i % 2 === 1, title: `练习 ${i}` }));
+        const replies = [{ ok: false }, learnerResponse(learners[1], longList), learnerResponse(learners[0], []), learnerResponse(learners[1])];
+        window.fetch = async () => replies.shift();
+        find('[data-homework-queue-view="recent"]').click();
+        input('[data-homework-queue-search]', '练习');
+        links[1].click();
+        await settle();
+        assert.equal(animations.length, 0);
+        find('[data-homework-queue-retry]').click();
+        await settle();
+        assert.equal(animations[0].el, find('.homework-queue__overview > div'));
+        assert.deepEqual(animations.slice(1).map(({ el }) => el.querySelector('a').textContent), ['练习 1', '练习 3', '练习 5', '练习 7', '练习 9']);
+        assert(animations.every(({ el, delay = 0, duration }) => !el.closest('[hidden], [inert]') && delay + duration <= 350));
+        assert(animations.slice(1).every(({ delay }, i) => delay > (animations[i].delay || 0)));
+        const down = animations[0].start;
+        animations.length = 0;
+        links[1].click();
+        input('[data-homework-queue-search]', '');
+        find('[data-homework-queue-view="pending"]').click();
+        assert.equal(animations.length, 0);
+        links[0].click();
+        await settle();
+        assert.equal(animations.length, 2);
+        assert.notEqual(animations[0].start, down);
+        assert.equal(animations[1].el, find('#homework-queue-pending .homework-queue__empty'));
+        reduce = true;
+        animations.length = 0;
+        links[1].click();
+        await settle();
+        assert.equal(find('[aria-current]'), links[1]);
+        assert.equal(animations.length, 0);
+    });
+
     it('restores the default learner and matching filter on history navigation with no initial UID', async (t) => {
         const { dom, find } = harness(t, { homeworkQueue }, 'https://example.test/homework?view=recent');
         const { window } = dom;
