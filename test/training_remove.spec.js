@@ -162,11 +162,13 @@ describe('training enrollment removal', () => {
         assert.equal((await doc()).attend, 0);
     });
 
-    it('subtracts removals from a configured display baseline and retains its synthetic offset', () => {
-        for (const [attend, expected] of [[12, 102], [10, 100], [9, 99], [0, 90]]) {
-            assert.equal(training.getDisplayAttend({ attend, initialAttendCount: 100, initialAttendActualCount: 10 }), expected);
-        }
-        assert.equal(training.getDisplayAttend({ attend: 0, initialAttendCount: 2, initialAttendActualCount: 10 }), 0);
-        assert.equal(training.getDisplayAttend({ attend: 5 }), 5);
+    it('counts actual enrollments independently of obsolete display settings', async () => {
+        await addExisting();
+        await collection.updateOne(scope(), { $set: { initialAttendCount: 100, initialAttendActualCount: 1 } });
+        await training.unenroll('class-a', tid, 24);
+        assert.equal((await doc()).attend, 0);
+        await training.enroll('class-a', tid, 24);
+        assert.equal((await doc()).attend, 1);
+        assert.equal((await doc()).initialAttendCount, 100);
     });
 });

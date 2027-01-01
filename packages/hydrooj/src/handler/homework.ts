@@ -10,9 +10,9 @@ import { isScratchDomain } from '../lib/domain_type';
 import {
     homeworkSourceDomains, preloadHomeworkProblems, presentHomeworkProblems, resolveHomeworkProblems, searchHomeworkProblems,
 } from '../lib/homework_problem_sources';
+import { loadHomeworkQueue, loadHomeworkRoster, updateHomeworkQueue } from '../lib/homework_queue';
 import { canManageHomeworkReview } from '../lib/homework_review';
-import { loadHomeworkQueue, updateHomeworkQueue } from '../lib/homework_queue';
-import { trainingRange, TRAINING_TIME_ZONE } from '../lib/training_dashboard';
+import { TRAINING_TIME_ZONE, trainingRange } from '../lib/training_dashboard';
 import { BUILTIN_ROLES, PERM, PRIV, STATUS } from '../model/builtin';
 import * as contest from '../model/contest';
 import * as discussion from '../model/discussion';
@@ -179,13 +179,18 @@ class HomeworkMainHandler extends Handler {
         const workspaceOnly = this.request.query?.workspace === '1';
         if (workspaceOnly && !canManageHomework) throw new PermissionError();
         if (workspaceOnly && !uid) throw new ValidationError('uid');
-        const learners = canManageHomework ? await getHomeworkQueueLearners(this, workspaceOnly ? [uid] : undefined) : [];
-        const selected = uid ? learners.find((item) => item.uid === uid) : learners[0];
-        if (canManageHomework && uid && !selected) throw new ValidationError('uid', null, '请选择当前课堂的学员。');
+        const candidates = canManageHomework ? await getHomeworkQueueLearners(this, workspaceOnly ? [uid] : undefined) : [];
+        const requested = uid ? candidates.find((item) => item.uid === uid) : undefined;
+        if (canManageHomework && uid && !requested) throw new ValidationError('uid', null, '请选择当前课堂的学员。');
         const visibility = this.user.hasPerm(PERM.PERM_VIEW_HIDDEN_HOMEWORK, PERM.PERM_EDIT_HOMEWORK)
             ? {} : homeworkVisibilityQuery(this.user._id);
+        const { learners, selected, items } = canManageHomework && !workspaceOnly
+            ? await loadHomeworkRoster(domainId, candidates, visibility, uid)
+            : {
+                learners: candidates, selected: requested,
+                items: await loadHomeworkQueue(domainId, requested?.uid || this.user._id, visibility, !canManageHomework, true),
+            };
         const target = canManageHomework ? selected?.uid : this.user._id;
-        const items = target ? await loadHomeworkQueue(domainId, target, visibility, !canManageHomework, true) : [];
         const now = new Date();
         const { start, end: today } = trainingRange({ period: '7d' }, now);
         const yesterday = today.clone().subtract(1, 'day');
@@ -207,7 +212,10 @@ class HomeworkMainHandler extends Handler {
                 href: !canManageHomework || canReview
                     ? this.url('problem_detail', {
                         pid: item.pid,
-                        query: { tid: canManageHomework ? item.reviewTid : item.tid, homeworkQueue: '1', ...(canManageHomework ? { reviewUid: target } : {}) },
+                        query: {
+                            tid: canManageHomework ? item.reviewTid : item.tid, homeworkQueue: '1',
+                            ...(canManageHomework ? { reviewUid: target } : {}),
+                        },
                     })
                     : '',
             };

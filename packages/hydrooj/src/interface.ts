@@ -339,6 +339,8 @@ export interface Tdoc extends Document {
     homeworkNoDeadline?: boolean;
     /** Individual question queue, stored in the homework record for judging and access. */
     homeworkQueueUid?: number;
+    /** Assignment dates for current questions, keyed by classroom problem ID. */
+    homeworkQueueAssignedAt?: Record<number, Date>;
     /** Questions removed from this learner's list, including those inherited from older homework. */
     homeworkQueueRemovedPids?: number[];
     /** Optional teacher-defined folder/category for organising homework. */
@@ -380,10 +382,6 @@ export interface TrainingDoc extends Omit<Tdoc, 'docType'> {
     allowSelfEnroll?: boolean;
     /** Unlock each chapter after the preceding chapter in the saved plan is complete. */
     requireSequentialChapters?: boolean;
-    /** Configured participant count shown when the display baseline was last saved. */
-    initialAttendCount?: number;
-    /** Real participant count captured when initialAttendCount was last saved. */
-    initialAttendActualCount?: number;
     dag: TrainingNode[];
 }
 

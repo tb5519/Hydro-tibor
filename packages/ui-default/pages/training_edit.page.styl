@@ -29,7 +29,7 @@
 
   .training-edit-settings__grid
     display: grid
-    grid-template-columns: minmax(0, 1.35fr) minmax(rem(250px), 1fr)
+    grid-template-columns: repeat(2, minmax(0, 1fr))
     gap: rem(12px)
 
   .training-edit-setting
@@ -106,12 +106,6 @@
       content: ''
       transition: transform .15s ease
 
-  .training-edit-setting--number
-    .textbox
-      width: rem(112px)
-      margin: 0
-      text-align: right
-
 @media (max-width: 720px)
   .page--training_edit,
   .page--training_create
@@ -121,13 +115,6 @@
 
     .training-edit-settings__grid
       grid-template-columns: minmax(0, 1fr)
-
-    .training-edit-setting--number
-      align-items: flex-start
-      flex-direction: column
-
-      .textbox
-        width: 100%
 
 .theme--dark.page--training_edit,
 .theme--dark.page--training_create

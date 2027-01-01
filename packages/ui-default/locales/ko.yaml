@@ -829,11 +829,8 @@ Enrollment Settings: 참가 설정
 Training Settings: 훈련 설정
 Unlock sections in order: 순서대로 단계 열기
 Learners must pass every problem in a section before the next section opens.: 현재 단계의 모든 문제를 통과하면 다음 단계가 열립니다.
-Control how learners discover this plan and how its participant count is presented.: 학습자가 훈련을 찾는 방법과 참가 인원 표시 방식을 설정합니다.
 Allow learners to join: 학습자의 자율 참가 허용
 When enabled, learners can find this plan in Training and enroll themselves.: 켜면 학습자가 훈련 메뉴에서 이 계획을 찾아 직접 참가할 수 있습니다.
-Initial participant count: 기본 참가 인원
-This number is shown immediately; each new participant is added on top of it.: 이 인원이 먼저 표시되며 새 참가자는 여기에 더해집니다.
 Manage Students: 학습자 관리
 Add Students: 학습자 추가
 Select students to add: 추가할 학습자 선택

@@ -1140,11 +1140,8 @@ Enrollment Settings: 參加設定
 Training Settings: 訓練設定
 Unlock sections in order: 依章節順序解鎖
 Learners must pass every problem in a section before the next section opens.: 學員通過目前章節的所有題目後，即可解鎖下一章。
-Control how learners discover this plan and how its participant count is presented.: 控制學員如何發現訓練計畫，以及參加人數的顯示方式。
 Allow learners to join: 允許學員主動加入
 When enabled, learners can find this plan in Training and enroll themselves.: 開啟後，學員可在「訓練」中找到並自行加入本計畫。
-Initial participant count: 預設初始參加人數
-This number is shown immediately; each new participant is added on top of it.: 頁面會立即顯示此人數；之後每新增一位學員都會在此基礎上累加。
 Manage Students: 管理學員
 Add Students: 新增學員
 Select students to add: 選擇要新增的學員

@@ -69,8 +69,7 @@ function fixture(permissions = PERM.PERM_DEFAULT, privileges = PRIV.PRIV_USER_PR
         setStatus: async (domainId, docId, uid, value) => { writes.push(['status', uid]); return { ...value, enroll: 1 }; },
         isDone: () => false, isProgress: () => false, isOpen: () => true, isInvalid: () => false,
         canSelfEnroll: (doc) => doc.allowSelfEnroll !== false,
-        getDisplayAttend: (doc) => doc.attend,
-        add: async (...args) => { writes.push(['create', args[9]]); return tid; },
+        add: async (...args) => { writes.push(['create', args[8]]); return tid; },
         edit: async (domainId, id, value) => { writes.push(['edit', value.requireSequentialChapters]); Object.assign(document, value); },
         del: async () => { writes.push(['delete']); },
         enroll: async (domainId, docId, uid) => { writes.push(['enroll', uid]); if (uid === 42) membership.enroll = 1; },
@@ -109,7 +108,7 @@ function fixture(permissions = PERM.PERM_DEFAULT, privileges = PRIV.PRIV_USER_PR
 async function editDispatch(handler, method, editTid, sequential = false, chapters = dag) {
     await handler.prepare('class-a', editTid);
     if (method === 'get') return handler.get();
-    return handler.post('class-a', editTid, 'Plan', 'Summary', JSON.stringify(chapters), 0, 'Description', true, 0, sequential);
+    return handler.post('class-a', editTid, 'Plan', 'Summary', JSON.stringify(chapters), 0, 'Description', true, sequential);
 }
 
 describe('training chapter order', () => {
@@ -276,7 +275,7 @@ describe('training teacher authorization', () => {
             const remove = h.make('training_detail');
             await remove.postRemoveUser('class-a', tid, [24, 24]);
             assert.equal(remove.response.body.removedCount, 1);
-            assert.equal(remove.response.body.displayAttend, 2);
+            assert.ok(!('displayAttend' in remove.response.body));
             const files = h.make('training_files'); await files.prepare('class-a', tid); await files.get('class-a', tid);
             assert.equal(files.response.body.canEditTraining, true);
             await files.postUploadFile('class-a', tid, 'new.txt');

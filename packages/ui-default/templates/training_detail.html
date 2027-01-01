@@ -26,7 +26,6 @@
         {% endif %}
         <dl class="ui-v2-training-detail__meta">
           <div><dt>{{ _('Created By') }}</dt><dd>{{ user.render_inline(udoc, badge=false) }}</dd></div>
-          <div><dt>{{ _('Enrollees') }}</dt><dd data-training-participant-count>{{ model.training.getDisplayAttend(tdoc) }}</dd></div>
           <div><dt>{{ _('Section') }}</dt><dd>{{ tdoc['dag']|length }}</dd></div>
           <div><dt>{{ _('Problem') }}</dt><dd>{{ totalProblemCount }}</dd></div>
         </dl>
@@ -126,7 +125,6 @@
           <span style="width: {{ trainingProgress }}%"></span>
         </div>
         <dl class="ui-v2-training-detail__summary-meta">
-          <div><dt>{{ _('Enrollees') }}</dt><dd data-training-participant-count>{{ model.training.getDisplayAttend(tdoc) }}</dd></div>
           <div><dt>{{ _('Created By') }}</dt><dd>{{ user.render_inline(udoc, badge=false) }}</dd></div>
         </dl>
 

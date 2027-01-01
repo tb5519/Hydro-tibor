@@ -22,7 +22,7 @@ export async function getListStatus(domainId: string, uid: number, tids: ObjectI
 }
 
 function changeAttend(domainId: string, tid: ObjectId, delta: 1 | -1) {
-    // Enrollment state and its display counter live in separate documents. Keep
+    // Enrollment state and its counter live in separate documents. Keep
     // the signed balance so a racing remove cannot lose its decrement when its
     // counter update reaches Mongo before the corresponding enroll increment.
     // Only attend is public, and it can never become negative.
@@ -71,7 +71,7 @@ export function setStatus(domainId: string, tid: ObjectId, uid: number, $set: an
 export function add(
     domainId: string, title: string, content: string,
     owner: number, dag: TrainingNode[] = [], description = '', pin = 0,
-    allowSelfEnroll = true, initialAttendCount = 0, requireSequentialChapters = false,
+    allowSelfEnroll = true, requireSequentialChapters = false,
 ) {
     return document.add(domainId, content, owner, document.TYPE_TRAINING, null, null, null, {
         dag,
@@ -81,23 +81,11 @@ export function add(
         pin,
         allowSelfEnroll,
         requireSequentialChapters,
-        initialAttendCount,
-        initialAttendActualCount: 0,
     });
 }
 
 export function canSelfEnroll(tdoc: TrainingDoc) {
     return tdoc.allowSelfEnroll !== false;
-}
-
-export function getDisplayAttend(tdoc: TrainingDoc) {
-    const actual = Math.max(0, Number.isFinite(+tdoc.attend) ? Math.floor(+tdoc.attend) : 0);
-    if (tdoc.initialAttendCount === undefined) return actual;
-    const initial = Math.max(0, Number.isFinite(+tdoc.initialAttendCount)
-        ? Math.floor(+tdoc.initialAttendCount) : 0);
-    const actualAtSave = Math.max(0, Number.isFinite(+tdoc.initialAttendActualCount)
-        ? Math.floor(+tdoc.initialAttendActualCount) : 0);
-    return Math.max(0, initial + actual - actualAtSave);
 }
 
 export function edit(domainId: string, tid: ObjectId, $set: Partial<TrainingDoc>) {
@@ -233,7 +221,6 @@ export async function getList(domainId: string, tids: ObjectId[]) {
 global.Hydro.model.training = {
     getPids,
     canSelfEnroll,
-    getDisplayAttend,
     getChapterProgress,
     isDone,
     isProgress,

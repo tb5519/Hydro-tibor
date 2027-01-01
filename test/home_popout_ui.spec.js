@@ -110,7 +110,9 @@ test('the HTML card stays usable until the poster decodes, then fades without mo
                 await page.locator('.ui-v2-home__hero--art-error').waitFor();
                 await assertDefault();
             } else {
-                await page.waitForFunction(() => getComputedStyle(document.querySelector('.ui-v2-home__hero-poster')).opacity === '1');
+                // Chrome can round the poster to 1 one frame before the placeholder reaches 0.
+                await page.waitForFunction(() => getComputedStyle(document.querySelector('.ui-v2-home__hero-poster')).opacity === '1'
+                    && getComputedStyle(document.querySelector('.ui-v2-home__hero-visual')).opacity === '0');
                 assert.equal(await poster.getAttribute('data-faded'), 'true');
                 assert.equal(await visual.evaluate(el => getComputedStyle(el).opacity), '0');
                 assert.deepEqual(await start.boundingBox(), before);

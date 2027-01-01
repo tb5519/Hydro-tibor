@@ -81,7 +81,6 @@
                     <ul class="training-card__meta">
                       <li><span class="icon icon-stack" aria-hidden="true"></span>{{ _('{0} sections').format(tdoc['dag']|length) }}</li>
                       <li><span class="icon icon-book" aria-hidden="true"></span>{{ _('{0} problems').format(problemCount) }}</li>
-                      <li><span class="icon icon-user--multiple" aria-hidden="true"></span>{{ _('Enrollees') }} {{ model.training.getDisplayAttend(tdoc) }}</li>
                     </ul>
 
                     {% if enrolled %}

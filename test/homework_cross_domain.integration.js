@@ -301,7 +301,10 @@ async function run() {
     response(addedFromForm, 302);
     assert.equal(addedFromForm.headers.location, `${homeworkList}?uid=${studentId}`);
     assert.equal((await queueDoc(studentId)).length, 1);
-    assert.deepEqual((await contests.get(cpp, studentQueue.docId)).pids, [alias, local]);
+    const expanded = await contests.get(cpp, studentQueue.docId);
+    assert.deepEqual(expanded.pids, [alias, local]);
+    assert.deepEqual(expanded.homeworkQueueAssignedAt[alias], studentQueue.homeworkQueueAssignedAt[alias]);
+    assert(expanded.homeworkQueueAssignedAt[local] >= expanded.homeworkQueueAssignedAt[alias]);
     assert.deepEqual((await contests.get(cpp, tid)).pids, assignment.pids);
     assert((await queueRows(student)).every(({ completed }) => completed));
     assert.equal((await queueRows(student)).length, 2);
@@ -354,6 +357,48 @@ async function run() {
     assertQueueTimes(afterTest, null, null, false);
     assertQueueTimes((await queueRows(teacher, { uid: otherStudentId }))[0], null, null, false);
 
+    // Names intentionally disagree with activity order, including two idle
+    // learners created in reverse name order. The self-test above must not count.
+    const attemptedId = await createUser('cross_aa_attempt');
+    const oldPendingId = await createUser('cross_ab_pending');
+    const idleB = await createUser('cross_ac_idle_b');
+    const idleA = await createUser('cross_ac_idle_a');
+    const extraLearners = [attemptedId, oldPendingId, idleB, idleA];
+    await Promise.all(extraLearners.map((uid) => domains.setUserRole(cpp, uid, 'learner', true)));
+    const olderEnd = new Date(Date.now() + 86400000);
+    const olderTid = await contests.add(cpp, 'Roster order', '', teacherId, 'homework',
+        new Date(Date.now() - 86400000), olderEnd, [alias], false, {
+            assignedUsers: [attemptedId, oldPendingId], penaltySince: olderEnd, penaltyRules: {},
+        });
+    await Promise.all([attemptedId, oldPendingId].map((uid) => contests.attend(cpp, olderTid, uid)));
+    const failedAt = ObjectId.createFromTime(solved.get(local).getTimestamp().getTime() / 1000 - 60);
+    await records.coll.insertOne({
+        _id: failedAt, domainId: cpp, uid: attemptedId, pid: alias, contest: olderTid,
+        status: STATUS.STATUS_WRONG_ANSWER, score: 0,
+    });
+    const expectedOrder = [studentId, attemptedId, otherStudentId, oldPendingId, idleA, idleB];
+    async function assertRoster(order, uid) {
+        const res = await teacher.get(homeworkList).set('Accept', 'text/html').query(uid ? { uid } : {});
+        response(res);
+        const page = JSDOM.fragment(res.text);
+        const links = [...page.querySelectorAll('[data-homework-queue-learner]')];
+        const learnerId = (link) => Number(new URL(link.getAttribute('href'), origin).searchParams.get('uid'));
+        assert.deepEqual(links.map(learnerId), order);
+        const selected = uid || order[0];
+        assert.deepEqual(links.filter((link) => link.getAttribute('aria-current') === 'page').map(learnerId), [selected]);
+        assert.equal(page.querySelector('[data-homework-workspace-uid]').dataset.homeworkWorkspaceUid, String(selected));
+    }
+    await assertRoster(expectedOrder);
+    await assertRoster(expectedOrder, oldPendingId);
+    const failedPanel = await teacherWorkspace(attemptedId);
+    assert.match(failedPanel.querySelector('#homework-queue-pending').textContent, /Python addition/);
+    assert(failedPanel.querySelector('.homework-queue__submitted time'));
+    response(await addProblems(teacher, [oldPendingId], [choices[1]]));
+    await assertRoster([studentId, attemptedId, oldPendingId, otherStudentId, idleA, idleB]);
+    response(await post(teacher, homeworkList, { operation: 'remove_problem', uid: oldPendingId, pid: local }));
+    await assertRoster(expectedOrder);
+    console.log('PASS teacher roster prioritizes submissions, then recent pending assignments, retaining selection and dynamic switching');
+
     const errorRid = await submitQueue();
     const [submitted] = await queueRows(other);
     assert.equal(submitted.hasSubmission, true);
@@ -388,10 +433,13 @@ async function run() {
     const remove = (agent, uid, pid) => post(agent, homeworkList, { operation: 'remove_problem', uid, pid });
     denied(await remove(other, studentId, alias));
     response(await remove(teacher, studentId, alias));
+    assert.equal((await contests.get(cpp, studentQueue.docId)).homeworkQueueAssignedAt[alias], undefined);
     assert.deepEqual((await queueRows(student)).map(({ key }) => key), [local]);
     assert.deepEqual((await queueRows(other)).map(({ key }) => key), [alias]);
     assert.deepEqual((await contests.get(cpp, tid)).pids, assignment.pids);
     response(await addProblems(teacher, [studentId], [choices[0]]));
+    const readded = await contests.get(cpp, studentQueue.docId);
+    assert(readded.homeworkQueueAssignedAt[alias] > studentQueue.homeworkQueueAssignedAt[alias]);
     assert.equal((await queueRows(student)).find(({ key }) => key === alias).completed, true);
     console.log('PASS learner queues, multi-recipient adding, deduplication, legacy AC, direct cross-bank judging, private scope and remove/re-add');
 

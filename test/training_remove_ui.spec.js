@@ -39,9 +39,15 @@ function render(options = {}) {
         udoc: {}, udict: users, groups: [], viewingUid: 24,
         canManageTraining: options.teacher !== false, canEditTraining: options.teacher !== false,
         trainingDirectProblemLinks: true, missing: [],
-        model: { training: { getDisplayAttend: (doc) => doc.attend, canSelfEnroll: () => false } },
+        model: { training: { canSelfEnroll: () => false } },
     });
 }
+test('training summaries do not show enrollment totals', () => {
+    for (const teacher of [true, false]) assert.doesNotMatch(render({ teacher }), /Enrollees|data-training-participant-count/);
+    const homepage = fs.readFileSync(path.join(uiRoot, 'templates/partials/homepage/training.html'), 'utf8');
+    assert.doesNotMatch(homepage, /Enrollees|getDisplayAttend|tdoc\.attend/);
+});
+
 function harness(t, options = {}) {
     const href = options.url || 'https://onebyone.test/d/cpp/training/plan-a?uid=25#node-2';
     const dom = new JSDOM(`<!doctype html><html><body>${render(options)}</body></html>`, { url: href });
@@ -91,7 +97,7 @@ function harness(t, options = {}) {
         'vj/misc/Page': { NamedPage: class { constructor(name, callback) { init = callback; } } },
         'vj/utils': { i18n: translate, request: { post: async (url, body) => {
             calls.requests.push([url, JSON.parse(JSON.stringify(body))]);
-            return options.post ? options.post(url, body) : { displayAttend: 1 };
+            return options.post ? options.post(url, body) : { removedCount: 1 };
         } } },
         'vj/utils/slide': { slideDown: async () => {}, slideUp: async () => {} },
     };
@@ -159,10 +165,10 @@ test('successful removal sends the current-plan operation once and updates the r
     assert.equal(app.$('[data-training-remove-user][data-uid=24]').prop('disabled'), true);
     app.click(); await app.flush();
     assert.equal(app.calls.requests.length, 1);
-    request.resolve({ displayAttend: 1 }); await app.flush();
+    request.resolve({ removedCount: 1 }); await app.flush();
     assert.equal(app.$('.enroll_user_menu_item[data-uid=24]').length, 0);
     assert.equal(app.$('.enroll_user_menu_item[data-uid=25]').length, 1);
-    assert.deepEqual(app.$('[data-training-participant-count]').map((index, node) => node.textContent).get(), ['1', '1']);
+    assert.equal(app.$('[data-training-participant-count]').length, 0);
     assert.equal(app.$('[data-training-user-drawer]').hasClass('is-open'), true);
     assert.equal(app.$('[name=uid]').val(), 'dangdang');
     assert.equal(app.$('[data-training-roster-empty]').prop('hidden'), true);
@@ -176,7 +182,7 @@ test('a failed request retains enrollment, explains the error and allows a retry
     let attempts = 0;
     const app = harness(t, { post: async () => {
         if (++attempts === 1) throw Object.assign(new Error('Permission denied'), { params: ['please retry'] });
-        return { displayAttend: 1 };
+        return { removedCount: 1 };
     } });
     app.click(); await app.flush();
     assert.equal(app.$('.enroll_user_menu_item[data-uid=24]').length, 1);
@@ -197,10 +203,10 @@ test('removing the learner whose progress is being viewed clears only that selec
     assert.equal(app.calls.success.length, 1);
 });
 
-test('removing the final enrolled learner shows a useful empty state and authoritative participant count', async (t) => {
+test('removing the final enrolled learner shows a useful empty state without a participant total', async (t) => {
     const app = harness(t, {
         users: { 24: { _id: 24, uname: 'dangdang', displayName: '当当' } },
-        post: async () => ({ displayAttend: 0 }),
+        post: async () => ({ removedCount: 1 }),
     });
     app.click(); await app.flush();
     assert.equal(app.$('.enroll_user_menu_item').length, 0);
@@ -208,7 +214,7 @@ test('removing the final enrolled learner shows a useful empty state and authori
     assert.match(app.$('[data-training-roster-empty]').text(), /No students enrolled yet/);
     assert.equal(app.$('[data-training-roster-search]').prop('hidden'), true);
     assert.equal(app.$('.enroll_user_menu').prop('hidden'), true);
-    assert.deepEqual(app.$('[data-training-participant-count]').map((index, node) => node.textContent).get(), ['0', '0']);
+    assert.equal(app.$('[data-training-participant-count]').length, 0);
 });
 
 test('invalid student identifiers cannot open a dialog or send enrollment mutations', async (t) => {

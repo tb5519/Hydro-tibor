@@ -67,9 +67,10 @@ async function run() {
         { _id: 42, title: 'Third chapter', requireNids: [90], pids: [final] },
     ];
     const fields = { title: 'Sequential practice', content: 'Practice in order.', description: 'Fixture.',
-        dag: JSON.stringify(dag), pin: 0, allowSelfEnroll: 'on', initialAttendCount: 0 };
+        dag: JSON.stringify(dag), pin: 0, allowSelfEnroll: 'on' };
     const createUrl = `${base}/training/create`;
     const newForm = await page(teacher, createUrl);
+    assert.equal(newForm('[name="initialAttendCount"]').length, 0);
     const switchSelector = 'input[type="checkbox"][name="requireSequentialChapters"]';
     assert.equal(newForm(switchSelector).length, 1);
     assert.equal(newForm(switchSelector).is(':checked'), false);
@@ -81,11 +82,20 @@ async function run() {
     const tid = new ObjectId(result.tid);
     const planUrl = `${base}/training/${tid}`;
     const editUrl = `${planUrl}/edit`;
-    const stored = () => document.coll.findOne({ domainId, docType: document.TYPE_TRAINING, docId: tid });
-    assert.equal((await stored()).requireSequentialChapters, true);
-    assert.equal((await page(teacher, editUrl))(switchSelector).is(':checked'), true);
+    const planKey = { domainId, docType: document.TYPE_TRAINING, docId: tid };
+    const stored = () => document.coll.findOne(planKey);
+    const created = await stored();
+    assert.equal(created.requireSequentialChapters, true);
+    assert.equal(created.initialAttendCount, undefined);
+    assert.equal(created.initialAttendActualCount, undefined);
+    // Legacy plans may still carry an artificial starting count. Enrollment must remain real.
+    await document.coll.updateOne(planKey, { $set: { initialAttendCount: 876543, initialAttendActualCount: 0 } });
+    const editForm = await page(teacher, editUrl);
+    assert.equal(editForm('[name="initialAttendCount"]').length, 0);
+    assert.equal(editForm(switchSelector).is(':checked'), true);
     denied(await post(learner, editUrl, fields));
     response(await post(learner, planUrl, { operation: 'enroll' }));
+    assert.equal((await stored()).attend, 1);
     const overview = async () => response(await get(learner, planUrl));
     const scoped = (pid, chapter, suffix = '') => `${base}/p/${pid}${suffix}?trainingId=${tid}&chapterId=${chapter}`;
     const plain = (pid) => `${base}/p/${pid}`;
@@ -108,6 +118,16 @@ async function run() {
     assert.equal(openLink.searchParams.get('chapterId'), '90');
     assert.equal(problemLink(before, 5, early), undefined);
     const preview = await page(teacher, `${planUrl}?uid=${learnerUid}`);
+    const list = await page(learner, `${base}/training`);
+    const files = await page(teacher, `${planUrl}/file`);
+    assert.equal(list('.training-card.is-enrolled .training-card__title').text().trim(), fields.title);
+    assert.equal(files('button[name="upload_file"]').length, 1);
+    for (const $ of [list, before, preview, files]) {
+        assert.equal($('[data-training-participant-count]').length, 0);
+        const visible = $('body').clone().find('script, style').remove().end().text();
+        assert.doesNotMatch(visible, /Enrollees|参加人数|參加人數|87654[34]/);
+    }
+    console.log('PASS enrollment works without exposing legacy participant counts on training pages');
     const previewLink = new URL(problemLink(preview, 5, early), 'http://localhost');
     assert.match(previewLink.pathname, /\/p\//);
     assert.equal(previewLink.searchParams.has('trainingId'), false);
@@ -183,7 +203,7 @@ async function run() {
         assert.equal(freeLink.searchParams.has('trainingId'), false);
     };
     await assertCustomRules();
-    await document.coll.updateOne({ domainId, docType: document.TYPE_TRAINING, docId: tid }, { $unset: { requireSequentialChapters: '' } });
+    await document.coll.updateOne(planKey, { $unset: { requireSequentialChapters: '' } });
     await assertCustomRules();
     response(await post(teacher, editUrl, { ...fields, requireSequentialChapters: 'on' }));
     assert((response(await get(other, planUrl))).nsdict[5].isInvalid);

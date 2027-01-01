@@ -53,7 +53,6 @@
         {% if handler.user.hasPriv(PRIV.PRIV_USER_PROFILE) %}
           <dt>{{ _('Status') }}</dt><dd>{% if tsdoc['enroll'] %}{{ _('Completed' if tsdoc['done'] else 'In Progress') }}{% else %}{{ _('Not Enrolled') }}{% endif %}</dd>
         {% endif %}
-          <dt>{{ _('Enrollees') }}</dt><dd>{{ model.training.getDisplayAttend(tdoc) }}</dd>
           <dt>{{ _('Created By') }}</dt>
           <dd>{{ user.render_inline(udoc, badge=false) }}</dd>
         </dl>

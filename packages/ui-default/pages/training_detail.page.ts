@@ -279,7 +279,7 @@ async function removeUser(ev: JQuery.ClickEvent<Document>) {
       activeRemoveDialog = null;
     }
     if (action !== 'yes') return;
-    const result = await request.post('', { operation: 'remove_user', uids: String(uid) });
+    await request.post('', { operation: 'remove_user', uids: String(uid) });
     Notification.success(i18n('Student removed from this training plan.'));
     const destination = new URL(window.location.href);
     if (Number(destination.searchParams.get('uid')) === uid) {
@@ -288,9 +288,6 @@ async function removeUser(ev: JQuery.ClickEvent<Document>) {
       return;
     }
     $button.closest('.enroll_user_menu_item').remove();
-    if (Number.isFinite(result.displayAttend)) {
-      $('[data-training-participant-count]').text(String(result.displayAttend));
-    }
     const hasStudents = $('[data-training-user-drawer] .enroll_user_menu_item').length > 0;
     $('[data-training-roster-empty]').prop('hidden', hasStudents);
     $('[data-training-roster-search], [data-training-user-drawer] .enroll_user_menu').prop('hidden', !hasStudents);

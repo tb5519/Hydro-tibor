@@ -225,10 +225,7 @@ class TrainingDetailHandler extends Handler {
             || uids.some((uid) => !Number.isSafeInteger(uid) || uid <= 1)) throw new ValidationError('uids');
 
         const removed = await Promise.all(Array.from(new Set(uids)).map((uid) => training.unenroll(domainId, tid, uid)));
-        this.back({
-            removedCount: removed.filter(Boolean).length,
-            displayAttend: training.getDisplayAttend(await training.get(domainId, tid)),
-        });
+        this.back({ removedCount: removed.filter(Boolean).length });
     }
 
     @param('tid', Types.ObjectId)
@@ -256,7 +253,6 @@ class TrainingEditHandler extends Handler {
         this.response.template = 'training_edit.html';
         this.response.body = {
             page_name: this.tdoc ? 'training_edit' : 'training_create',
-            initialAttendCount: this.tdoc?.initialAttendCount ?? this.tdoc?.attend ?? 0,
             canEditTraining: canManageTrainingPlans(this.user),
         };
         if (this.tdoc) {
@@ -272,16 +268,14 @@ class TrainingEditHandler extends Handler {
     @param('pin', Types.UnsignedInt)
     @param('description', Types.Content)
     @param('allowSelfEnroll', Types.Boolean)
-    @param('initialAttendCount', Types.UnsignedInt)
     @param('requireSequentialChapters', Types.Boolean)
     async post(
         domainId: string, tid: ObjectId,
         title: string, content: string,
         _dag: string, pin = 0, description: string,
-        allowSelfEnroll = false, initialAttendCount = 0, requireSequentialChapters = false,
+        allowSelfEnroll = false, requireSequentialChapters = false,
     ) {
         if ((!!this.tdoc?.pin) !== (!!pin)) this.checkPerm(PERM.PERM_PIN_TRAINING);
-        if (initialAttendCount > 1000000) throw new ValidationError('initialAttendCount');
         const dag = await _parseDagJson(domainId, _dag);
         if (requireSequentialChapters) {
             const ids = dag.map((chapter) => chapter._id);
@@ -294,14 +288,11 @@ class TrainingEditHandler extends Handler {
         if (!tid) {
             tid = await training.add(
                 domainId, title, content, this.user._id, dag, description, pin,
-                allowSelfEnroll, initialAttendCount, requireSequentialChapters,
+                allowSelfEnroll, requireSequentialChapters,
             );
         } else {
-            const initialAttendChanged = this.tdoc.initialAttendCount === undefined
-                || this.tdoc.initialAttendCount !== initialAttendCount;
             await training.edit(domainId, tid, {
-                title, content, dag, description, pin, allowSelfEnroll, initialAttendCount, requireSequentialChapters,
-                ...(initialAttendChanged ? { initialAttendActualCount: this.tdoc.attend || 0 } : {}),
+                title, content, dag, description, pin, allowSelfEnroll, requireSequentialChapters,
             });
         }
         this.response.body = { tid };
