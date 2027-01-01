@@ -1,0 +1,125 @@
+// Opening a problem moves the same .problem-content from the detail card
+// into the split view. Settings stay mounted alongside it, even when hidden.
+html.layout--basic[data-site-theme]:not([data-site-theme="default"]):not(.theme--dark:not([data-site-theme="ink"])) > body:not(.online-ide-mode)
+  &.mode--scratchpad #scratchpad
+    .scratchpad__problem[data-active-page="problem"]
+      siteContentTokens()
+      --ui-v2-surface: var(--site-surface, #fff)
+      background: var(--ui-v2-surface)
+      color: var(--site-ink)
+      scrollbar-color: var(--site-highlight) var(--site-muted)
+
+      .problem-content > .section__header
+        background: linear-gradient(110deg, var(--site-muted), var(--ui-v2-surface))
+        border-bottom: 1px solid var(--site-line)
+        padding-bottom: rem(10px)
+        .section__title
+          color: var(--site-ink)
+
+    .scratchpad__tablist
+      display: flow-root
+      min-height: 100%
+      background: var(--site-muted)
+      button
+        color: var(--site-sub)
+        fill: currentColor
+        &:hover, &[aria-pressed="true"]
+          background: var(--site-soft)
+          color: var(--site-accent)
+          border-left-color: currentColor
+        &:focus-visible
+          outline-color: var(--site-accent)
+
+  #panel .problem-content
+    .section__tab-header-wrapper, .section__tab-header
+      background: var(--site-muted)
+      border-color: var(--site-line)
+    .section__tab-header-item
+      color: var(--site-sub) !important
+      &:hover, &.tab--active
+        color: var(--site-accent) !important
+        background: var(--site-soft)
+        border-bottom-color: var(--site-accent)
+
+    .ui-v2-problem-statement
+      &, h1, h2, h3, h4, h5, h6, strong, th, td, caption
+        color: var(--site-ink)
+      small, figcaption, dt
+        color: var(--site-sub)
+      a:not(.button):not(.user-profile-name), .link, .scratchpad-fill-button, blockquote.note::before
+        color: var(--site-accent)
+      hr, th, td, caption
+        border-color: var(--site-line)
+      th, tbody tr:nth-child(even), blockquote, pre, :not(pre) > code
+        background: var(--site-muted)
+      blockquote
+        color: var(--site-ink)
+        border-color: var(--site-line)
+        border-left-color: var(--site-accent)
+        &.warn, &.red
+          border-left-color: var(--statement-alert, #b62a31)
+          &::before
+            color: var(--statement-alert, #b62a31)
+        &.yellow
+          border-left-color: #d29430
+
+      pre, code
+        color: var(--site-ink)
+        border-color: var(--site-line)
+        text-shadow: none
+      pre > code
+        background: transparent
+      .code-toolbar:not(.sample-with-pretest) > .toolbar
+        background: var(--site-muted)
+        a
+          color: var(--site-accent)
+          box-shadow: none
+
+      // Keep the verdict colors of graded objective questions intact.
+      .objective-option:not(.is-correct):not(.is-incorrect):not(.is-retry-correct):not(.is-ever-selected)
+        .objective-choice-body
+          background: var(--site-surface, #fff)
+          color: var(--site-ink)
+        &:hover .objective-choice-body, input:checked + .objective-choice-body
+          background: var(--site-soft)
+          border-color: var(--site-accent)
+          box-shadow: none
+        input:checked + .objective-choice-body .objective-choice-letter
+          background: var(--site-action, var(--site-accent))
+          border-color: transparent
+
+    .mistake-practice
+      background: linear-gradient(120deg, var(--site-soft), var(--site-muted))
+      color: var(--site-ink)
+      border-color: var(--site-line)
+      &__label, &__back
+        color: var(--site-accent)
+      &__deepen:not(:disabled)
+        background: var(--site-action, var(--site-accent))
+
+html.layout--basic[data-site-theme="ink"] > body:not(.online-ide-mode)
+  #scratchpad .scratchpad__problem[data-active-page="problem"]
+    color-scheme: dark
+
+  #panel .problem-content .ui-v2-problem-statement
+    --statement-alert: #ff9999
+    // Prism loads its light theme separately. Keep syntax colors local to the statement.
+    .token
+      color: inherit
+      &.comment, &.prolog, &.doctype, &.cdata
+        color: #9cc3a0
+      &.keyword, &.atrule, &.tag, &.selector
+        color: #c6afff
+      &.string, &.attr-value, &.deleted
+        color: #ffc094
+      &.function, &.class-name, &.property, &.attr-name
+        color: var(--site-accent)
+      &.number, &.boolean, &.constant, &.symbol, &.inserted
+        color: #74dcc6
+    pre::selection, pre ::selection, code::selection, code ::selection
+      background: #385a81
+      color: #fff
+    // Browser highlight commands add a span with the chosen marker color.
+    mark, span[style*="background-color: rgb(255, 255, 0)"],
+    span[style*="background-color: rgb(71, 255, 111)"], span[style*="background-color: rgb(255, 59, 48)"]
+      color: #111316

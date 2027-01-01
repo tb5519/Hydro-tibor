@@ -42,7 +42,7 @@ html[data-site-theme="tide"], .site-theme__choice[data-palette="tide"]
 
 // Scope all overrides to ordinary pages. The default theme deliberately
 // leaves existing site, domain and badge artwork untouched.
-html.layout--basic[data-site-theme]:not([data-site-theme="default"]):not([data-page^="scratch_editor"]) > body:not(.mode--scratchpad):not(.online-ide-mode)
+html.layout--basic[data-site-theme]:not([data-site-theme="default"]):not([data-page^="scratch_editor"]) > body:not(.online-ide-mode)
   > .nav
     background: var(--site-nav, var(--site-muted))
     border-bottom-color: var(--site-line)
@@ -70,6 +70,7 @@ html.layout--basic[data-site-theme]:not([data-site-theme="default"]):not([data-p
   > #panel > .header--mobile
     background: var(--site-nav, var(--site-accent))
 
+html.layout--basic[data-site-theme]:not([data-site-theme="default"]):not([data-page^="scratch_editor"]) > body:not(.mode--scratchpad):not(.online-ide-mode)
   > #panel > .footer--honors
     background: radial-gradient(ellipse at 85% 20%, var(--site-soft), transparent 60%), var(--site-muted)
     color: var(--site-sub)
@@ -91,7 +92,7 @@ html.layout--basic[data-site-theme]:not([data-site-theme="default"]):not([data-p
 
 // Content tokens are deliberately kept off the root, floating tools and
 // the communication shell. Keep legacy dark content on its own dark rules.
-html.layout--basic[data-site-theme]:not([data-site-theme="default"]):not([data-page^="scratch_editor"]):not(.theme--dark:not([data-site-theme="ink"])) > body:not(.mode--scratchpad):not(.online-ide-mode) > #panel > .main
+siteContentTokens()
   --ui-v2-bg: var(--site-bg)
   --ui-v2-surface-muted: var(--site-muted)
   --ui-v2-border: var(--site-line)
@@ -104,6 +105,9 @@ html.layout--basic[data-site-theme]:not([data-site-theme="default"]):not([data-p
   --ui-v2-radius-sm: calc(var(--site-radius) * .65)
   --ui-v2-shadow-sm: var(--site-shadow)
   --ui-v2-shadow: 0 10px 30px var(--site-glow)
+
+html.layout--basic[data-site-theme]:not([data-site-theme="default"]):not([data-page^="scratch_editor"]):not(.theme--dark:not([data-site-theme="ink"])) > body:not(.mode--scratchpad):not(.online-ide-mode) > #panel > .main
+  siteContentTokens()
   --record-detail-page: var(--site-bg)
   --record-detail-accent: var(--site-accent)
   --record-detail-accent-soft: var(--site-soft)
@@ -436,3 +440,4 @@ html.page--user_login[data-site-theme]:not([data-site-theme="default"])
       background: var(--site-strong)
 
 @import './ink'
+@import './statement'

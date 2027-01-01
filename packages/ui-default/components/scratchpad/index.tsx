@@ -134,7 +134,7 @@ export default function ScratchpadContainer() {
           </div>
         </Allotment.Pane>
         <Allotment.Pane visible={!ideMode && !!ui.activePage}>
-          <div className="scratchpad__problem">
+          <div className="scratchpad__problem" data-active-page={ui.activePage}>
             {Object.keys(pages).map((key) => {
               const Component = pages[key].component;
               return (

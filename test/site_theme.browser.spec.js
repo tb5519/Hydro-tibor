@@ -225,7 +225,77 @@ for (const engine of ['chromium', 'webkit']) {
             }
         });
 
-        it('leaves online IDE, Scratch and problem workspace colors unchanged', async () => {
+        it('keeps the statement palette when entering the split view, independently of the editor', async () => {
+            const page = await fixture(browser);
+            await page.evaluate(() => {
+                document.documentElement.classList.replace('page--homepage', 'page--problem_detail');
+                document.documentElement.dataset.page = 'problem_detail';
+                document.querySelector('.main').innerHTML = `
+                    <div class="problem-content-container"><div class="problem-content">
+                      <div class="section__header"><h1 class="section__title">两数之和</h1></div>
+                      <div class="section__body typo richmedia ui-v2-problem-statement">
+                        <h2>输入格式</h2><p>整数 <code>a</code> 和 <span class="katex">b</span></p>
+                        <table><thead><tr><th>范围</th></tr></thead><tbody><tr><td>100</td></tr></tbody></table>
+                        <div class="sample code-toolbar sample-with-pretest">
+                          <pre class="language-input1"><code class="language-input1">3 5</code></pre>
+                          <div class="toolbar"><div class="toolbar-item"><button class="scratchpad-fill-button">填入自测</button></div></div>
+                        </div>
+                        <pre class="language-cpp"><code><span class="token keyword">int</span> a;</code></pre>
+                      </div></div></div>
+                    <div class="scratchpad-container"><div id="scratchpad">
+                      <div class="scratchpad__tablist"><button aria-pressed="true">题目</button></div>
+                      <div class="scratchpad__problem" data-active-page="problem"></div>
+                      <div class="scratchpad__coding-area" data-scratchpad-theme="ocean"
+                        style="--ui-v2-surface:#182332;--ui-v2-text:#e3ebf4;--ui-v2-accent:#a6bded">
+                        <div class="scratchpad__workspace"></div><div class="scratchpad__data-input"></div>
+                      </div></div></div>`;
+            });
+            const sample = (key, split, route = 'problem_detail') => page.evaluate(({ theme, expanded, name }) => {
+                const html = document.documentElement;
+                html.classList.replace(`page--${html.dataset.page}`, `page--${name}`);
+                html.dataset.page = name;
+                html.dataset.siteTheme = theme;
+                document.body.classList.toggle('mode--scratchpad', expanded);
+                const container = document.querySelector(expanded ? '.scratchpad__problem' : '.problem-content-container');
+                container.append(document.querySelector('.problem-content'));
+                const style = (selector) => getComputedStyle(document.querySelector(selector));
+                return {
+                    surface: getComputedStyle(container).backgroundColor,
+                    ink: ['h2', 'p', 'p code', '.katex', 'td', 'th', '.sample pre code']
+                        .map((s) => style(`.ui-v2-problem-statement ${s}`).color),
+                    title: style('.problem-content h1').color,
+                    accent: style('.scratchpad-fill-button').color,
+                    keyword: style('.token.keyword').color,
+                    sample: style('.sample pre').backgroundColor,
+                    editor: ['.scratchpad__coding-area', '.scratchpad__workspace', '.scratchpad__data-input']
+                        .map((s) => [style(s).color, style(s).backgroundColor, style(s).getPropertyValue('--ui-v2-accent')]),
+                };
+            }, { theme: key, expanded: split, name: route });
+            const original = await sample('default', true);
+            const accents = new Set();
+            for (const key of Object.keys(palettes).slice(1)) {
+                const detail = await sample(key, false);
+                const left = await sample(key, true);
+                assert.deepEqual(left, detail, key);
+                assert.deepEqual(left.editor, original.editor, key);
+                assert(left.ink.every((color) => color === left.title), key);
+                accents.add(left.accent);
+            }
+            assert.equal(accents.size, Object.keys(palettes).length - 1);
+            for (const route of ['contest_detail_problem', 'homework_detail_problem', 'problem_detail']) {
+                const ink = await sample('ink', true, route);
+                assert.equal(ink.surface, 'rgb(27, 30, 35)');
+                assert.equal(ink.sample, 'rgb(35, 39, 46)');
+                assert.equal(ink.keyword, 'rgb(198, 175, 255)');
+                assert.equal(ink.accent, 'rgb(145, 200, 255)');
+                assert.equal(ink.title, 'rgb(237, 241, 246)');
+                assert.deepEqual(ink.editor, original.editor);
+            }
+            assert.deepEqual(await sample('default', true), original);
+            await page.close();
+        });
+
+        it('leaves online IDE, Scratch and the editor shell unchanged', async () => {
             const page = await fixture(browser);
             for (const mode of ['online-ide-mode', 'mode--scratchpad', 'scratch_editor']) {
                 const sample = (key) => page.evaluate(({ state, theme }) => {

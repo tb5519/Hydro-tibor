@@ -16,7 +16,7 @@ function loadModule(source, dependencies) {
     vm.runInNewContext(transformSync(source, {
         loader: 'ts', format: 'cjs', tsconfigRaw: { compilerOptions: { experimentalDecorators: true } },
     }).code, {
-        module, exports: module.exports,
+        module, exports: module.exports, Date,
         require(name) { return dependencies[name] || require(name); },
     });
     return module.exports;
@@ -137,7 +137,7 @@ function feedbackHandler(options = {}) {
             },
         },
         contest: {
-            get: async (domainId, tid) => (options.deletedContest ? null : { docId: tid }),
+            get: async (domainId, tid) => (options.deletedContest ? null : { docId: tid, beginAt: new Date(0) }),
             getStatus: async () => ({ attend: !!options.attend }),
             canShowRecord: () => !!options.showRecords,
             canShowSelfRecord: () => options.showSelf !== false,
