@@ -46,8 +46,8 @@ function render(overrides = {}) {
         ...overrides,
     });
 }
-function harness(t, overrides = {}) {
-    const dom = new JSDOM(`<body class="page--homework_main">${render(overrides)}</body>`, { url: 'https://example.test/d/class-a/homework', pretendToBeVisual: true });
+function harness(t, overrides = {}, url = 'https://example.test/d/class-a/homework') {
+    const dom = new JSDOM(`<body class="page--homework_main">${render(overrides)}</body>`, { url, pretendToBeVisual: true });
     t.after(() => dom.window.close());
     const $ = require('jquery')(dom.window);
     dom.window.matchMedia = () => ({ matches: true });
@@ -100,7 +100,8 @@ describe('individual homework question lists', () => {
 
     it('groups individual questions only by completion and links straight to each problem', (t) => {
         const { find, doc, input } = harness(t, { canManageHomework: false, homeworkQueue });
-        assert.deepEqual([...doc.querySelectorAll('[data-homework-queue-view]')].map((tab) => tab.textContent.trim()), ['未完成 2', '已完成 1']);
+        assert.deepEqual([...doc.querySelectorAll('[data-homework-queue-view]')].map((tab) => tab.textContent.trim()),
+            ['未完成 2', '最近 7 天完成 0', '所有已完成 1']);
         assert.equal(find('#homework-queue-pending a').getAttribute('href'), '/p/P1001?tid=old');
         assert.equal(find('[data-homework-question-remove]'), null);
         input('[data-homework-queue-search]', 'ｐ１００２');
@@ -109,6 +110,61 @@ describe('individual homework question lists', () => {
         assert.equal(find('#homework-queue-pending').hidden, true);
         assert.equal(find('[data-homework-queue-no-question]').hidden, true);
         assert.equal(find('#homework-queue-done a').getAttribute('href'), '/p/P1002?tid=queue');
+    });
+
+    it('filters a single set of rows by first AC, independently of latest submission and search', (t) => {
+        const latest = {
+            lastSubmittedAt: Date.parse('2027-01-01T10:25:01+08:00'),
+            submittedLabel: '今天 10:25', submittedFull: '2027-01-01 10:25:01',
+        };
+        const older = { ...questions[1], ...latest, completedAt: Date.parse('2026-12-05T08:00:00Z') };
+        const recent = {
+            ...older, key: 4, pid: 'P1004', title: '新作业', recentlyCompleted: true, completedAt: latest.lastSubmittedAt,
+        };
+        const { doc, find, input } = harness(t, {
+            homeworkQueue: { ...homeworkQueue, questions: [{ ...questions[0], ...latest }, older, questions[2], recent] },
+        });
+        assert.equal(doc.querySelectorAll('[data-homework-question]').length, 4);
+        assert.equal(doc.querySelectorAll('.homework-queue__submitted').length, 3);
+        assert.equal(find('#homework-queue-pending time').textContent, '今天 10:25');
+        assert.equal(find('#homework-queue-pending time').getAttribute('datetime'), '2027-01-01 10:25:01+08:00');
+        assert.equal(find('#homework-queue-pending li:last-child time'), null);
+        const recentTab = find('[data-homework-queue-view="recent"]');
+        assert.equal(recentTab.textContent.trim(), '最近 7 天完成 1');
+        recentTab.click();
+        assert.equal(recentTab.getAttribute('aria-pressed'), 'true');
+        assert.equal(find('#homework-queue-done').hidden, false);
+        const visible = () => [...doc.querySelectorAll('#homework-queue-done li:not([hidden]) .homework-queue__question-title')]
+            .map((node) => node.textContent);
+        assert.deepEqual(visible(), ['新作业']);
+        assert.equal(find('[data-homework-queue-learner]:last-child').getAttribute('href'), '/homework?uid=8&view=recent');
+        input('[data-homework-queue-search]', 'P1002');
+        assert.equal(find('[data-homework-queue-no-question]').hidden, false);
+        assert.equal(find('[data-homework-queue-no-recent]').hidden, true);
+        find('[data-homework-queue-view="done"]').click();
+        assert.deepEqual(visible(), ['循环练习']);
+        input('[data-homework-queue-search]', '');
+        assert.deepEqual(visible(), ['新作业', '循环练习']);
+        assert.equal(find('.homework-queue__progress b').textContent, '2');
+        find('[data-homework-queue-view="pending"]').click();
+        assert.equal(find('[data-homework-queue-learner]').getAttribute('href'), '/homework?uid=7');
+    });
+
+    it('keeps the teacher filter across learners and shows a single meaningful empty state', (t) => {
+        const { find, doc, input } = harness(t, { homeworkQueue }, 'https://example.test/homework?uid=7&view=recent');
+        assert.equal(find('[data-homework-queue-view="recent"]').getAttribute('aria-pressed'), 'true');
+        assert.equal(find('[data-homework-queue-no-recent]').hidden, false);
+        assert.equal(doc.querySelectorAll('#homework-queue-done li:not([hidden])').length, 0);
+        input('[data-homework-queue-search]', '循环');
+        assert.equal(find('[data-homework-queue-no-recent]').hidden, true);
+        assert.equal(find('[data-homework-queue-no-question]').hidden, false);
+        const blank = harness(t, { homeworkQueue: { ...homeworkQueue, questions: [] } });
+        blank.find('[data-homework-queue-view="recent"]').click();
+        assert.equal(blank.find('#homework-queue-done p').hidden, true);
+        assert.equal(blank.find('[data-homework-queue-no-recent]').hidden, false);
+        blank.find('[data-homework-queue-view="done"]').click();
+        assert.equal(blank.find('#homework-queue-done p').hidden, false);
+        assert.equal(blank.find('[data-homework-queue-no-recent]').hidden, true);
     });
 
     it('makes each student row one focusable link with its judged score inside the click area', (t) => {

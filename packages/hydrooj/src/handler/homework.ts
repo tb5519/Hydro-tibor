@@ -1,4 +1,5 @@
 import { escapeRegExp, pick } from 'lodash';
+import moment from 'moment-timezone';
 import { ObjectId } from 'mongodb';
 import { sortFiles } from '@hydrooj/utils/lib/utils';
 import {
@@ -11,6 +12,7 @@ import {
 } from '../lib/homework_problem_sources';
 import { canManageHomeworkReview } from '../lib/homework_review';
 import { loadHomeworkQueue, updateHomeworkQueue } from '../lib/homework_queue';
+import { trainingRange, TRAINING_TIME_ZONE } from '../lib/training_dashboard';
 import { BUILTIN_ROLES, PERM, PRIV, STATUS } from '../model/builtin';
 import * as contest from '../model/contest';
 import * as discussion from '../model/discussion';
@@ -180,11 +182,24 @@ class HomeworkMainHandler extends Handler {
         const visibility = this.user.hasPerm(PERM.PERM_VIEW_HIDDEN_HOMEWORK, PERM.PERM_EDIT_HOMEWORK)
             ? {} : homeworkVisibilityQuery(this.user._id);
         const target = canManageHomework ? selected?.uid : this.user._id;
-        const items = target ? await loadHomeworkQueue(domainId, target, visibility, !canManageHomework) : [];
+        const items = target ? await loadHomeworkQueue(domainId, target, visibility, !canManageHomework, true) : [];
+        const now = new Date();
+        const { start, end: today } = trainingRange({ period: '7d' }, now);
+        const yesterday = today.clone().subtract(1, 'day');
         const questions = items.map((item) => {
             const canReview = this.user.hasPerm(PERM.PERM_EDIT_HOMEWORK) || this.user.own(item, PERM.PERM_EDIT_HOMEWORK_SELF);
+            const { completedAt, lastSubmittedAt } = item;
+            const submitted = lastSubmittedAt ? moment(lastSubmittedAt).tz(TRAINING_TIME_ZONE) : null;
+            let dateFormat = 'YYYY-MM-DD';
+            if (submitted?.isSame(today, 'day')) dateFormat = '[今天]';
+            else if (submitted?.isSame(yesterday, 'day')) dateFormat = '[昨天]';
+            else if (submitted?.isSame(today, 'year')) dateFormat = 'M月D日';
             return {
                 key: item.pid, title: item.title, pid: item.pidLabel, sourceName: item.sourceName, completed: item.completed,
+                completedAt, lastSubmittedAt,
+                recentlyCompleted: item.completed && completedAt >= start.valueOf() && completedAt <= now.getTime(),
+                submittedLabel: submitted?.format(`${dateFormat} HH:mm`),
+                submittedFull: submitted?.format('YYYY-MM-DD HH:mm:ss'),
                 ...(!canManageHomework ? { score: item.score, hasSubmission: item.hasSubmission } : {}),
                 href: !canManageHomework || canReview
                     ? this.url('problem_detail', {

@@ -19,32 +19,44 @@ function initHomeworkQueue(queue) {
   const search = queue.querySelector('[data-homework-queue-search]');
   const states = [...queue.querySelectorAll('[data-homework-queue-view]')];
   const panels = [...queue.querySelectorAll('[data-homework-queue-panel]')];
-  let current = 'pending';
+  if (!states.length) return;
+  const requested = new URL(window.location.href).searchParams.get('view');
+  let current = states.some((state) => state.dataset.homeworkQueueView === requested) ? requested : 'pending';
   function refreshQuestions() {
     const query = normalizeSearch(search?.value);
-    for (const state of states) {
-      state.setAttribute('aria-pressed', String(state.dataset.homeworkQueueView === current));
-    }
+    const recent = current === 'recent';
     let matches = false;
     for (const panel of panels) {
-      panel.hidden = panel.dataset.homeworkQueuePanel !== current;
+      panel.hidden = panel.dataset.homeworkQueuePanel !== (recent ? 'done' : current);
       if (panel.hidden) continue;
       for (const row of panel.querySelectorAll('[data-homework-question]')) {
-        row.hidden = !normalizeSearch(row.dataset.homeworkQuestion).includes(query);
+        row.hidden = (recent && !row.hasAttribute('data-homework-recent'))
+          || (!!query && !normalizeSearch(row.dataset.homeworkQuestion).includes(query));
         if (!row.hidden) matches = true;
       }
       const empty = panel.querySelector('.homework-queue__empty');
-      if (empty) empty.hidden = !!query;
+      if (empty) empty.hidden = !!query || recent;
     }
+    queue.querySelector('[data-homework-queue-no-recent]').hidden = !recent || !!query || matches;
     queue.querySelector('[data-homework-queue-no-question]').hidden = !query || matches;
   }
-  search?.addEventListener('input', refreshQuestions);
-  for (const state of states) {
-    state.addEventListener('click', () => {
-      current = state.dataset.homeworkQueueView;
-      refreshQuestions();
-    });
+  function selectView(view) {
+    current = view;
+    for (const state of states) {
+      state.setAttribute('aria-pressed', String(state.dataset.homeworkQueueView === current));
+    }
+    // Keep the same filter when the teacher checks the next learner.
+    for (const learner of learners) {
+      const url = new URL(learner.href);
+      if (view === 'pending') url.searchParams.delete('view');
+      else url.searchParams.set('view', view);
+      learner.setAttribute('href', url.pathname + url.search);
+    }
+    refreshQuestions();
   }
+  search?.addEventListener('input', refreshQuestions);
+  for (const state of states) state.addEventListener('click', () => selectView(state.dataset.homeworkQueueView));
+  if (current !== 'pending') selectView(current);
   queue.addEventListener('submit', (event) => {
     const title = event.target.dataset.homeworkQuestionRemove;
     if (title !== undefined && !window.confirm(`从该学员的作业清单移除「${title}」？`)) event.preventDefault();

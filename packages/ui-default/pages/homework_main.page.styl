@@ -192,6 +192,7 @@
 
   .homework-queue__states
     display flex
+    flex-wrap wrap
     gap 4px
 
     button
@@ -325,6 +326,26 @@
     font-size 12px
     overflow-wrap anywhere
 
+  .homework-queue__meta
+    display flex
+    flex-wrap wrap
+    align-items center
+    gap 4px 15px
+    line-height 1.4
+
+  .homework-queue__submitted
+    display inline-flex
+    align-items center
+    flex-wrap wrap
+    gap 2px 4px
+    font-variant-numeric tabular-nums
+
+    .icon
+      font-size 13px
+
+    time
+      white-space nowrap
+
   .homework-queue__actions
     display flex
     flex-wrap wrap
@@ -379,6 +400,18 @@
 
     .homework-queue__tools
       gap 8px
+
+    .homework-queue__states
+      width 100%
+      justify-content space-between
+      gap 2px
+
+      button
+        flex 1 0 auto
+        flex-direction column
+        gap 4px
+        padding 8px 4px
+        font-size 13px
 
     .homework-queue__tools .homework-queue__search
       max-width none

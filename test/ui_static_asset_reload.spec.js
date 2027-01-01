@@ -32,7 +32,7 @@ async function createApp(t, nodeEnv) {
         'koa-static-cache': staticCache,
         mongodb: {},
         '@hydrooj/framework': {
-            Handler: class {}, ConnectionHandler: class {}, applyApiHandler() {},
+            Handler: class {}, ConnectionHandler: class {}, NotFoundError: class extends Error {}, applyApiHandler() {},
         },
         '@hydrooj/framework/api': {},
         '@hydrooj/framework/decorators': {},
@@ -43,6 +43,8 @@ async function createApp(t, nodeEnv) {
         '../lib/domain_avatar_access': { isDomainAvatarImageRequest: () => false },
         '../lib/scratch_share_access': { isScratchShareRequest: () => false },
         '../lib/domain_type': require('../packages/hydrooj/src/lib/domain_type'),
+        '../lib/teacher_domains': {},
+        '../lib/login_domain': {},
         '../lib/public_media_cache': require('../packages/hydrooj/src/lib/public_media_cache'),
         '../logger': { Logger: class {} },
         '../model/builtin': {},

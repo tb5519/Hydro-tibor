@@ -23,6 +23,11 @@ function response(res, expected = 200) {
 function denied(res) {
     assert(res.status >= 400 && res.status < 500, `${res.request.method} ${res.request.url} -> ${res.status}`);
 }
+function assertQueueTimes(row, firstAc, latest, recent) {
+    assert.equal(row.completedAt, firstAc?.getTimestamp().getTime() ?? 0);
+    assert.equal(row.lastSubmittedAt, latest?.getTimestamp().getTime() ?? 0);
+    assert.equal(row.recentlyCompleted, recent);
+}
 async function run() {
     const { UserModel: users, DomainModel: domains, ProblemModel: problems, ContestModel: contests,
         RecordModel: records, httpServer, PERM, STATUS } = require('hydrooj');
@@ -178,6 +183,7 @@ async function run() {
     await JudgeResultCallbackContext.end(cpp, pretestRid, { status: STATUS.STATUS_ACCEPTED, score: 100 });
     assert.equal((response(await get(student, homeworkUrl))).homeworkProgress.acceptedProblems, 0);
     assert.equal(await rating(), before);
+    const solved = new Map();
     async function solve(id, lang, code) {
         const submitted = response(await post(student, targetUrl(id, true), { lang, code }));
         assert(ObjectId.isValid(submitted.rid));
@@ -191,6 +197,7 @@ async function run() {
         assert.equal(rdoc.lang, lang);
         await JudgeResultCallbackContext.end(cpp, rid, { status: STATUS.STATUS_ACCEPTED, score: 100, time: 5, memory: 1024 });
         assert.equal((await records.get(cpp, rid)).status, STATUS.STATUS_ACCEPTED);
+        solved.set(id, rid);
         const award = await db.collection('ranking.awardEvent').findOne({ rid });
         assert.equal(award.contestFactor, 1);
         assert.equal(award.difficulty, 2);
@@ -271,10 +278,25 @@ async function run() {
     const teacherRows = await queueRows(teacher, { uid: studentId });
     assert.equal(teacherRows.length, 2);
     assert(teacherRows.every((item) => !Object.hasOwn(item, 'score')));
+    for (const row of [...initialRows, ...teacherRows]) assertQueueTimes(row, solved.get(row.key), solved.get(row.key), true);
     assert.equal((await queueRows(other, { uid: studentId })).length, 1);
+
+    // An earlier AC in the source bank predates today's homework retry. The
+    // same numeric pid in the local bank must keep its own recent completion.
+    const olderAc = ObjectId.createFromTime(Math.floor(Date.now() / 1000) - 9 * 86400);
+    await records.coll.insertOne({
+        _id: olderAc, domainId: py, uid: studentId, pid: pyPid, status: STATUS.STATUS_ACCEPTED, score: 100,
+    });
+    for (const rows of [await queueRows(student), await queueRows(teacher, { uid: studentId })]) {
+        assertQueueTimes(rows.find((row) => row.key === alias), olderAc, solved.get(alias), false);
+        assertQueueTimes(rows.find((row) => row.key === local), solved.get(local), solved.get(local), true);
+    }
+    await records.coll.deleteOne({ _id: olderAc });
+    console.log('PASS first acceptance and latest submission remain distinct across homework retries and source banks');
 
     const [pending] = await queueRows(other);
     assert.equal(pending.completed, false);
+    assertQueueTimes(pending, null, null, false);
     assert.equal(pending.score, null);
     assert.equal(pending.hasSubmission, false);
     assert.equal(pending.key, alias);
@@ -296,23 +318,32 @@ async function run() {
     }
     const testRid = await submitQueue({ pretest: true, input: ['1'] });
     await JudgeResultCallbackContext.end(cpp, testRid, { status: STATUS.STATUS_ACCEPTED, score: 100 });
-    assert.equal((await queueRows(other))[0].hasSubmission, false);
-    assert.equal((await queueRows(other))[0].score, null);
+    const [afterTest] = await queueRows(other);
+    assert.equal(afterTest.hasSubmission, false);
+    assert.equal(afterTest.score, null);
+    assertQueueTimes(afterTest, null, null, false);
+    assertQueueTimes((await queueRows(teacher, { uid: otherStudentId }))[0], null, null, false);
 
     const errorRid = await submitQueue();
-    assert.equal((await queueRows(other))[0].hasSubmission, true);
-    assert.equal((await queueRows(other))[0].score, null);
+    const [submitted] = await queueRows(other);
+    assert.equal(submitted.hasSubmission, true);
+    assert.equal(submitted.score, null);
+    assertQueueTimes(submitted, null, errorRid, false);
     await JudgeResultCallbackContext.end(cpp, errorRid, { status: STATUS.STATUS_SYSTEM_ERROR, score: 90 });
     assert.equal((await queueRows(other))[0].score, null);
 
+    let lastWrong;
     for (const [graded, expected] of [[0, 0], [65.5, 65.5], [30, 65.5]]) {
         const rid = await submitQueue();
+        lastWrong = rid;
         await JudgeResultCallbackContext.end(cpp, rid, { status: STATUS.STATUS_WRONG_ANSWER, score: graded });
         const [row] = await queueRows(other);
         assert.equal(row.hasSubmission, true);
         assert.equal(row.completed, false);
         assert.equal(row.score, expected);
+        assertQueueTimes(row, null, rid, false);
     }
+    assertQueueTimes((await queueRows(teacher, { uid: otherStudentId }))[0], null, lastWrong, false);
 
     const queueRid = await submitQueue();
     assert((await records.get(cpp, queueRid)).contest.equals(otherQueue.docId));
@@ -320,6 +351,8 @@ async function run() {
     const [passed] = await queueRows(other);
     assert.equal(passed.completed, true);
     assert.equal(passed.score, 100);
+    assertQueueTimes(passed, queueRid, queueRid, true);
+    assertQueueTimes((await queueRows(teacher, { uid: otherStudentId }))[0], queueRid, queueRid, true);
     assert.equal(await foreignMembership(), null);
 
     const remove = (agent, uid, pid) => post(agent, homeworkList, { operation: 'remove_problem', uid, pid });
